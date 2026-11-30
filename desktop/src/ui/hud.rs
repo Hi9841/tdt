@@ -462,6 +462,8 @@ pub struct HudView {
     /// Why the dictionary file could not be opened, shown under the Dictionary row.
     dictionary_error: Option<String>,
     hotkey_capturing: bool,
+    #[cfg(target_os = "macos")]
+    hotkey_error: Option<String>,
     pill_hovered: bool,
     pill_motion: PillMotion,
     /// A click on the resting pill asks the main loop to start a take.
@@ -545,6 +547,8 @@ impl HudView {
             model_error: None,
             dictionary_error: None,
             hotkey_capturing: false,
+            #[cfg(target_os = "macos")]
+            hotkey_error: None,
             stop_requested: false,
             retry_microphone: false,
             recovery: None,
@@ -738,6 +742,11 @@ impl HudView {
         if let Some(phase) = preview::update_phase(&spec) {
             *self.update.lock() = phase;
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    pub fn set_hotkey_error(&mut self, error: Option<String>) {
+        self.hotkey_error = error;
     }
 
     pub fn toggle_hotkey_capture(&mut self) {
@@ -2363,6 +2372,13 @@ impl HudView {
                 cx.notify();
             }),
         );
+        #[cfg(target_os = "macos")]
+        let hotkey_row = match &self.hotkey_error {
+            Some(error) => {
+                settings_row("Shortcut", error.clone(), div().into_any_element()).into_any_element()
+            }
+            None => hotkey_row.into_any_element(),
+        };
 
         let phase = self.update.lock().clone();
         let current = update::current_version();

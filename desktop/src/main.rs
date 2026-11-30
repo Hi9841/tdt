@@ -516,6 +516,8 @@ fn main() {
                     is_preview,
                     cx,
                 );
+                #[cfg(target_os = "macos")]
+                view.set_hotkey_error(hotkey_error.clone());
                 let startup_errors = [
                     (config_error, ErrorKind::Other),
                     (microphone_error, ErrorKind::Microphone),

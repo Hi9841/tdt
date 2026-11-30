@@ -293,6 +293,7 @@ extern "C" {
     fn CGEventGetFlags(event: CGEventRef) -> CGEventFlags;
     fn CGEventGetIntegerValueField(event: CGEventRef, field: u32) -> i64;
     fn CGEventSourceFlagsState(state_id: i32) -> CGEventFlags;
+    fn CGRequestListenEventAccess() -> bool;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -488,6 +489,25 @@ pub struct HotkeyListener {
     running: Arc<AtomicBool>,
 }
 
+enum TapError {
+    EventTap,
+    RunLoopSource,
+}
+
+fn event_tap_error() -> String {
+    // SAFETY: This permission request takes no arguments and runs on the app's startup thread.
+    let pane = if !unsafe { CGRequestListenEventAccess() } {
+        "Input Monitoring"
+    } else if !crate::target::accessibility_trusted() {
+        "Accessibility"
+    } else {
+        return "Could not start the macOS shortcut listener. Quit and reopen TDT.".into();
+    };
+    format!(
+        "In System Settings > Privacy & Security > {pane}, enable TDT. If it is not listed, use + to add it. Then quit and reopen TDT."
+    )
+}
+
 impl HotkeyListener {
     pub fn start() -> Result<(Self, Receiver<HotkeyAction>), String> {
         let (sender, receiver) = async_channel::unbounded();
@@ -510,28 +530,32 @@ impl HotkeyListener {
                 | (1 << K_CG_EVENT_OTHER_MOUSE_UP);
             // SAFETY: CoreGraphics/CoreFoundation event tap lifecycle on this dedicated thread.
             unsafe {
-                let tap = CGEventTapCreate(
-                    K_CG_SESSION_EVENT_TAP,
-                    K_CG_HEAD_INSERT_EVENT_TAP,
-                    K_CG_EVENT_TAP_OPTION_DEFAULT,
-                    mask,
-                    event_tap_callback,
-                    std::ptr::null_mut(),
-                );
+                let create_tap = |mask| {
+                    CGEventTapCreate(
+                        K_CG_SESSION_EVENT_TAP,
+                        K_CG_HEAD_INSERT_EVENT_TAP,
+                        K_CG_EVENT_TAP_OPTION_DEFAULT,
+                        mask,
+                        event_tap_callback,
+                        std::ptr::null_mut(),
+                    )
+                };
+                let keyboard_only =
+                    create_tap((1 << K_CG_EVENT_KEY_DOWN) | (1 << K_CG_EVENT_KEY_UP));
+                if keyboard_only.is_null() {
+                    let _ = ready_tx.send(Err(TapError::EventTap));
+                    return;
+                }
+                CFRelease(keyboard_only);
+                let tap = create_tap(mask);
                 if tap.is_null() {
-                    let _ = ready_tx.send(Err(
-                        "TDT needs Accessibility permission for the global shortcut. Enable TDT in System Settings > Privacy & Security > Accessibility, then restart TDT."
-                            .to_string(),
-                    ));
+                    let _ = ready_tx.send(Err(TapError::EventTap));
                     return;
                 }
                 let source = CFMachPortCreateRunLoopSource(std::ptr::null(), tap, 0);
                 if source.is_null() {
                     CFRelease(tap);
-                    let _ = ready_tx.send(Err(
-                        "Could not create the macOS event loop source for the shortcut."
-                            .to_string(),
-                    ));
+                    let _ = ready_tx.send(Err(TapError::RunLoopSource));
                     return;
                 }
                 let run_loop = CFRunLoopGetCurrent();
@@ -554,8 +578,11 @@ impl HotkeyListener {
                 drop(Self { running });
                 *SENDER.lock() = None;
                 Err(match failed {
-                    Ok(Err(error)) => error,
-                    _ => "Could not start the macOS shortcut listener.".to_string(),
+                    Ok(Err(TapError::EventTap)) => event_tap_error(),
+                    Ok(Err(TapError::RunLoopSource)) => {
+                        "Could not create the macOS event loop source for the shortcut.".into()
+                    }
+                    _ => "Could not start the macOS shortcut listener. Quit and reopen TDT.".into(),
                 })
             }
         }
