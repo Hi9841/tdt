@@ -6440,8 +6440,8 @@ dependencies = [
 
 [[package]]
 name = "trit"
-version = "0.19.1"
-source = "git+https://github.com/Hi9841/trit?rev=b50cd5d872b7189f564d5403102700a872049aaa#b50cd5d872b7189f564d5403102700a872049aaa"
+version = "0.20.0"
+source = "git+https://github.com/Hi9841/trit?rev=ec7877dda997b2995902d3264774c9211f9b9c5d#ec7877dda997b2995902d3264774c9211f9b9c5d"
 dependencies = [
  "bytemuck",
  "libc",
@@ -7322,7 +7322,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.48.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
