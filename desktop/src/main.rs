@@ -53,6 +53,9 @@ fn main() {
     lock_working_directory();
     // A windowed program has no console: the lines of the library go to the log.
     log::set_sink(logfile::append);
+    trit::set_log(Some(Arc::new(|message| {
+        log::note(&format!("trit: {message}"))
+    })));
     std::panic::set_hook(Box::new(|info| {
         let msg = format!("TDT crashed: {info}");
         // The dialog shows where it panicked, not how it got there; the log does.

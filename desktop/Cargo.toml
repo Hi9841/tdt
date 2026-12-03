@@ -45,7 +45,7 @@ crossbeam-channel = "0.5"
 # The hotkey channel: the UI loop awaits it, so a key press wakes the loop at once.
 async-channel = "2.5"
 parking_lot = "0.12"
-trit = { git = "https://github.com/Hi9841/trit", rev = "3203bd7db1bb190e30d5a7e8e1364cdd2c471904" }
+trit = { git = "https://github.com/Hi9841/trit", rev = "b50cd5d872b7189f564d5403102700a872049aaa" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 directories = "5.0"
