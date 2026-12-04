@@ -5,11 +5,19 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::PathBuf;
 
+#[cfg(windows)]
 fn log_file() -> PathBuf {
     std::env::current_exe()
         .ok()
         .and_then(|path| path.parent().map(|dir| dir.join("tdt.log")))
         .unwrap_or_else(|| std::env::temp_dir().join("tdt.log"))
+}
+
+#[cfg(target_os = "linux")]
+fn log_file() -> PathBuf {
+    let dir = voice_stt_desktop::data_dir().unwrap_or_else(std::env::temp_dir);
+    let _ = std::fs::create_dir_all(&dir);
+    dir.join("tdt.log")
 }
 
 const MAX_LOG_BYTES: u64 = 512 * 1024;
@@ -23,7 +31,11 @@ pub fn append(message: &str) {
         .create(true)
         .append(true)
         .open(&path)
-        .or_else(|_| {
+        .or_else(|error| {
+            if !cfg!(windows) {
+                eprintln!("Could not write the TDT log: {error}. {message}");
+                return Err(error);
+            }
             // The exe directory may be read-only (Program Files); fall back
             // to the temp dir once.
             path = std::env::temp_dir().join("tdt.log");

@@ -8,6 +8,7 @@ pub fn is_active() -> bool {
 }
 
 /// Native tray verification still uses isolated config, audio, and hotkeys.
+#[cfg(windows)]
 pub fn wants_tray() -> bool {
     is_active() && std::env::var_os("TDT_PREVIEW_TRAY").is_some()
 }

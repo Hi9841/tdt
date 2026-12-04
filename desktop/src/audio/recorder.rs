@@ -222,11 +222,9 @@ impl AudioRecorder {
         let mut text = format!("{} ({})", self.device_name, self.format);
         match &self.default_name {
             Some(default) if *default != self.device_name => {
-                text.push_str(&format!(
-                    "; the Windows default {default} could not be used"
-                ));
+                text.push_str(&format!("; the default device {default} could not be used"));
             }
-            None => text.push_str("; Windows has no default microphone"),
+            None => text.push_str("; there is no default microphone"),
             Some(_) => {}
         }
         text
@@ -244,7 +242,7 @@ impl AudioRecorder {
             return Some("the stream stopped".to_string());
         }
         if self.using_fallback && self.opened_at.elapsed() >= FALLBACK_RETRY_AFTER {
-            return Some("retrying the Windows default microphone".to_string());
+            return Some("retrying the default microphone".to_string());
         }
         let default_id = DEFAULT_INPUT.lock().clone()?;
         if default_id != self.default_id {
@@ -258,6 +256,7 @@ impl AudioRecorder {
 
     /// Park the input stream while idle so the microphone (and its Windows
     /// privacy indicator) is only hot around actual recordings.
+    #[cfg(windows)]
     pub fn pause_input(&self) {
         if self.paused.swap(true, Ordering::SeqCst) {
             return;

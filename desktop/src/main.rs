@@ -1,19 +1,23 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-#[cfg(not(target_os = "windows"))]
-compile_error!("TDT desktop is a Windows-only build.");
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("TDT desktop supports Windows and Linux.");
 
 mod audio;
+#[cfg_attr(target_os = "linux", path = "autostart_linux.rs")]
 mod autostart;
 mod clock;
 mod config;
 mod dictation;
 mod hotkey;
+#[cfg(windows)]
 mod integrity;
+#[cfg(windows)]
 mod keys;
 mod logfile;
 mod paste;
 mod priority;
+#[cfg(windows)]
 mod target;
 mod ui;
 mod update;
@@ -28,28 +32,41 @@ use config::{AppConfig, Settings};
 use dictation::{Dictation, Input};
 use ely_gpui_component::Assets;
 use gpui::*;
-use hotkey::{
-    poll_capture_timeout, poll_missed_release, set_binding, wake_loop, HotkeyAction, HotkeyBinding,
-    HotkeyListener,
-};
+#[cfg(windows)]
+use hotkey::{poll_capture_timeout, poll_missed_release, set_binding};
+use hotkey::{wake_loop, HotkeyAction, HotkeyBinding, HotkeyListener};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
+#[cfg(windows)]
 use tray_icon::menu::MenuEvent;
+#[cfg(windows)]
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use ui::preview;
+#[cfg(windows)]
 use ui::tray::tooltip_text;
+#[cfg(windows)]
 use ui::window_util::{
     ensure_overlay_topmost, find_app_hwnd, follow_current_virtual_desktop, lock_overlay_chrome,
-    position_bubble_on_preferred_monitor, PANEL_HEIGHT, PANEL_WIDTH,
+    position_bubble_on_preferred_monitor,
 };
-use ui::{HudView, SystemTray};
-use update::{CheckKind, UpdatePhase};
+use ui::window_util::{PANEL_HEIGHT, PANEL_WIDTH};
+use ui::HudView;
+#[cfg(windows)]
+use ui::SystemTray;
+#[cfg(windows)]
+use update::CheckKind;
+use update::UpdatePhase;
 use voice_stt_desktop::log;
 use voice_stt_desktop::stt::ErrorKind;
 use voice_stt_desktop::stt::{models, EngineSlot, SttEngine};
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    if hotkey::handle_cli() {
+        return;
+    }
+    #[cfg(windows)]
     lock_working_directory();
     // A windowed program has no console: the lines of the library go to the log.
     log::set_sink(logfile::append);
@@ -114,7 +131,9 @@ fn main() {
             log::note(&format!("Could not save the model id: {error}"));
         }
     }
+    #[cfg(windows)]
     let hotkey_text = settings.get(|config| config.hotkey.clone());
+    #[cfg(windows)]
     let hotkey_binding = HotkeyBinding::parse(&hotkey_text).unwrap_or_else(|| {
         log::note(&format!(
             "Could not read the shortcut '{hotkey_text}' of the settings. TDT uses the default."
@@ -125,7 +144,11 @@ fn main() {
         }
         binding
     });
+    #[cfg(target_os = "linux")]
+    let hotkey_binding = HotkeyBinding::DEFAULT;
+    #[cfg(windows)]
     set_binding(hotkey_binding);
+    #[cfg(windows)]
     let hotkey_label = hotkey_binding.display();
 
     let model_dir = settings.get(|config| config.model_dir.clone());
@@ -160,7 +183,13 @@ fn main() {
     let live = if is_preview {
         Live::default()
     } else {
-        Live::start(&stt_engine, &settings, &update_state)
+        Live::start(
+            &stt_engine,
+            #[cfg(windows)]
+            &settings,
+            #[cfg(windows)]
+            &update_state,
+        )
     };
     let Live {
         recorder,
@@ -184,6 +213,7 @@ fn main() {
         ely_gpui_component::init(cx);
         ui::theme::install(cx);
         // Windows requires the event loop to exist before creating the tray icon.
+        #[cfg(windows)]
         let mut tray = if is_preview && !preview::wants_tray() {
             None
         } else {
@@ -197,12 +227,16 @@ fn main() {
         };
 
         // The idle tick of the UI loop is slow, so a tray click wakes it.
+        #[cfg(windows)]
         let (menu_tx, menu_rx) = crossbeam_channel::unbounded::<MenuEvent>();
+        #[cfg(windows)]
         MenuEvent::set_event_handler(Some(move |event| {
             let _ = menu_tx.send(event);
             wake_loop();
         }));
+        #[cfg(windows)]
         let (tray_tx, tray_rx) = crossbeam_channel::unbounded::<TrayIconEvent>();
+        #[cfg(windows)]
         TrayIconEvent::set_event_handler(Some(move |event| {
             // The pointer over the icon gives events that the loop does not use.
             if matches!(
@@ -214,6 +248,7 @@ fn main() {
             }
         }));
 
+        #[cfg(windows)]
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::new(px(700.0), px(860.0)),
@@ -233,17 +268,33 @@ fn main() {
             window_background: WindowBackgroundAppearance::Transparent,
             ..Default::default()
         };
+        #[cfg(target_os = "linux")]
+        let window_options = WindowOptions {
+            window_bounds: Some(WindowBounds::centered(
+                Size::new(px(PANEL_WIDTH as f32), px(PANEL_HEIGHT as f32)),
+                cx,
+            )),
+            titlebar: Some(TitlebarOptions {
+                title: Some("TDT".into()),
+                ..Default::default()
+            }),
+            app_id: Some("io.github.Hi9841.TDT".into()),
+            ..Default::default()
+        };
 
         let settings_loop = settings.clone();
         let update_for_view = Arc::clone(&update_state);
+        #[cfg(windows)]
         let update_for_loop = Arc::clone(&update_state);
 
         // The panel is open from the start for `VOICE_STT_OPEN_PANEL` and the
         // panel previews.
-        let open_panel =
-            std::env::var_os("VOICE_STT_OPEN_PANEL").is_some() || preview::wants_panel();
+        let open_panel = (cfg!(target_os = "linux") && !is_preview)
+            || std::env::var_os("VOICE_STT_OPEN_PANEL").is_some()
+            || preview::wants_panel();
         // GPUI creates the window late on a cold start, so its Win32 styles
         // are set from a thread that waits for it.
+        #[cfg(windows)]
         std::thread::spawn(move || {
             let mut overlay = None;
             for _ in 0..60 {
@@ -286,6 +337,7 @@ fn main() {
             cx.new(|cx: &mut Context<HudView>| {
                 // The panel is a flyout: it closes when the user switches to
                 // another app, so it never stays on top of a game or a window.
+                #[cfg(windows)]
                 cx.observe_window_activation(window, |view, window, cx| {
                     if !window.is_window_active() {
                         view.close_stats_settings(cx);
@@ -294,12 +346,23 @@ fn main() {
                 .detach();
                 // Alt+F4 or another close message closes the panel. TDT lives
                 // in the tray, so only Quit in the tray menu ends it.
+                #[cfg(windows)]
                 let hud = cx.weak_entity();
+                #[cfg(windows)]
                 window.on_window_should_close(cx, move |_, cx| {
                     let _ = hud.update(cx, |view, cx| view.close_stats_settings(cx));
                     false
                 });
+                #[cfg(target_os = "linux")]
+                window.on_window_should_close(cx, |_, cx| {
+                    cx.quit();
+                    true
+                });
+                #[cfg(target_os = "linux")]
+                let window_handle = window.window_handle();
+                #[cfg(windows)]
                 let settings = settings_loop.clone();
+                #[cfg(windows)]
                 let update_phase = Arc::clone(&update_for_loop);
                 let mut dictation = dictation.take().expect("GPUI opens the window once");
 
@@ -331,14 +394,17 @@ fn main() {
                                 None
                             }
                         };
-                        lock_overlay_chrome();
-                        ensure_overlay_topmost();
-                        poll_capture_timeout();
-                        poll_missed_release();
-                        if take_show_request() {
-                            let _ = this.update(cx, |view, cx| {
-                                view.open_settings(cx);
-                            });
+                        #[cfg(windows)]
+                        {
+                            lock_overlay_chrome();
+                            ensure_overlay_topmost();
+                            poll_capture_timeout();
+                            poll_missed_release();
+                            if take_show_request() {
+                                let _ = this.update(cx, |view, cx| {
+                                    view.open_settings(cx);
+                                });
+                            }
                         }
                         let retry = this
                             .update(cx, |view, cx| {
@@ -363,83 +429,86 @@ fn main() {
                         }
 
                         // Every queued event, so quick tray clicks are never dropped.
-                        let mut quitting = false;
-                        while let Ok(event) = menu_rx.try_recv() {
+                        #[cfg(windows)]
+                        {
+                            let mut quitting = false;
+                            while let Ok(event) = menu_rx.try_recv() {
+                                if let Some(ref tray) = tray {
+                                    if event.id == tray.quit_item.id() {
+                                        let _ = this.update(cx, |_, cx| {
+                                            cx.quit();
+                                        });
+                                        quitting = true;
+                                    } else if event.id == tray.auto_paste_item.id() {
+                                        // The same switch as in Settings: it changes
+                                        // only when the setting is saved.
+                                        let _ = this.update(cx, |view, cx| {
+                                            view.toggle_auto_paste();
+                                            cx.notify();
+                                        });
+                                    } else if event.id == tray.settings_item.id() {
+                                        let _ = this.update(cx, |view, cx| {
+                                            view.open_settings(cx);
+                                        });
+                                    } else if event.id == tray.stop_item.id() {
+                                        let _ = this.update(cx, |view, _| view.request_stop());
+                                    } else if event.id == tray.show_item.id() {
+                                        let _ = this.update(cx, |view, cx| {
+                                            view.open_settings(cx);
+                                        });
+                                    } else if event.id == tray.updates_item.id() {
+                                        let _ = this.update(cx, |view, cx| {
+                                            view.check_for_update(CheckKind::Manual);
+                                            view.open_settings(cx);
+                                        });
+                                    }
+                                }
+                            }
+                            // Setup replaces TDT.exe, so TDT quits like the Quit
+                            // item and removes its tray icon first.
+                            if !quitting && *update_phase.lock() == UpdatePhase::Installing {
+                                let _ = this.update(cx, |_, cx| cx.quit());
+                                quitting = true;
+                            }
+                            while let Ok(event) = tray_rx.try_recv() {
+                                match event {
+                                    TrayIconEvent::Click {
+                                        button: MouseButton::Left,
+                                        button_state: MouseButtonState::Up,
+                                        ..
+                                    }
+                                    | TrayIconEvent::DoubleClick {
+                                        button: MouseButton::Left,
+                                        ..
+                                    } => {
+                                        let _ = this.update(cx, |view, cx| {
+                                            view.open_settings(cx);
+                                        });
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            if quitting {
+                                dictation.quit();
+                                break;
+                            }
+
+                            // The settings panel can change auto-paste too, so keep the
+                            // tray checkmark in sync with the single source of truth.
                             if let Some(ref tray) = tray {
-                                if event.id == tray.quit_item.id() {
-                                    let _ = this.update(cx, |_, cx| {
-                                        cx.quit();
-                                    });
-                                    quitting = true;
-                                } else if event.id == tray.auto_paste_item.id() {
-                                    // The same switch as in Settings: it changes
-                                    // only when the setting is saved.
-                                    let _ = this.update(cx, |view, cx| {
-                                        view.toggle_auto_paste();
-                                        cx.notify();
-                                    });
-                                } else if event.id == tray.settings_item.id() {
-                                    let _ = this.update(cx, |view, cx| {
-                                        view.open_settings(cx);
-                                    });
-                                } else if event.id == tray.stop_item.id() {
-                                    let _ = this.update(cx, |view, _| view.request_stop());
-                                } else if event.id == tray.show_item.id() {
-                                    let _ = this.update(cx, |view, cx| {
-                                        view.open_settings(cx);
-                                    });
-                                } else if event.id == tray.updates_item.id() {
-                                    let _ = this.update(cx, |view, cx| {
-                                        view.check_for_update(CheckKind::Manual);
-                                        view.open_settings(cx);
-                                    });
+                                let current = settings.get(|config| config.auto_paste);
+                                if tray.auto_paste_item.is_checked() != current {
+                                    tray.auto_paste_item.set_checked(current);
                                 }
                             }
                         }
-                        // Setup replaces TDT.exe, so TDT quits like the Quit
-                        // item and removes its tray icon first.
-                        if !quitting && *update_phase.lock() == UpdatePhase::Installing {
-                            let _ = this.update(cx, |_, cx| cx.quit());
-                            quitting = true;
-                        }
-                        while let Ok(event) = tray_rx.try_recv() {
-                            match event {
-                                TrayIconEvent::Click {
-                                    button: MouseButton::Left,
-                                    button_state: MouseButtonState::Up,
-                                    ..
-                                }
-                                | TrayIconEvent::DoubleClick {
-                                    button: MouseButton::Left,
-                                    ..
-                                } => {
-                                    let _ = this.update(cx, |view, cx| {
-                                        view.open_settings(cx);
-                                    });
-                                }
-                                _ => {}
-                            }
-                        }
-                        if quitting {
-                            dictation.quit();
-                            break;
-                        }
-
-                        // The settings panel can change auto-paste too, so keep the
-                        // tray checkmark in sync with the single source of truth.
-                        if let Some(ref tray) = tray {
-                            let current = settings.get(|config| config.auto_paste);
-                            if tray.auto_paste_item.is_checked() != current {
-                                tray.auto_paste_item.set_checked(current);
-                            }
-                        }
-
                         let actions = woke
                             .into_iter()
                             .chain(std::iter::from_fn(|| hotkey_rx.as_ref()?.try_recv().ok()));
                         let mut input = Vec::new();
                         for action in actions {
                             match action {
+                                #[cfg(windows)]
                                 HotkeyAction::Captured(binding) => {
                                     let label = binding.display();
                                     set_binding(binding);
@@ -454,19 +523,35 @@ fn main() {
                                         cx.notify();
                                     });
                                 }
+                                #[cfg(windows)]
                                 HotkeyAction::CaptureCancelled => {
                                     let _ = this.update(cx, |view, cx| {
                                         view.shortcut_capture_cancelled();
                                         cx.notify();
                                     });
                                 }
+                                #[cfg(windows)]
                                 HotkeyAction::PressStarted(generation) => {
                                     input.push(Input::Press(generation))
                                 }
-                                HotkeyAction::HoldReleased(asked) => {
-                                    input.push(Input::HoldReleased(asked))
+                                #[cfg(windows)]
+                                HotkeyAction::HoldReleased { asked, generation } => {
+                                    input.push(Input::HoldReleased { asked, generation })
                                 }
+                                #[cfg(windows)]
                                 HotkeyAction::Toggled(asked) => input.push(Input::Toggled(asked)),
+                                #[cfg(target_os = "linux")]
+                                HotkeyAction::Show => {
+                                    let _ = window_handle
+                                        .update(cx, |_, window, _| window.activate_window());
+                                    let _ = this.update(cx, |view, cx| view.open_settings(cx));
+                                }
+                                #[cfg(target_os = "linux")]
+                                HotkeyAction::Toggle => input.push(Input::Toggle),
+                                #[cfg(target_os = "linux")]
+                                HotkeyAction::Start => input.push(Input::Start),
+                                #[cfg(target_os = "linux")]
+                                HotkeyAction::Stop => input.push(Input::Stop),
                                 HotkeyAction::Wake => {}
                             }
                         }
@@ -484,22 +569,35 @@ fn main() {
                                 cx.notify();
                             });
                         }
-                        let view_state = this.update(cx, |view, cx| {
-                            let rest = view.tick(cx);
-                            let tray_state = tray
-                                .is_some()
-                                .then(|| (view.status().clone(), view.hotkey().display()));
-                            (rest, tray_state)
-                        });
-                        let (rest, tray_state) = view_state.unwrap_or((false, None));
-                        at_rest = rest;
-                        // A tooltip change waits on Explorer, and during that wait
-                        // Windows delivers tray clicks to the tray window. A right
-                        // click opens the tray menu, whose message loop runs GPUI
-                        // tasks. Inside an update they would panic ("RefCell
-                        // already borrowed"), so update the tray between updates.
-                        if let (Some(tray), Some((status, hotkey))) = (tray.as_mut(), tray_state) {
-                            tray.update(&status, &hotkey);
+                        #[cfg(target_os = "linux")]
+                        {
+                            let Ok(rest) = this.update(cx, |view, cx| view.tick(cx)) else {
+                                dictation.quit();
+                                break;
+                            };
+                            at_rest = rest;
+                        }
+                        #[cfg(windows)]
+                        {
+                            let view_state = this.update(cx, |view, cx| {
+                                let rest = view.tick(cx);
+                                let tray_state = tray
+                                    .is_some()
+                                    .then(|| (view.status().clone(), view.hotkey().display()));
+                                (rest, tray_state)
+                            });
+                            let (rest, tray_state) = view_state.unwrap_or((false, None));
+                            at_rest = rest;
+                            // A tooltip change waits on Explorer, and during that wait
+                            // Windows delivers tray clicks to the tray window. A right
+                            // click opens the tray menu, whose message loop runs GPUI
+                            // tasks. Inside an update they would panic ("RefCell
+                            // already borrowed"), so update the tray between updates.
+                            if let (Some(tray), Some((status, hotkey))) =
+                                (tray.as_mut(), tray_state)
+                            {
+                                tray.update(&status, &hotkey);
+                            }
                         }
                     }
                 })
@@ -532,6 +630,8 @@ fn main() {
                 let msg = format!("Failed to open TDT window: {e:?}");
                 log::note(&msg);
                 show_error(&msg);
+                #[cfg(target_os = "linux")]
+                cx.quit();
             }
         }
     });
@@ -553,17 +653,22 @@ struct Live {
 impl Live {
     fn start(
         stt_engine: &EngineSlot,
-        settings: &Settings,
-        update_state: &Arc<Mutex<UpdatePhase>>,
+        #[cfg(windows)] settings: &Settings,
+        #[cfg(windows)] update_state: &Arc<Mutex<UpdatePhase>>,
     ) -> Self {
         // Task Scheduler calls are slow enough to delay the first window.
+        #[cfg(windows)]
         std::thread::spawn(autostart::refresh_if_enabled);
+        #[cfg(windows)]
         update::remove_downloaded_setups();
 
         // Open the microphone before the window. Doing it on the GPUI executor
         // blocks the first frame, and the popup then stays without WS_VISIBLE.
         std::thread::spawn(prewarm);
         watch_default_input();
+        #[cfg(target_os = "linux")]
+        let (recorder, microphone_error) = (None, None);
+        #[cfg(windows)]
         let (recorder, microphone_error) = match AudioRecorder::new() {
             Ok(recorder) => {
                 log::note(&format!("Microphone: {}", recorder.describe()));
@@ -610,7 +715,10 @@ impl Live {
             Ok((guard, rx)) => {
                 // The hook installs fine at low integrity but never sees keys
                 // typed into normal apps, so say why instead of failing silently.
+                #[cfg(windows)]
                 let error = low_rights_message();
+                #[cfg(target_os = "linux")]
+                let error: Option<String> = None;
                 if let Some(message) = &error {
                     log::note(message);
                 }
@@ -622,7 +730,9 @@ impl Live {
             }
         };
 
+        #[cfg(windows)]
         let settings = settings.clone();
+        #[cfg(windows)]
         update::start_automatic_checks(Arc::clone(update_state), move || {
             settings.get(|config| config.check_updates)
         });
@@ -642,6 +752,7 @@ impl Live {
 /// COM release into Explorer did, keeps a windowless TDT alive forever.
 fn exit_now(code: u32) -> ! {
     // SAFETY: TerminateProcess on this process's own pseudo-handle.
+    #[cfg(windows)]
     unsafe {
         use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
         let _ = TerminateProcess(GetCurrentProcess(), code);
@@ -651,8 +762,10 @@ fn exit_now(code: u32) -> ! {
 
 /// The single-instance mutex. Setup (`packaging/tdt-setup`, `INSTANCE_MUTEX`)
 /// waits on this name for TDT to quit: change both together.
+#[cfg(windows)]
 const INSTANCE_MUTEX: windows::core::PCWSTR = windows::core::w!("Local\\TDT-TalkDontType");
 /// A second start sets this event, and the running TDT opens its panel.
+#[cfg(windows)]
 const SHOW_EVENT: windows::core::PCWSTR = windows::core::w!("Local\\TDT-ShowOverlay");
 
 enum InstanceClaim {
@@ -661,11 +774,16 @@ enum InstanceClaim {
     Failed(String),
 }
 
+#[cfg(target_os = "linux")]
+use hotkey::InstanceGuard;
+
+#[cfg(windows)]
 struct InstanceGuard {
     mutex: windows::Win32::Foundation::HANDLE,
     show_event: windows::Win32::Foundation::HANDLE,
 }
 
+#[cfg(windows)]
 impl Drop for InstanceGuard {
     fn drop(&mut self) {
         // SAFETY: both handles come from `claim_instance` and are closed once, here. The slot is cleared first,
@@ -678,11 +796,13 @@ impl Drop for InstanceGuard {
     }
 }
 
+#[cfg(windows)]
 fn show_event_slot() -> &'static Mutex<Option<isize>> {
     static SLOT: Mutex<Option<isize>> = Mutex::new(None);
     &SLOT
 }
 
+#[cfg(windows)]
 fn take_show_request() -> bool {
     use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
     use windows::Win32::System::Threading::WaitForSingleObject;
@@ -696,6 +816,7 @@ fn take_show_request() -> bool {
     unsafe { WaitForSingleObject(HANDLE(raw as _), 0) == WAIT_OBJECT_0 }
 }
 
+#[cfg(windows)]
 fn signal_running_instance() {
     use windows::Win32::System::Threading::{OpenEventW, SetEvent, EVENT_MODIFY_STATE};
     // SAFETY: the name is a static null-terminated string, and the opened handle is closed after use.
@@ -710,6 +831,7 @@ fn signal_running_instance() {
 /// Windows starts an exe at low integrity when the file carries a low-rights
 /// label (files saved into a folder with that label inherit it). A low process
 /// cannot read keys from, or paste into, normal apps.
+#[cfg(windows)]
 fn low_rights_message() -> Option<String> {
     if integrity::own()? >= integrity::MEDIUM {
         return None;
@@ -723,6 +845,7 @@ fn low_rights_message() -> Option<String> {
     ))
 }
 
+#[cfg(windows)]
 fn claim_instance() -> InstanceClaim {
     use windows::Win32::Foundation::{GetLastError, ERROR_ALREADY_EXISTS};
     use windows::Win32::System::Threading::{CreateEventW, CreateMutexW};
@@ -766,6 +889,16 @@ fn claim_instance() -> InstanceClaim {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn claim_instance() -> InstanceClaim {
+    match hotkey::claim_instance() {
+        Ok(Some(guard)) => InstanceClaim::Owned(guard),
+        Ok(None) => InstanceClaim::AlreadyRunning,
+        Err(error) => InstanceClaim::Failed(error.to_string()),
+    }
+}
+
+#[cfg(windows)]
 fn lock_working_directory() {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -774,6 +907,12 @@ fn lock_working_directory() {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn show_error(message: &str) {
+    eprintln!("{message}");
+}
+
+#[cfg(windows)]
 fn show_error(message: &str) {
     use windows::core::HSTRING;
     use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_OK};

@@ -9,7 +9,10 @@ pub enum HotkeyAction {
     PressStarted(u64),
     /// A hold came up. The `Instant` is the key-up: a hold asks the take to
     /// stop when the user lets go.
-    HoldReleased(Instant),
+    HoldReleased {
+        asked: Instant,
+        generation: u64,
+    },
     /// A short tap. The `Instant` is the key-down: a tap that stops a take
     /// asks to stop when the user presses it, not when the key comes up.
     Toggled(Instant),
@@ -178,7 +181,7 @@ pub fn current_binding() -> HotkeyBinding {
 pub fn begin_capture() {
     // A press was possibly still active; never leave the app thinking it is.
     if PRESS_START.lock().take().is_some() {
-        send_action(HotkeyAction::HoldReleased(Instant::now()));
+        send_action(hold_released());
     }
     *CAPTURE_START.lock() = Some(Instant::now());
     CAPTURE.store(true, Ordering::SeqCst);
@@ -296,11 +299,37 @@ fn finish_press() {
         return;
     };
     let action = if start.elapsed() > HOLD_THRESHOLD {
-        HotkeyAction::HoldReleased(Instant::now())
+        hold_released()
     } else {
         HotkeyAction::Toggled(start)
     };
     send_action(action);
+}
+
+fn hold_released() -> HotkeyAction {
+    HotkeyAction::HoldReleased {
+        asked: Instant::now(),
+        generation: typed_generation(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hold_release_distinguishes_keys_typed_during_and_after_recording() {
+        let at_press = typed_generation();
+        note_user_typed(0x41);
+        let HotkeyAction::HoldReleased { generation, .. } = hold_released() else {
+            unreachable!();
+        };
+        assert_eq!(user_typed_since(at_press), Some(0x41));
+        assert_eq!(user_typed_since(generation), None);
+
+        note_user_typed(0x42);
+        assert_eq!(user_typed_since(generation), Some(0x42));
+    }
 }
 
 pub struct HotkeyListener {

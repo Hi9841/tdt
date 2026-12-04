@@ -1344,14 +1344,15 @@ impl HudView {
                 self.settings_error = None;
             }
             Err(error) => {
-                voice_stt_desktop::log::note(&format!(
-                    "Could not change the start with Windows: {error}"
-                ));
+                voice_stt_desktop::log::note(&format!("Could not change startup: {error}"));
                 self.autostart_enabled = crate::autostart::is_enabled();
-                self.settings_error = Some(
+                #[cfg(windows)]
+                let message =
                     "Could not change startup. Check Windows startup permissions and try again."
-                        .into(),
-                );
+                        .into();
+                #[cfg(target_os = "linux")]
+                let message = error;
+                self.settings_error = Some(message);
             }
         }
     }
@@ -1403,6 +1404,7 @@ impl HudView {
                     latency_ms,
                     notice,
                 } => self.show_success(text, auto_pasted, latency_ms, notice),
+                #[cfg(windows)]
                 ViewChange::PostDelivery { clipboard_failed } => {
                     self.stats = AppStats::load();
                     if clipboard_failed && matches!(self.status, HudStatus::Success { .. }) {
@@ -1493,6 +1495,7 @@ impl HudView {
 
     /// The hook captured a new shortcut. `saved` is the result of the save of
     /// the settings.
+    #[cfg(windows)]
     pub fn shortcut_captured(
         &mut self,
         hotkey: hotkey::HotkeyBinding,
@@ -1506,6 +1509,7 @@ impl HudView {
         });
     }
 
+    #[cfg(windows)]
     pub fn shortcut_capture_cancelled(&mut self) {
         self.hotkey_capturing = false;
     }
@@ -1525,14 +1529,17 @@ impl HudView {
         std::mem::take(&mut self.retry_microphone)
     }
 
+    #[cfg(windows)]
     pub fn request_stop(&mut self) {
         self.stop_requested = true;
     }
 
+    #[cfg(windows)]
     pub fn status(&self) -> &HudStatus {
         &self.status
     }
 
+    #[cfg(windows)]
     pub fn hotkey(&self) -> hotkey::HotkeyBinding {
         self.hotkey
     }
@@ -2218,12 +2225,13 @@ impl HudView {
                             .text_color(text())
                             .child("No transcriptions yet"),
                     )
-                    .child(
-                        div()
-                            .text_size(px(TYPE_DESC))
-                            .text_color(muted())
-                            .child(format!("Press or hold {} to talk.", self.hotkey.display())),
-                    )
+                    .child(div().text_size(px(TYPE_DESC)).text_color(muted()).child(
+                        if cfg!(windows) {
+                            format!("Press or hold {} to talk.", self.hotkey.display())
+                        } else {
+                            "Click the pill or use your desktop shortcut to talk.".into()
+                        },
+                    ))
                     .into_any_element(),
             );
         } else {
@@ -2538,7 +2546,11 @@ impl HudView {
             }),
         );
         let startup_row = settings_row(
-            "Start with Windows",
+            if cfg!(windows) {
+                "Start with Windows"
+            } else {
+                "Start on sign-in"
+            },
             "Opens TDT when you sign in.".to_string(),
             startup_switch.into_any_element(),
         )
@@ -2661,11 +2673,9 @@ impl HudView {
         let takes_row = settings_row(
             "Save takes for testing",
             if self.save_takes() {
-                format!(
-                    "Audio and text go to LOCALAPPDATA\\{}\\{}.",
-                    voice_stt_desktop::DATA_DIR_NAME,
-                    voice_stt_desktop::stt::takes::FOLDER_NAME
-                )
+                voice_stt_desktop::stt::takes::folder()
+                    .map(|path| format!("Audio and text go to {}.", path.display()))
+                    .unwrap_or_else(|| "The data folder could not be found.".into())
             } else {
                 "Off. Nothing is kept.".to_string()
             },
@@ -2912,8 +2922,11 @@ impl HudView {
             .gap(px(GAP_SECTION + 4.0))
             .child(
                 controls::section("Dictation")
-                    .child(hotkey_row)
-                    .child(auto_paste_row)
+                    .when(cfg!(windows), |card| card.child(hotkey_row).child(auto_paste_row))
+                    .when(!cfg!(windows), |card| card.note(inset(InlineMessage::new(
+                        Severity::Info,
+                        "Set a desktop shortcut to run `tdt --toggle`. TDT copies transcripts to the clipboard on Linux.",
+                    ).into_any_element())))
                     .child(fillers_row)
                     .child(dictionary_row)
                     .when_some(self.dictionary_error.clone(), |card, error| {
@@ -2952,8 +2965,7 @@ impl HudView {
             .child(
                 controls::section("App")
                     .child(startup_row)
-                    .child(auto_updates_row)
-                    .child(update_row)
+                    .when(cfg!(windows), |card| card.child(auto_updates_row).child(update_row))
                     .when_some(update_meter, |card, meter| {
                         card.note(inset(meter.into_any_element()))
                     })

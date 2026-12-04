@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
+version=${1:?Usage: check-packages.sh version [directory]}
+dist=$(realpath -- "${2:-$root/dist}")
+archive=tdt-$version-linux-x86_64.tar.gz
+digest=$(sha256sum "$dist/$archive" | cut -d ' ' -f 1)
+
+for image in ubuntu:24.04 debian:13-slim; do
+  docker run --rm -e "version=$version" -v "$dist:/packages:ro" "$image" bash -ec '
+    apt-get update -qq
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "/packages/tdt_${version}-1_amd64.deb"
+    test "$(tdt --version)" = "TDT $version"
+    dpkg -r tdt
+    test ! -e /usr/bin/tdt
+  '
+done
+
+docker run --rm -e "version=$version" -v "$dist:/packages:ro" fedora:44 bash -ec '
+  dnf -y --setopt=install_weak_deps=False install "/packages/tdt-$version-1.x86_64.rpm"
+  test "$(tdt --version)" = "TDT $version"
+  dnf -y remove tdt
+  test ! -e /usr/bin/tdt
+'
+
+docker run --rm -e "version=$version" -e "archive=$archive" -e "digest=$digest" \
+  -v "$dist:/packages" -v "$root/packaging/linux/PKGBUILD:/PKGBUILD:ro" archlinux:base-devel bash -ec '
+  pacman -Syu --noconfirm --needed alsa-lib fontconfig freetype2 libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader xdg-utils
+  useradd -m builder
+  cp /PKGBUILD "/packages/$archive" /home/builder/
+  chown builder:builder /home/builder/{PKGBUILD,"$archive"}
+  cd /home/builder
+  runuser -u builder -- env TDT_PACKAGE_VERSION="$version" TDT_ARCHIVE_SHA256="$digest" makepkg --noconfirm
+  package="tdt-$version-1-x86_64.pkg.tar.zst"
+  pacman -U --noconfirm "$package"
+  test "$(tdt --version)" = "TDT $version"
+  pacman -R --noconfirm tdt
+  test ! -e /usr/bin/tdt
+  cp "$package" /packages/
+'

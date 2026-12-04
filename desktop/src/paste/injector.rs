@@ -6,14 +6,18 @@ use std::time::{Duration, Instant};
 
 /// The longest wait for a restored window to accept text. An app that never
 /// reports an input focus waits this long.
+#[cfg(windows)]
 const INPUT_READY_BUDGET: Duration = Duration::from_millis(60);
 /// Granularity of the readiness poll. Small enough that a late-ready window is
 /// still caught early, large enough not to spin.
+#[cfg(windows)]
 const INPUT_READY_STEP: Duration = Duration::from_millis(4);
 
 /// UTF-16 units in one `SendInput` call. A short pause follows each call but
 /// the last, so the app can read its input before more comes.
+#[cfg(windows)]
 const TYPED_AT_ONCE: usize = 256;
+#[cfg(windows)]
 const PAUSE_BETWEEN_CALLS: Duration = Duration::from_millis(1);
 
 /// Where the delivery time went, for the log.
@@ -23,6 +27,7 @@ pub struct DeliverySteps {
     pub focus: Duration,
     pub typing: Duration,
     /// When the text was in the app. The wait of the user ends here.
+    #[cfg(windows)]
     pub typed_at: Option<Instant>,
 }
 
@@ -41,13 +46,17 @@ impl std::fmt::Display for DeliverySteps {
 #[derive(Debug, PartialEq)]
 pub enum DeliveryOutcome {
     Copied,
+    #[cfg(windows)]
     Pasted,
     /// The text is in the app, but the clipboard did not take it.
+    #[cfg(windows)]
     PastedNotCopied(String),
+    #[cfg(windows)]
     CopiedFallback(NotTyped),
 }
 
 /// Why the text is on the clipboard but not in the app.
+#[cfg(windows)]
 #[derive(Debug, PartialEq)]
 pub enum NotTyped {
     /// A key or mouse button went down while TDT was finishing.
@@ -60,6 +69,7 @@ pub enum NotTyped {
     Partial(String),
 }
 
+#[cfg(windows)]
 impl NotTyped {
     /// What the pill tells the user.
     pub fn notice(&self) -> &'static str {
@@ -81,6 +91,7 @@ impl NotTyped {
     }
 }
 
+#[cfg(windows)]
 impl std::fmt::Display for NotTyped {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -93,6 +104,7 @@ impl std::fmt::Display for NotTyped {
 }
 
 /// Returns the focused control HWND of `hwnd`'s GUI thread, if the app reports one.
+#[cfg(windows)]
 fn focused_control(
     hwnd: windows::Win32::Foundation::HWND,
 ) -> Option<windows::Win32::Foundation::HWND> {
@@ -116,6 +128,7 @@ fn focused_control(
     }
 }
 
+#[cfg(windows)]
 fn wait_for_input_focus(
     hwnd: windows::Win32::Foundation::HWND,
 ) -> Option<windows::Win32::Foundation::HWND> {
@@ -183,6 +196,7 @@ impl PasteInjector {
     /// Focuses `target_hwnd` and types `text`, re-checking `user_typed` and
     /// target focus before each `SendInput` batch so text cannot land in a
     /// switched window or overwrite newly typed keys.
+    #[cfg(windows)]
     pub fn try_type(
         &self,
         text: &str,
@@ -206,6 +220,7 @@ impl PasteInjector {
     }
 
     /// Brings the window of the dictation back to the front.
+    #[cfg(windows)]
     fn prepare_target(
         &self,
         target_hwnd: Option<isize>,
@@ -254,6 +269,7 @@ impl PasteInjector {
     }
 }
 
+#[cfg(windows)]
 struct TypingGuard<'a> {
     hwnd: windows::Win32::Foundation::HWND,
     /// Focused control seen right after `prepare_target`, when the app reports
@@ -262,6 +278,7 @@ struct TypingGuard<'a> {
     user_typed: &'a dyn Fn() -> bool,
 }
 
+#[cfg(windows)]
 fn target_still_ready(guard: &TypingGuard<'_>, batches_sent: usize) -> Result<(), NotTyped> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     if (guard.user_typed)() {
@@ -291,6 +308,7 @@ fn target_still_ready(guard: &TypingGuard<'_>, batches_sent: usize) -> Result<()
     Ok(())
 }
 
+#[cfg(windows)]
 fn release_physical_modifiers() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, KEYEVENTF_KEYUP};
 
@@ -315,6 +333,7 @@ fn release_physical_modifiers() {
     let _ = send_input_batch(&inputs);
 }
 
+#[cfg(windows)]
 fn type_text_windows(
     text: &str,
     hwnd: windows::Win32::Foundation::HWND,
@@ -341,6 +360,7 @@ fn type_text_windows(
     Ok(())
 }
 
+#[cfg(windows)]
 fn encode_text_inputs(
     text: &str,
 ) -> Result<
@@ -389,6 +409,7 @@ fn encode_text_inputs(
     Ok((inputs, batch_ends))
 }
 
+#[cfg(windows)]
 fn keyboard_input(
     virtual_key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
     scan_code: u16,
@@ -409,6 +430,7 @@ fn keyboard_input(
     }
 }
 
+#[cfg(windows)]
 fn push_key(
     inputs: &mut Vec<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>,
     virtual_key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
@@ -418,6 +440,7 @@ fn push_key(
     inputs.push(keyboard_input(virtual_key, 0, KEYEVENTF_KEYUP));
 }
 
+#[cfg(windows)]
 fn send_input_batch(
     inputs: &[windows::Win32::UI::Input::KeyboardAndMouse::INPUT],
 ) -> Result<(), NotTyped> {
@@ -434,7 +457,7 @@ fn send_input_batch(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use super::*;
 

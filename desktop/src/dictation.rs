@@ -4,10 +4,14 @@
 use crate::audio::recorder::CaptureHandle;
 use crate::audio::{play_sound, AudioRecorder, LiveWave, SoundEffect};
 use crate::config::{AppStats, Settings};
+use crate::hotkey::wake_loop;
+#[cfg(windows)]
 use crate::hotkey::{
-    current_binding, input_held, note_user_typed, typed_generation, user_typed_since, wake_loop,
+    current_binding, input_held, note_user_typed, typed_generation, user_typed_since,
 };
-use crate::paste::{DeliveryOutcome, DeliverySteps, NotTyped, PasteInjector};
+#[cfg(windows)]
+use crate::paste::NotTyped;
+use crate::paste::{DeliveryOutcome, DeliverySteps, PasteInjector};
 use crate::priority;
 use crate::ui::window_util;
 use parking_lot::Mutex;
@@ -140,6 +144,7 @@ pub enum ViewChange {
         latency_ms: u64,
         notice: Option<(String, ErrorKind)>,
     },
+    #[cfg(windows)]
     PostDelivery {
         clipboard_failed: bool,
     },
@@ -175,8 +180,24 @@ enum Restart {
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
     Press(u64),
-    HoldReleased(Instant),
+    #[cfg(windows)]
+    HoldReleased {
+        asked: Instant,
+        generation: u64,
+    },
+    #[cfg(windows)]
     Toggled(Instant),
+    #[cfg(target_os = "linux")]
+    Toggle,
+    #[cfg(target_os = "linux")]
+    Start,
+    #[cfg(target_os = "linux")]
+    Stop,
+}
+
+#[cfg(target_os = "linux")]
+fn typed_generation() -> u64 {
+    0
 }
 
 /// The dictation of TDT: the microphone, the take, and the state between
@@ -184,6 +205,7 @@ pub enum Input {
 /// changes it returns.
 pub struct Dictation {
     phase: Phase,
+    #[cfg(windows)]
     take_id: u64,
     /// The last take. It stays after its end until its pump is done, so a
     /// new take does not start next to it.
@@ -218,6 +240,7 @@ impl Dictation {
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
         Self {
             phase: Phase::Idle,
+            #[cfg(windows)]
             take_id: 0,
             take: None,
             recorder,
@@ -253,11 +276,16 @@ impl Dictation {
         match AudioRecorder::new() {
             Ok(recorder) => {
                 log::note(&format!("Microphone: {}", recorder.describe()));
-                self.recorder = Some(recorder);
+                #[cfg(windows)]
+                {
+                    self.recorder = Some(recorder);
+                }
                 vec![ViewChange::MicrophoneReady]
             }
             Err(error) => vec![ViewChange::Error(
-                format!("Could not open the microphone. Check Windows microphone access and try again. {error}"),
+                format!(
+                    "Could not open the microphone. Check microphone access and try again. {error}"
+                ),
                 ErrorKind::Microphone,
             )],
         }
@@ -284,8 +312,13 @@ impl Dictation {
         // shortcut press is never dropped behind an already-finished take.
         self.take_results(&mut changes);
         if clicked && !self.is_busy() {
-            input.push(Input::Press(typed_generation()));
-            input.push(Input::Toggled(Instant::now()));
+            #[cfg(windows)]
+            {
+                input.push(Input::Press(typed_generation()));
+                input.push(Input::Toggled(Instant::now()));
+            }
+            #[cfg(target_os = "linux")]
+            input.push(Input::Start);
         }
         // The take must stop in this step.
         let mut stop_now = self.check_stream(&mut input, &mut changes);
@@ -307,8 +340,20 @@ impl Dictation {
             for input in input {
                 match input {
                     Input::Press(generation) => self.press(generation, &mut changes, &mut stop_now),
-                    Input::HoldReleased(asked) => self.release(asked, true, &mut stop_now),
-                    Input::Toggled(asked) => self.release(asked, false, &mut stop_now),
+                    #[cfg(windows)]
+                    Input::HoldReleased { asked, generation } => {
+                        self.release(asked, Some(generation), &mut stop_now)
+                    }
+                    #[cfg(windows)]
+                    Input::Toggled(asked) => self.release(asked, None, &mut stop_now),
+                    #[cfg(target_os = "linux")]
+                    Input::Start if !self.is_busy() => self.press(0, &mut changes, &mut stop_now),
+                    #[cfg(target_os = "linux")]
+                    Input::Toggle if !self.is_busy() => self.press(0, &mut changes, &mut stop_now),
+                    #[cfg(target_os = "linux")]
+                    Input::Toggle | Input::Stop if self.recording() => stop_now = true,
+                    #[cfg(target_os = "linux")]
+                    Input::Toggle | Input::Start | Input::Stop => {}
                 }
             }
         }
@@ -329,6 +374,11 @@ impl Dictation {
             });
         }
         self.take_results(&mut changes);
+        #[cfg(target_os = "linux")]
+        if !self.recording() {
+            self.recorder = None;
+        }
+        #[cfg(windows)]
         if !self.is_busy() {
             if let Some(recorder) = &self.recorder {
                 recorder.pause_input();
@@ -440,8 +490,11 @@ impl Dictation {
         };
         // Capture first: the buffer holds the audio until the pump drains it.
         recorder.start();
-        self.take_id = self.take_id.wrapping_add(1);
-        let take_id = self.take_id;
+        #[cfg(windows)]
+        let take_id = {
+            self.take_id = self.take_id.wrapping_add(1);
+            self.take_id
+        };
         *self.target.lock() = window_util::dictation_target_window();
         // The pill shows the take on the screen where the text goes.
         window_util::move_pill_to_screen_of(*self.target.lock());
@@ -457,13 +510,15 @@ impl Dictation {
             handle,
             self.engine.get(),
             generation,
-            move |result, generation| {
+            move |result, _generation| {
                 match result {
                     Ok(result) => {
                         let target = *target.lock();
                         let delivery = DeliveryTarget {
                             window: target,
-                            generation,
+                            #[cfg(windows)]
+                            generation: _generation,
+                            #[cfg(windows)]
                             take_id,
                         };
                         deliver_transcript(result, injector, events, &settings, delivery);
@@ -481,16 +536,21 @@ impl Dictation {
     }
 
     /// A hold always stops; a tap only stops a take that it did not start.
-    fn release(&mut self, asked: Instant, hold: bool, stop_now: &mut bool) {
-        let should_stop = hold || self.recording_before_press;
+    #[cfg(windows)]
+    fn release(&mut self, asked: Instant, hold_generation: Option<u64>, stop_now: &mut bool) {
+        let should_stop = hold_generation.is_some() || self.recording_before_press;
         self.recording_before_press = false;
         if should_stop && self.recording() && !*stop_now {
+            if let (Some(take), Some(generation)) = (&self.take, hold_generation) {
+                take.typing_generation.store(generation, Ordering::SeqCst);
+            }
             self.stop_on_shortcut(asked);
             *stop_now = true;
         }
     }
 
     fn stop_on_shortcut(&self, asked: Instant) {
+        #[cfg(windows)]
         if let Some(vk) = input_held(current_binding().vk) {
             note_user_typed(vk);
         }
@@ -533,6 +593,7 @@ impl Dictation {
                         notice,
                     });
                 }
+                #[cfg(windows)]
                 InternalEvent::PostDelivery {
                     take_id,
                     clipboard_failed,
@@ -587,6 +648,7 @@ enum InternalEvent {
         notice: Option<String>,
         latency_ms: u64,
     },
+    #[cfg(windows)]
     PostDelivery {
         take_id: u64,
         clipboard_failed: bool,
@@ -597,13 +659,17 @@ enum InternalEvent {
 
 struct DeliveryTarget {
     window: Option<isize>,
+    #[cfg(windows)]
     generation: u64,
+    #[cfg(windows)]
     take_id: u64,
 }
 
 enum CopyPlan {
+    #[cfg(windows)]
     Typed(Latency),
     Copy,
+    #[cfg(windows)]
     Fallback(NotTyped),
 }
 
@@ -640,6 +706,7 @@ fn enqueue_post_delivery(job: PostDeliveryJob) {
 
     // Keep the queue order even if the UI starts the next take as soon as it sees success.
     let _submit = SUBMIT.lock();
+    #[cfg(windows)]
     if let CopyPlan::Typed(latency) = job.plan {
         emit_event(
             &job.events,
@@ -658,20 +725,24 @@ impl PostDeliveryJob {
     fn finish(mut self) {
         let text = &self.result.text;
         let clipboard_text = match &self.plan {
+            #[cfg(windows)]
             CopyPlan::Fallback(_) => text.trim(),
             _ => text,
         };
         let copied = self.injector.copy_timed(clipboard_text, &mut self.steps);
         let latency = match &self.plan {
+            #[cfg(windows)]
             CopyPlan::Typed(latency) => *latency,
             _ => self.result.latency(Instant::now()),
         };
         let delivered = match self.plan {
+            #[cfg(windows)]
             CopyPlan::Typed(_) => Ok(match copied {
                 Ok(()) => DeliveryOutcome::Pasted,
                 Err(error) => DeliveryOutcome::PastedNotCopied(error),
             }),
             CopyPlan::Copy => copied.map(|()| DeliveryOutcome::Copied),
+            #[cfg(windows)]
             CopyPlan::Fallback(reason) => copied.map(|()| DeliveryOutcome::CopiedFallback(reason)),
         };
         log_delivery(
@@ -684,16 +755,20 @@ impl PostDeliveryJob {
         );
         AppStats::update(|stats| stats.record(text, self.result.duration_secs, latency.total_ms()));
         let event = match delivered {
+            #[cfg(windows)]
             Ok(DeliveryOutcome::Pasted | DeliveryOutcome::PastedNotCopied(_)) => {
                 InternalEvent::PostDelivery {
                     take_id: self.target.take_id,
                     clipboard_failed: matches!(delivered, Ok(DeliveryOutcome::PastedNotCopied(_))),
                 }
             }
-            Ok(outcome) => InternalEvent::TranscribeSuccess {
+            Ok(_outcome) => InternalEvent::TranscribeSuccess {
                 text: self.result.text,
                 auto_pasted: false,
-                notice: match outcome {
+                #[cfg(target_os = "linux")]
+                notice: None,
+                #[cfg(windows)]
+                notice: match _outcome {
                     DeliveryOutcome::CopiedFallback(reason) => Some(reason.notice().to_string()),
                     _ => None,
                 },
@@ -715,7 +790,7 @@ fn deliver_transcript(
     settings: &Settings,
     target: DeliveryTarget,
 ) {
-    let (should_paste, clean_fillers, save_take) =
+    let (_should_paste, clean_fillers, save_take) =
         settings.get(|config| (config.auto_paste, config.remove_fillers, config.save_takes));
     // The model's own text, before the filler removal. The disk write must
     // not delay the text.
@@ -735,24 +810,31 @@ fn deliver_transcript(
         return;
     }
 
-    let mut steps = DeliverySteps::default();
-    let user_typed = || user_typed_since(target.generation);
-    let plan = if user_typed().is_some() {
-        CopyPlan::Fallback(NotTyped::UserTyped)
-    } else if should_paste {
-        match injector.try_type(
-            &result.text,
-            target.window,
-            &|| user_typed().is_some(),
-            &mut steps,
-        ) {
-            Ok(()) => CopyPlan::Typed(result.latency(steps.typed_at.unwrap_or_else(Instant::now))),
-            Err(reason) => CopyPlan::Fallback(reason),
-        }
-    } else {
-        CopyPlan::Copy
+    #[cfg(target_os = "linux")]
+    let (plan, typed_key, steps) = (CopyPlan::Copy, None, DeliverySteps::default());
+    #[cfg(windows)]
+    let (plan, typed_key, steps) = {
+        let mut steps = DeliverySteps::default();
+        let user_typed = || user_typed_since(target.generation);
+        let plan = if !_should_paste {
+            CopyPlan::Copy
+        } else if user_typed().is_some() {
+            CopyPlan::Fallback(NotTyped::UserTyped)
+        } else {
+            match injector.try_type(
+                &result.text,
+                target.window,
+                &|| user_typed().is_some(),
+                &mut steps,
+            ) {
+                Ok(()) => {
+                    CopyPlan::Typed(result.latency(steps.typed_at.unwrap_or_else(Instant::now)))
+                }
+                Err(reason) => CopyPlan::Fallback(reason),
+            }
+        };
+        (plan, user_typed(), steps)
     };
-    let typed_key = user_typed();
     result.audio = Vec::new();
     enqueue_post_delivery(PostDeliveryJob {
         injector,
@@ -770,26 +852,37 @@ fn deliver_transcript(
 fn log_delivery(
     delivered: &Result<DeliveryOutcome, String>,
     target: Option<isize>,
-    typed_key: Option<u16>,
+    _typed_key: Option<u16>,
     latency: Latency,
     take: &LiveTranscript,
     steps: DeliverySteps,
 ) {
     let result = match delivered {
+        #[cfg(windows)]
         Ok(DeliveryOutcome::Pasted) => "typed".to_string(),
+        #[cfg(windows)]
         Ok(DeliveryOutcome::PastedNotCopied(error)) => format!("typed, not copied: {error}"),
-        Ok(DeliveryOutcome::Copied) => "copied (auto-paste is off)".to_string(),
+        Ok(DeliveryOutcome::Copied) if cfg!(windows) => "copied (auto-paste is off)".to_string(),
+        Ok(DeliveryOutcome::Copied) => "copied to clipboard".to_string(),
+        #[cfg(windows)]
         Ok(DeliveryOutcome::CopiedFallback(NotTyped::UserTyped)) => format!(
             "copied, not typed: key 0x{:02X} went down while TDT was finishing",
-            typed_key.unwrap_or(0)
+            _typed_key.unwrap_or(0)
         ),
+        #[cfg(windows)]
         Ok(DeliveryOutcome::CopiedFallback(reason)) => format!("copied, not typed: {reason}"),
         Err(error) => format!("not copied: {error}"),
     };
+    #[cfg(windows)]
     let app = target.map_or_else(
         || "no window".to_string(),
         |raw| crate::target::Target::of(raw).to_string(),
     );
+    #[cfg(target_os = "linux")]
+    let app = {
+        let _ = target;
+        "clipboard"
+    };
     let diag = take.diagnostics;
     let show_diag = latency.model >= Duration::from_millis(150)
         || latency.last_word >= Duration::from_millis(100)

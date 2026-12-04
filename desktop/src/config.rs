@@ -99,9 +99,9 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            auto_paste: true,
+            auto_paste: cfg!(windows),
             remove_fillers: true,
-            check_updates: true,
+            check_updates: cfg!(windows),
             hotkey: crate::hotkey::HotkeyBinding::DEFAULT.display(),
             model_dir: None,
             model_id: voice_stt_desktop::stt::DEFAULT_MODEL_ID.to_string(),

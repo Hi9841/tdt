@@ -10,6 +10,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  linux:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/linux.yml
   desktop:
     runs-on: windows-latest
     steps:
@@ -36,6 +40,8 @@ jobs:
         run: cargo fmt --manifest-path desktop/Cargo.toml -- --check
       - name: Build
         run: cargo build --locked --manifest-path desktop/Cargo.toml
+      - name: Test
+        run: cargo test --locked --manifest-path desktop/Cargo.toml --bin TDT
       - name: Clippy
         run: cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --all-features -- -D warnings
       - name: Installer stub

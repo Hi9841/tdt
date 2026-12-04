@@ -5,7 +5,7 @@
 <h1 align="center">TDT (Talk Don't Type)</h1>
 
 <p align="center">
-  <b>Offline dictation for Windows.</b> Press a key, speak, and the text appears in the app you use.<br>
+  <b>Offline dictation for Windows and Linux.</b> Press a key, speak, and get text on your computer.<br>
   No cloud, no account, no audio leaves your computer.
 </p>
 
@@ -38,6 +38,8 @@
 
 ## Install
 
+### Windows
+
 1. Download `TDT-Setup.exe` from the
    [latest release](https://github.com/Hi9841/tdt/releases/latest) and run it.
    Setup installs TDT for the current user and opens it.
@@ -46,7 +48,46 @@
 To uninstall, use Windows Settings > Apps. Your models and your dictionary
 stay.
 
+### Linux
+
+Download the package for your x86-64 distro from the GitHub release that includes Linux assets:
+
+| Distro | Install |
+|---|---|
+| Ubuntu 24.04 LTS or newer, Debian 13 or newer | `sudo apt install ./tdt_*_amd64.deb` |
+| Fedora | `sudo dnf install ./tdt-*.x86_64.rpm` |
+| Arch and Omarchy | `sudo pacman -U ./tdt-*-x86_64.pkg.tar.zst` |
+
+On other x86-64 distros with glibc 2.39 or newer, extract the `linux-x86_64.tar.gz`
+archive and run its `usr/bin/tdt` from a terminal. The archive doesn't install
+system dependencies or a launcher.
+
+Open **TDT** from your app launcher. In Settings, download a speech model. Keep
+TDT open while you dictate. Linux copies each transcript to your clipboard;
+paste it yourself into the destination app. Updates come from the package, not
+the Windows in-app updater.
+
+In GNOME or KDE, add a custom desktop shortcut that runs `/usr/bin/tdt --toggle`.
+Press it once to start and again to stop. For hold-to-talk on Hyprland/Omarchy,
+use an unused shortcut in `~/.config/hypr/bindings.conf`, for example:
+
+```ini
+bind = SUPER SHIFT, D, exec, /usr/bin/tdt --start
+bindr = SUPER SHIFT, D, exec, /usr/bin/tdt --stop
+```
+
+Release `D` before releasing the modifiers, or use the toggle shortcut instead.
+TDT needs a working ALSA default input and Vulkan driver. If your desktop uses
+PipeWire but TDT can't open the default microphone, install the distro's
+`pipewire-alsa` package and retry. On Wayland, clipboard access uses the data
+control protocol when available and XWayland otherwise. Keep XWayland enabled
+if your compositor doesn't provide data control. TDT logs to
+`~/.local/share/tdt/tdt.log` by default. To uninstall, remove `tdt` with your
+package manager. Your models and dictionary stay in your data directory.
+
 ## Use
+
+The shortcuts and automatic insertion in this section apply to Windows.
 
 <p align="center">
   <img src="docs/images/app/usage-example.png" alt="Hold Ctrl+; and speak; Trit transcribes on your computer; the text is typed into your app and the pill shows Pasted" width="920">
@@ -119,7 +160,9 @@ has the shortest time per clip. The full tables and the method are in
 
 ## Build from source
 
-You need Rust stable on Windows.
+You need Rust stable. On Linux, install the build dependencies listed in
+`.github/workflows/linux.yml`, and build with
+`cargo build --locked --release --manifest-path desktop/Cargo.toml --bin TDT`.
 
 ```powershell
 cargo run --release --bin download-model --manifest-path .\desktop\Cargo.toml

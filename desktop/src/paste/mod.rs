@@ -1,2 +1,4 @@
 pub mod injector;
-pub use injector::{DeliveryOutcome, DeliverySteps, NotTyped, PasteInjector};
+#[cfg(windows)]
+pub use injector::NotTyped;
+pub use injector::{DeliveryOutcome, DeliverySteps, PasteInjector};

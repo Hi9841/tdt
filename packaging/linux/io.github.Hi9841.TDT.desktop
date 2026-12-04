@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=TDT (Talk Don't Type)
+Comment=Offline speech-to-text dictation
+Exec=/usr/bin/tdt
+Icon=io.github.Hi9841.TDT
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=dictation;speech;transcription;

@@ -84,6 +84,9 @@ pub fn current_version() -> &'static str {
 }
 
 pub fn updates_disabled() -> bool {
+    if !cfg!(windows) {
+        return true;
+    }
     matches!(
         std::env::var("TDT_DISABLE_UPDATES")
             .map(|v| v.trim().to_ascii_lowercase())
@@ -92,7 +95,9 @@ pub fn updates_disabled() -> bool {
     )
 }
 
+#[cfg(windows)]
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(8);
+#[cfg(windows)]
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// The Settings text of the automatic checks: `FIRST_CHECK_AFTER`,
 /// `CHECK_EVERY`, and the check when the panel opens.
@@ -100,6 +105,7 @@ pub const AUTOMATIC_SCHEDULE: &str = "At start, every hour, and when Settings op
 
 /// Checks soon after the start, then each `CHECK_EVERY`, while
 /// `auto_checks` gives true. Opening the panel checks too (`AUTOMATIC_SCHEDULE`).
+#[cfg(windows)]
 pub fn start_automatic_checks(
     cell: Arc<Mutex<UpdatePhase>>,
     auto_checks: impl Fn() -> bool + Send + 'static,
@@ -318,6 +324,7 @@ fn agent(timeout: Duration) -> ureq::Agent {
 }
 
 /// Deletes the setup that an earlier update downloaded.
+#[cfg(windows)]
 pub fn remove_downloaded_setups() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;

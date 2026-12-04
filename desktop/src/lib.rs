@@ -5,12 +5,20 @@ pub const SAMPLE_RATE: usize = 16_000;
 /// `%LOCALAPPDATA%\TDT`: the models, the dictionary, and the test takes.
 /// Setup installs TDT.exe here too, and uninstall keeps `models` and
 /// `dictionary.txt` (`packaging/tdt-setup`, `USER_DATA`).
+#[cfg(windows)]
 pub fn data_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|dir| std::path::PathBuf::from(dir).join(DATA_DIR_NAME))
 }
 
 /// The name of the data folder in `%LOCALAPPDATA%`.
+#[cfg(windows)]
 pub const DATA_DIR_NAME: &str = "TDT";
+
+#[cfg(not(windows))]
+pub fn data_dir() -> Option<std::path::PathBuf> {
+    directories::ProjectDirs::from("com", "tdt", "TDT")
+        .map(|dirs| dirs.data_local_dir().to_path_buf())
+}
 
 pub mod log;
 pub mod resample;

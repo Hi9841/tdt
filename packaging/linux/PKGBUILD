@@ -1,0 +1,17 @@
+pkgname=tdt
+pkgver=${TDT_PACKAGE_VERSION:?Set TDT_PACKAGE_VERSION to the version of the local TDT archive}
+pkgrel=1
+pkgdesc='Offline speech-to-text dictation'
+arch=('x86_64')
+url='https://github.com/Hi9841/tdt'
+license=('LicenseRef-PolyForm-Noncommercial-1.0.0')
+depends=('glibc' 'gcc-libs' 'alsa-lib' 'fontconfig' 'freetype2' 'libxcb' 'libxkbcommon' 'libxkbcommon-x11' 'wayland' 'vulkan-icd-loader' 'xdg-utils')
+optdepends=('vulkan-swrast: software Vulkan driver' 'pipewire-alsa: record through PipeWire')
+options=('!strip' '!debug')
+source=("tdt-$pkgver-linux-x86_64.tar.gz")
+sha256sums=("${TDT_ARCHIVE_SHA256:?Set TDT_ARCHIVE_SHA256 to the verified archive digest}")
+
+package() {
+  cp -a -- "$srcdir/usr" "$pkgdir/"
+  install -Dm644 -- "$srcdir/usr/share/doc/tdt/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -32,6 +32,15 @@ pub fn prewarm() {
 }
 
 pub fn play_sound(effect: SoundEffect) {
+    #[cfg(target_os = "linux")]
+    let _ = effect;
+
+    #[cfg(windows)]
+    play_windows(effect);
+}
+
+#[cfg(windows)]
+fn play_windows(effect: SoundEffect) {
     let wav_bytes: &'static [u8] = wav_for(effect);
 
     use windows::core::PCWSTR;

@@ -37,3 +37,8 @@ jobs:
             dist/TDT-Setup.exe
             dist/SHA256SUMS.txt
           generate_release_notes: true
+  linux:
+    needs: windows
+    uses: ./.github/workflows/linux.yml
+    with:
+      publish: true

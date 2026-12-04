@@ -1,6 +1,6 @@
 [package]
 name = "voice-stt-desktop"
-version = "0.9.17"
+version = "0.9.18"
 edition = "2021"
 description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and GPUI, with its own Parakeet speech engine"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -39,8 +39,6 @@ gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1a28cff4
 ely-gpui-component = { git = "https://git.zacharyzhang.com/ZacharyZhang-NY/Ely-GPUI-Components", rev = "2f8b2f687cd1e9b98a7cd29d4e882d09406fc547" }
 cpal = "0.15"
 arboard = "3.4"
-# Linux AppIndicator pulls an old glib stack that cannot share a lockfile with Zed's GPUI.
-tray-icon = { version = "0.26", default-features = false }
 crossbeam-channel = "0.5"
 # The hotkey channel: the UI loop awaits it, so a key press wakes the loop at once.
 async-channel = "2.5"
@@ -54,6 +52,7 @@ sha2 = "0.10"
 mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.26", default-features = false }
 windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -74,6 +73,11 @@ windows = { version = "0.58", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_ProcessStatus"
 ] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.4", features = ["wayland-data-control"] }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1a28cff4b409169bac058bca40dfbfeb7621d19b", features = ["wayland", "x11"] }
+jiff = "0.2"
 
 [build-dependencies]
 embed-resource = "3.0"
