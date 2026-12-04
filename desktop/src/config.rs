@@ -90,6 +90,8 @@ pub struct AppConfig {
     pub hotkey: String,
     pub model_dir: Option<PathBuf>,
     pub model_id: String,
+    /// Run speech inference on the GPU when enabled (`false` uses the CPU).
+    pub use_gpu: bool,
     /// Keep each take's audio and text in `%LOCALAPPDATA%\TDT\takes` for testing.
     pub save_takes: bool,
 }
@@ -103,6 +105,7 @@ impl Default for AppConfig {
             hotkey: crate::hotkey::HotkeyBinding::DEFAULT.display(),
             model_dir: None,
             model_id: voice_stt_desktop::stt::DEFAULT_MODEL_ID.to_string(),
+            use_gpu: false,
             save_takes: false,
         }
     }
@@ -273,5 +276,41 @@ impl AppStats {
 
     pub fn save(&self) -> Result<(), std::io::Error> {
         write_json_atomic(&Self::stats_path(), self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppConfig;
+
+    #[test]
+    fn default_use_gpu_is_false() {
+        assert!(!AppConfig::default().use_gpu);
+    }
+
+    #[test]
+    fn missing_use_gpu_field_defaults_to_false() {
+        let json = r#"{
+            "auto_paste": false,
+            "remove_fillers": false,
+            "check_updates": false,
+            "hotkey": "Ctrl+Space",
+            "model_id": "parakeet-redux"
+        }"#;
+        let parsed: AppConfig = serde_json::from_str(json).expect("deserialize config");
+        assert!(!parsed.use_gpu);
+        assert!(!parsed.auto_paste);
+        assert_eq!(parsed.model_id, "parakeet-redux");
+    }
+
+    #[test]
+    fn use_gpu_true_round_trips_through_json() {
+        let config = AppConfig {
+            use_gpu: true,
+            ..AppConfig::default()
+        };
+        let json = serde_json::to_string(&config).expect("serialize config");
+        let parsed: AppConfig = serde_json::from_str(&json).expect("deserialize config");
+        assert!(parsed.use_gpu);
     }
 }

@@ -36,6 +36,23 @@ impl EngineSlot {
         *self.0.lock() = engine;
     }
 
+    pub fn swap(&self, engine: Option<Arc<SttEngine>>) -> Option<Arc<SttEngine>> {
+        std::mem::replace(&mut *self.0.lock(), engine)
+    }
+
+    pub fn replace_if_same(&self, expected: &Arc<SttEngine>, replacement: Arc<SttEngine>) -> bool {
+        let mut slot = self.0.lock();
+        if slot
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, expected))
+        {
+            *slot = Some(replacement);
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn is_some(&self) -> bool {
         self.0.lock().is_some()
     }

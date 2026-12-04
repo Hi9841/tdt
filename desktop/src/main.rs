@@ -129,6 +129,11 @@ fn main() {
     let hotkey_label = hotkey_binding.display();
 
     let model_dir = settings.get(|config| config.model_dir.clone());
+    let initial_device = if settings.get(|config| config.use_gpu) {
+        trit::Device::Gpu
+    } else {
+        trit::Device::Cpu
+    };
     let stt_engine = EngineSlot::default();
     stt_engine.set(
         if let Some(dir) = models::find_dir(model_spec, model_dir.as_deref()) {
@@ -137,7 +142,11 @@ fn main() {
                 model_spec.label,
                 dir.display()
             ));
-            Some(Arc::new(SttEngine::new(&dir, model_spec)))
+            Some(Arc::new(SttEngine::new_with_device(
+                &dir,
+                model_spec,
+                initial_device,
+            )))
         } else {
             log::note(&format!(
                 "{} is not downloaded. Open Settings to download it.",
@@ -333,8 +342,8 @@ fn main() {
                         }
                         let retry = this
                             .update(cx, |view, cx| {
-                                view.take_ready_model();
-                                if view.model_load_moved() {
+                                let model_changed = view.take_ready_model();
+                                if view.model_load_moved() || model_changed {
                                     cx.notify();
                                 }
                                 view.take_retry_microphone()
@@ -572,9 +581,26 @@ impl Live {
         // dictation does not pay the full initialization cost after release.
         // prepare() serializes with recording and retries on failure.
         if let Some(engine) = stt_engine.get() {
-            std::thread::spawn(move || {
-                if let Err(error) = engine.prepare() {
+            let slot = stt_engine.clone();
+            std::thread::spawn(move || match engine.prepare() {
+                Ok(()) => wake_loop(),
+                Err(error) => {
                     log::note(&format!("Could not prepare the speech model: {error}"));
+                    if engine.device() == trit::Device::Gpu {
+                        log::note("Falling back to CPU because GPU initialization failed.");
+                        let cpu_engine = Arc::new(engine.with_device(trit::Device::Cpu));
+                        if slot.replace_if_same(&engine, Arc::clone(&cpu_engine)) {
+                            wake_loop();
+                            trit::release_memory();
+                            if let Err(cpu_error) = cpu_engine.prepare() {
+                                log::note(&format!(
+                                    "Could not prepare the CPU fallback model: {cpu_error}"
+                                ));
+                            } else {
+                                wake_loop();
+                            }
+                        }
+                    }
                 }
             });
         }

@@ -776,7 +776,7 @@ impl std::fmt::Display for Latency {
     }
 }
 
-/// Speech to text for one installed model, on Trit and the CPU. The model
+/// Speech to text for one installed model, on Trit (CPU or GPU). The model
 /// loads on first use.
 pub struct SttEngine {
     model_dir: PathBuf,
@@ -784,6 +784,10 @@ pub struct SttEngine {
     precision: trit::Precision,
     /// `ModelSpec::end_quiet_samples`.
     end_quiet: usize,
+    /// Device requested for this engine (`Device::Cpu` by default).
+    device: trit::Device,
+    /// GPU adapter description captured when prepared on GPU.
+    gpu_adapter: Mutex<Option<String>>,
     native: Mutex<Option<Arc<Trit>>>,
     /// Held during a load, so a take that starts during the startup load
     /// waits for it instead of loading a second model.
@@ -794,10 +798,38 @@ pub struct SttEngine {
 
 impl SttEngine {
     pub fn new(model_dir: &Path, spec: &ModelSpec) -> Self {
+        Self::new_with_device(model_dir, spec, trit::Device::Cpu)
+    }
+
+    pub fn new_with_device(model_dir: &Path, spec: &ModelSpec, device: trit::Device) -> Self {
         Self {
             model_dir: model_dir.to_path_buf(),
             precision: spec.precision,
             end_quiet: spec.end_quiet_samples,
+            device,
+            gpu_adapter: Mutex::new(None),
+            native: Mutex::new(None),
+            loading: Mutex::new(()),
+            dictionary: Mutex::new(dictionary::Watch::default()),
+        }
+    }
+
+    pub fn device(&self) -> trit::Device {
+        self.device
+    }
+
+    pub fn gpu_adapter(&self) -> Option<String> {
+        self.gpu_adapter.lock().clone()
+    }
+
+    /// Creates an unloaded copy of this engine configuration targeting `device`.
+    pub fn with_device(&self, device: trit::Device) -> Self {
+        Self {
+            model_dir: self.model_dir.clone(),
+            precision: self.precision,
+            end_quiet: self.end_quiet,
+            device,
+            gpu_adapter: Mutex::new(None),
             native: Mutex::new(None),
             loading: Mutex::new(()),
             dictionary: Mutex::new(dictionary::Watch::default()),
@@ -821,9 +853,9 @@ impl SttEngine {
         // model, so they count as file memory, not TDT's private memory.
         let started = Instant::now();
         let options = LoadOptions {
+            device: self.device,
             cache: true,
             precision: self.precision,
-            ..LoadOptions::default()
         };
         let engine = Trit::load_reporting(&self.model_dir, &options, progress)?;
         let cache_state = if engine.loaded_from_cache() {
@@ -831,9 +863,19 @@ impl SttEngine {
         } else {
             "rebuilt"
         };
+        let gpu_requested = self.device == trit::Device::Gpu
+            || std::env::var("TRIT_DEVICE")
+                .ok()
+                .is_some_and(|name| name.eq_ignore_ascii_case("gpu"));
+        *self.gpu_adapter.lock() = if gpu_requested {
+            trit::gpu_adapter().ok()
+        } else {
+            None
+        };
         crate::log::note(&format!(
-            "Speech model ready in {} ms (cache {cache_state}).",
-            started.elapsed().as_millis()
+            "Speech model ready in {} ms (device {}, cache {cache_state}).",
+            started.elapsed().as_millis(),
+            self.device.name()
         ));
         let engine = Arc::new(engine);
         *self.native.lock() = Some(Arc::clone(&engine));
@@ -1430,5 +1472,26 @@ mod tests {
             finish_rolling_read(None, empty, Duration::ZERO, 0, 16_000, &mut wait_ms),
             None
         );
+    }
+
+    #[test]
+    fn engine_defaults_to_cpu_and_supports_device_selection() {
+        let dir = Path::new("models/parakeet-redux");
+        let spec = &super::super::models::DEFAULT;
+
+        let default_engine = SttEngine::new(dir, spec);
+        assert_eq!(default_engine.device(), trit::Device::Cpu);
+        assert!(default_engine.gpu_adapter().is_none());
+
+        let gpu_engine = SttEngine::new_with_device(dir, spec, trit::Device::Gpu);
+        assert_eq!(gpu_engine.device(), trit::Device::Gpu);
+        assert!(gpu_engine.gpu_adapter().is_none());
+
+        let auto_engine = SttEngine::new_with_device(dir, spec, trit::Device::Auto);
+        assert_eq!(auto_engine.device(), trit::Device::Auto);
+
+        let fallback = gpu_engine.with_device(trit::Device::Cpu);
+        assert_eq!(fallback.device(), trit::Device::Cpu);
+        assert!(fallback.gpu_adapter().is_none());
     }
 }

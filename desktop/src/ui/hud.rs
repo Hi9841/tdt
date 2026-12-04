@@ -22,7 +22,7 @@ use ely_gpui_component::theme::{ActiveTheme, ControlSize, IconSize};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use parking_lot::Mutex;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use voice_stt_desktop::stt::{
@@ -428,9 +428,25 @@ impl PanelMotion {
 /// The model that the model-change previews switch to.
 const PREVIEW_OTHER_MODEL: &str = models::UNIFIED_ID;
 
-struct PreparedModel {
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ModelLoad {
+    seq: u64,
     id: String,
+    use_gpu: bool,
+}
+
+struct PreparedModel {
+    seq: u64,
+    id: String,
+    use_gpu: bool,
+    gpu_adapter: Option<String>,
     engine: Arc<SttEngine>,
+}
+
+struct ModelLoadError {
+    seq: u64,
+    use_gpu: bool,
+    message: String,
 }
 
 pub struct HudView {
@@ -473,7 +489,12 @@ pub struct HudView {
     clear_history_pending: bool,
     active_model: Option<String>,
     installed_models: Vec<String>,
-    model_loading: Option<String>,
+    model_loading: Option<ModelLoad>,
+    model_load_seq: u64,
+    live_load_seq: Arc<AtomicU64>,
+    selected_use_gpu: bool,
+    active_use_gpu: bool,
+    gpu_adapter: Option<String>,
     /// Thousandths of the model load in progress, written by the load thread.
     model_progress: Arc<AtomicU32>,
     /// The value of `model_progress` that the last frame drew.
@@ -481,8 +502,8 @@ pub struct HudView {
     /// The model that the last load made active, for the "ready" note.
     model_ready_note: Option<&'static str>,
     prepared_model: Option<PreparedModel>,
-    model_ready_tx: crossbeam_channel::Sender<Result<PreparedModel, String>>,
-    model_ready_rx: crossbeam_channel::Receiver<Result<PreparedModel, String>>,
+    model_ready_tx: crossbeam_channel::Sender<Result<PreparedModel, ModelLoadError>>,
+    model_ready_rx: crossbeam_channel::Receiver<Result<PreparedModel, ModelLoadError>>,
     preview_ready: Option<bool>,
     /// The preview captures (`ui::preview`): a frozen clock (`age`), and
     /// no side effects outside the view.
@@ -504,7 +525,15 @@ impl HudView {
     ) -> Self {
         let config = settings.get(AppConfig::clone);
         let selected_model = models::resolve(&config.model_id).id.to_string();
-        let active_model = stt_engine.is_some().then(|| selected_model.clone());
+        let live_engine = stt_engine.get();
+        let active_model = live_engine.as_ref().map(|_| selected_model.clone());
+        let selected_use_gpu = live_engine.as_ref().map_or(config.use_gpu, |engine| {
+            engine.device() == trit::Device::Gpu
+        });
+        let active_use_gpu = live_engine
+            .as_ref()
+            .is_some_and(|engine| engine.device() == trit::Device::Gpu);
+        let gpu_adapter = live_engine.as_ref().and_then(|engine| engine.gpu_adapter());
         let installed_models = CATALOG
             .iter()
             .filter(|model| models::find_dir(model, config.model_dir.as_deref()).is_some())
@@ -552,6 +581,11 @@ impl HudView {
             active_model,
             installed_models,
             model_loading: None,
+            model_load_seq: 0,
+            live_load_seq: Arc::new(AtomicU64::new(0)),
+            selected_use_gpu,
+            active_use_gpu,
+            gpu_adapter,
             model_progress: Arc::new(AtomicU32::new(0)),
             model_progress_drawn: 0,
             model_ready_note: None,
@@ -593,6 +627,11 @@ impl HudView {
         self.status = HudStatus::Idle;
         self.preview_ready = Some(true);
         self.active_model = Some(models::DEFAULT_MODEL_ID.into());
+        self.model_loading = None;
+        self.prepared_model = None;
+        self.selected_use_gpu = false;
+        self.active_use_gpu = false;
+        self.gpu_adapter = None;
         self.installed_models = vec![models::DEFAULT_MODEL_ID.into()];
         self.active_tab = if is_panel {
             SettingsTab::Settings
@@ -666,7 +705,11 @@ impl HudView {
             PreviewSpec::PanelModelLoading => {
                 self.installed_models.push(PREVIEW_OTHER_MODEL.into());
                 self.selected_model = PREVIEW_OTHER_MODEL.into();
-                self.model_loading = Some(PREVIEW_OTHER_MODEL.into());
+                self.model_loading = Some(ModelLoad {
+                    seq: self.model_load_seq,
+                    id: PREVIEW_OTHER_MODEL.into(),
+                    use_gpu: self.selected_use_gpu,
+                });
                 self.model_progress.store(450, Ordering::Relaxed);
             }
             PreviewSpec::PanelModelReady => {
@@ -868,33 +911,86 @@ impl HudView {
         )
     }
 
-    pub fn take_ready_model(&mut self) {
+    fn next_load_seq(&mut self) -> u64 {
+        self.model_load_seq = self.model_load_seq.wrapping_add(1);
+        self.live_load_seq
+            .store(self.model_load_seq, Ordering::Relaxed);
+        self.model_load_seq
+    }
+
+    pub fn take_ready_model(&mut self) -> bool {
+        let mut changed = false;
         while let Ok(result) = self.model_ready_rx.try_recv() {
-            self.model_loading = None;
             match result {
-                Ok(model) => self.prepared_model = Some(model),
-                Err(error) => self.model_error = Some(error),
+                Ok(model) => {
+                    if model.seq == self.model_load_seq {
+                        self.model_loading = None;
+                        self.prepared_model = Some(model);
+                        changed = true;
+                    } else {
+                        std::thread::spawn(move || {
+                            drop(model);
+                            trit::release_memory();
+                        });
+                    }
+                }
+                Err(error) => {
+                    if error.seq == self.model_load_seq {
+                        self.model_loading = None;
+                        if error.use_gpu != self.active_use_gpu {
+                            self.selected_use_gpu = self.active_use_gpu;
+                        } else if !self.stt_engine.is_some() {
+                            self.selected_use_gpu = false;
+                        }
+                        self.model_error = Some(error.message);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        if self.model_loading.is_none() {
+            if let Some(engine) = self.stt_engine.get() {
+                let live_gpu = engine.device() == trit::Device::Gpu;
+                let live_adapter = engine.gpu_adapter();
+                if self.active_use_gpu != live_gpu {
+                    self.active_use_gpu = live_gpu;
+                    self.selected_use_gpu = live_gpu;
+                    self.gpu_adapter = live_adapter;
+                    changed = true;
+                } else if self.gpu_adapter != live_adapter {
+                    self.gpu_adapter = live_adapter;
+                    changed = true;
+                }
             }
         }
         if self.model_busy() {
-            return;
+            return changed;
         }
-        let matches_selection = self
-            .prepared_model
-            .as_ref()
-            .is_some_and(|model| model.id == self.selected_model);
+        let matches_selection = self.prepared_model.as_ref().is_some_and(|model| {
+            model.seq == self.model_load_seq
+                && model.id == self.selected_model
+                && model.use_gpu == self.selected_use_gpu
+        });
         if matches_selection {
             if let Some(model) = self.prepared_model.take() {
-                match self
-                    .settings
-                    .update(|config| config.model_id = model.id.clone())
-                {
+                match self.settings.update(|config| {
+                    config.model_id = model.id.clone();
+                    config.use_gpu = model.use_gpu;
+                }) {
                     Ok(()) => {
-                        self.stt_engine.set(Some(model.engine));
-                        // The previous engine is gone now: give its memory back.
-                        std::thread::spawn(trit::release_memory);
-                        self.model_ready_note = Some(models::resolve(&model.id).label);
+                        let old = self.stt_engine.swap(Some(model.engine));
+                        // The previous engine is gone now: give its buffers (CPU or GPU) back.
+                        std::thread::spawn(move || {
+                            drop(old);
+                            trit::release_memory();
+                        });
+                        let model_changed = self.active_model.as_deref() != Some(model.id.as_str());
+                        self.model_ready_note =
+                            model_changed.then(|| models::resolve(&model.id).label);
                         self.active_model = Some(model.id);
+                        self.active_use_gpu = model.use_gpu;
+                        self.selected_use_gpu = model.use_gpu;
+                        self.gpu_adapter = model.gpu_adapter;
                         self.model_error = None;
                         self.recovery = None;
                         if matches!(
@@ -903,37 +999,114 @@ impl HudView {
                         ) {
                             self.status = HudStatus::Idle;
                         }
+                        changed = true;
                     }
                     Err(error) => {
+                        self.selected_use_gpu = self.active_use_gpu;
                         self.model_error = Some(format!(
                             "Could not save the model choice. Try again. {error}"
                         ));
+                        std::thread::spawn(move || {
+                            drop(model);
+                            trit::release_memory();
+                        });
+                        changed = true;
                     }
                 }
             }
+        } else if let Some(stale) = self.prepared_model.take() {
+            std::thread::spawn(move || {
+                drop(stale);
+                trit::release_memory();
+            });
+        }
+        if self.model_loading.is_some() {
+            return changed;
         }
         let ready_id = match &*self.model_phase.lock() {
             DownloadPhase::Ready { id } => Some(id.clone()),
             _ => None,
         };
         let Some(id) = ready_id else {
-            return;
+            return changed;
         };
         *self.model_phase.lock() = DownloadPhase::Idle;
         if !self.installed_models.contains(&id) {
             self.installed_models.push(id.clone());
         }
         if self.selected_model == id {
-            self.install_engine(&id);
+            let use_gpu = self.selected_use_gpu;
+            self.install_engine(&id, use_gpu);
         }
+        true
     }
 
-    fn install_engine(&mut self, id: &str) {
-        if self.model_loading.is_some() {
+    fn set_use_gpu(&mut self, on: bool) {
+        if self.model_busy() {
+            self.model_error =
+                Some("Wait until transcription finishes, then switch between CPU and GPU.".into());
             return;
         }
+        if self.selected_use_gpu == on && self.model_loading.is_none() {
+            return;
+        }
+        self.selected_use_gpu = on;
+        self.model_ready_note = None;
+
         if self.preview {
+            self.next_load_seq();
+            self.model_loading = None;
+            self.prepared_model = None;
+            self.active_use_gpu = on;
+            self.gpu_adapter = on.then(|| "NVIDIA GeForce RTX 4090, Dx12, f16".to_string());
+            self.save_setting(|config| config.use_gpu = on);
+            self.model_error = None;
+            return;
+        }
+
+        let spec = models::resolve(&self.selected_model);
+        let installed = models::find_dir(spec, self.model_dir().as_deref()).is_some();
+        if !installed {
+            self.next_load_seq();
+            self.model_loading = None;
+            self.prepared_model = None;
+            if let Err(error) = self.settings.update(|config| config.use_gpu = on) {
+                voice_stt_desktop::log::note(&format!("Could not save GPU preference: {error}"));
+                self.selected_use_gpu = self.settings.get(|config| config.use_gpu);
+                self.model_error = Some(format!("Could not save GPU setting. Try again. {error}"));
+            } else {
+                self.model_error = None;
+            }
+            return;
+        }
+
+        if self.active_model.as_deref() == Some(spec.id)
+            && self.active_use_gpu == on
+            && self.stt_engine.is_some()
+        {
+            self.next_load_seq();
+            self.model_loading = None;
+            self.prepared_model = None;
+            if let Err(error) = self.settings.update(|config| config.use_gpu = on) {
+                voice_stt_desktop::log::note(&format!("Could not save GPU preference: {error}"));
+                self.model_error = Some(format!("Could not save GPU setting. Try again. {error}"));
+            } else {
+                self.model_error = None;
+            }
+            return;
+        }
+
+        self.install_engine(spec.id, on);
+    }
+
+    fn install_engine(&mut self, id: &str, use_gpu: bool) {
+        if self.preview {
+            self.next_load_seq();
+            self.model_loading = None;
             self.active_model = Some(id.into());
+            self.active_use_gpu = use_gpu;
+            self.selected_use_gpu = use_gpu;
+            self.gpu_adapter = use_gpu.then(|| "NVIDIA GeForce RTX 4090, Dx12, f16".to_string());
             self.preview_ready = Some(true);
             return;
         }
@@ -942,36 +1115,86 @@ impl HudView {
             self.model_error = Some("Download this model before using it.".into());
             return;
         };
-        self.model_loading = Some(id.into());
+        let seq = self.next_load_seq();
+        let switching_device_only = self.active_model.as_deref() == Some(spec.id);
+        self.model_loading = Some(ModelLoad {
+            seq,
+            id: spec.id.into(),
+            use_gpu,
+        });
+        self.prepared_model = None;
         self.model_error = None;
         self.model_ready_note = None;
-        self.model_progress.store(0, Ordering::Relaxed);
+        let progress = Arc::new(AtomicU32::new(0));
+        self.model_progress = Arc::clone(&progress);
         self.model_progress_drawn = 0;
+
         let tx = self.model_ready_tx.clone();
-        let progress = Arc::clone(&self.model_progress);
+        let live_seq = Arc::clone(&self.live_load_seq);
+        let device = if use_gpu {
+            trit::Device::Gpu
+        } else {
+            trit::Device::Cpu
+        };
         std::thread::spawn(move || {
-            let engine = SttEngine::new(&dir, spec);
+            if seq != live_seq.load(Ordering::Relaxed) {
+                return;
+            }
+            let engine = SttEngine::new_with_device(&dir, spec, device);
+            let progress_write = Arc::clone(&progress);
             let report: Arc<dyn Fn(f32) + Send + Sync> = Arc::new(move |fraction: f32| {
-                progress.store((fraction * 1000.0) as u32, Ordering::Relaxed);
+                progress_write.store((fraction * 1000.0) as u32, Ordering::Relaxed);
             });
-            let result = engine
-                .prepare_reporting(Some(report))
-                .map(|()| PreparedModel {
-                    id: spec.id.into(),
-                    engine: Arc::new(engine),
-                })
-                .map_err(|error| {
-                    format!(
-                        "Could not load {}. Your previous model is unchanged. {error}",
-                        spec.label
-                    )
-                });
+            let result = match engine.prepare_reporting(Some(report)) {
+                Ok(()) => {
+                    if seq != live_seq.load(Ordering::Relaxed) {
+                        drop(engine);
+                        trit::release_memory();
+                        return;
+                    }
+                    let gpu_adapter = engine.gpu_adapter();
+                    Ok(PreparedModel {
+                        seq,
+                        id: spec.id.into(),
+                        use_gpu,
+                        gpu_adapter,
+                        engine: Arc::new(engine),
+                    })
+                }
+                Err(error) => {
+                    if seq != live_seq.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    let message = if switching_device_only {
+                        if use_gpu {
+                            format!(
+                                "Could not switch to GPU. Your previous CPU engine is unchanged. {error}"
+                            )
+                        } else {
+                            format!(
+                                "Could not switch to CPU. Your previous GPU engine is unchanged. {error}"
+                            )
+                        }
+                    } else {
+                        format!(
+                            "Could not load {}. Your previous model is unchanged. {error}",
+                            spec.label
+                        )
+                    };
+                    Err(ModelLoadError {
+                        seq,
+                        use_gpu,
+                        message,
+                    })
+                }
+            };
             let _ = tx.send(result);
+            hotkey::wake_loop();
         });
     }
 
     fn select_model(&mut self, id: &str) {
-        if self.model_busy() || self.model_loading.is_some() {
+        if self.model_busy() {
             self.model_error =
                 Some("Wait until transcription finishes, then switch models.".into());
             return;
@@ -979,17 +1202,27 @@ impl HudView {
         let spec = models::resolve(id);
         self.selected_model = spec.id.to_string();
         self.model_ready_note = None;
-        if self.active_model.as_deref() == Some(id) {
+        if self.active_model.as_deref() == Some(spec.id)
+            && self.active_use_gpu == self.selected_use_gpu
+            && self.stt_engine.is_some()
+        {
+            self.next_load_seq();
+            self.model_loading = None;
+            self.prepared_model = None;
             self.model_error = None;
             return;
         }
         if self
             .installed_models
             .iter()
-            .any(|installed| installed == id)
+            .any(|installed| installed == spec.id)
         {
-            self.install_engine(spec.id);
+            let use_gpu = self.selected_use_gpu;
+            self.install_engine(spec.id, use_gpu);
         } else {
+            self.next_load_seq();
+            self.model_loading = None;
+            self.prepared_model = None;
             self.model_error = None;
         }
     }
@@ -1006,7 +1239,8 @@ impl HudView {
         }
         let spec = models::resolve(&self.selected_model);
         if models::find_dir(spec, self.model_dir().as_deref()).is_some() {
-            self.install_engine(spec.id);
+            let use_gpu = self.selected_use_gpu;
+            self.install_engine(spec.id, use_gpu);
             return;
         }
         let dest = models::install_dir(spec);
@@ -2477,6 +2711,17 @@ impl HudView {
 
         let spec = models::resolve(&self.selected_model);
         let installed = self.installed_models.iter().any(|id| id == spec.id);
+        let loading_model_switch = self.model_loading.as_ref().is_some_and(|loading| {
+            loading.id == spec.id && self.active_model.as_deref() != Some(spec.id)
+        });
+        let gpu_switching_to = self
+            .model_loading
+            .as_ref()
+            .filter(|loading| {
+                loading.use_gpu != self.active_use_gpu
+                    || self.active_model.as_deref() == Some(loading.id.as_str())
+            })
+            .map(|loading| loading.use_gpu);
         let model_guard = self.model_phase.lock();
         let model_phase = &*model_guard;
         let downloading = matches!(
@@ -2491,7 +2736,7 @@ impl HudView {
                 progress.file_count
             ),
             DownloadPhase::Failed { id, message } if id == spec.id => message.clone(),
-            _ if self.model_loading.as_deref() == Some(spec.id) => {
+            _ if loading_model_switch => {
                 let percent = self.model_progress.load(Ordering::Relaxed) / 10;
                 match self
                     .active_model
@@ -2565,7 +2810,7 @@ impl HudView {
             DownloadPhase::Downloading { id, progress } if id == spec.id => Some(
                 controls::progress_bar("model_progress", progress.done, progress.total),
             ),
-            _ if self.model_loading.as_deref() == Some(spec.id) => Some(controls::progress_bar(
+            _ if loading_model_switch => Some(controls::progress_bar(
                 "model_load",
                 u64::from(self.model_progress.load(Ordering::Relaxed)),
                 1000,
@@ -2577,7 +2822,7 @@ impl HudView {
             .filter(|_| self.active_model.as_deref() == Some(spec.id))
             .map(|label| format!("{label} is loaded and ready."));
         drop(model_guard);
-        let running_note = if self.model_loading.as_deref() != Some(spec.id) {
+        let running_note = if !loading_model_switch {
             self.active_model
                 .as_ref()
                 .filter(|active| active.as_str() != self.selected_model)
@@ -2595,7 +2840,8 @@ impl HudView {
             None
         };
         let show_activate = installed
-            && self.active_model.as_deref() != Some(spec.id)
+            && (self.active_model.as_deref() != Some(spec.id)
+                || self.active_use_gpu != self.selected_use_gpu)
             && self.model_loading.is_none();
 
         let model_actions = div()
@@ -2607,7 +2853,8 @@ impl HudView {
                     controls::secondary_button("activate_model", "Use this model").on_click(
                         cx.listener(|this, _, _, cx| {
                             let id = this.selected_model.clone();
-                            this.install_engine(&id);
+                            let use_gpu = this.selected_use_gpu;
+                            this.install_engine(&id, use_gpu);
                             cx.notify();
                         }),
                     ),
@@ -2624,6 +2871,38 @@ impl HudView {
                         })),
                 )
             });
+
+        let gpu_adapter = self
+            .active_use_gpu
+            .then_some(self.gpu_adapter.as_deref())
+            .flatten();
+        let gpu_sub = gpu_row_subtitle(gpu_switching_to, self.selected_use_gpu, gpu_adapter);
+        let gpu_meter = (gpu_switching_to.is_some() && model_meter.is_none()).then(|| {
+            controls::progress_bar(
+                "gpu_load",
+                u64::from(self.model_progress.load(Ordering::Relaxed)),
+                1000,
+            )
+        });
+        let gpu_switch = Switch::new("use_gpu", self.selected_use_gpu).on_change({
+            let hud = hud.clone();
+            move |on, _, cx| {
+                hud.update(cx, |this, cx| {
+                    if this.selected_use_gpu != on {
+                        this.set_use_gpu(on);
+                    }
+                    cx.notify();
+                });
+            }
+        });
+        let gpu_row = settings_row("Use GPU", gpu_sub, gpu_switch.into_any_element()).on_click(
+            "use_gpu_row",
+            cx.listener(|this, _, _, cx| {
+                let on = !this.selected_use_gpu;
+                this.set_use_gpu(on);
+                cx.notify();
+            }),
+        );
 
         let inset = |content: AnyElement| controls::inset().child(content);
         div()
@@ -2661,6 +2940,10 @@ impl HudView {
                     })
                     .when(show_activate || show_download, |card| {
                         card.note(inset(model_actions.into_any_element()))
+                    })
+                    .child(gpu_row)
+                    .when_some(gpu_meter, |card, meter| {
+                        card.note(inset(meter.into_any_element()))
                     }),
             )
             .when_some(self.model_error.clone(), |column, error| {
@@ -2680,6 +2963,22 @@ impl HudView {
                 column.child(InlineMessage::new(Severity::Danger, error))
             })
             .into_any_element()
+    }
+}
+
+fn gpu_row_subtitle(
+    switching_to: Option<bool>,
+    selected_use_gpu: bool,
+    gpu_adapter: Option<&str>,
+) -> String {
+    match switching_to {
+        Some(true) => "Switching to GPU...".to_string(),
+        Some(false) => "Switching to CPU...".to_string(),
+        None if selected_use_gpu => match gpu_adapter {
+            Some(adapter) => format!("Running on GPU ({adapter})."),
+            None => "Running on GPU.".to_string(),
+        },
+        None => "Running on CPU. Turn on to run speech on your GPU.".to_string(),
     }
 }
 
@@ -2719,3 +3018,29 @@ fn history_text_overflows(text: &str, latest: bool) -> bool {
 // Compile-time invariant: the painted settings surface must stay inset within
 // the pill so its highlight never collides with the border and 14px corners.
 const _: () = assert!(SETTINGS_SURFACE_HEIGHT >= 24.0);
+
+#[cfg(test)]
+mod tests {
+    use super::gpu_row_subtitle;
+
+    #[test]
+    fn gpu_subtitle_tracks_switching_and_active_device() {
+        assert_eq!(
+            gpu_row_subtitle(Some(true), true, None),
+            "Switching to GPU..."
+        );
+        assert_eq!(
+            gpu_row_subtitle(Some(false), false, None),
+            "Switching to CPU..."
+        );
+        assert_eq!(
+            gpu_row_subtitle(None, true, Some("NVIDIA GeForce RTX 4090, Dx12, f16")),
+            "Running on GPU (NVIDIA GeForce RTX 4090, Dx12, f16)."
+        );
+        assert_eq!(gpu_row_subtitle(None, true, None), "Running on GPU.");
+        assert_eq!(
+            gpu_row_subtitle(None, false, None),
+            "Running on CPU. Turn on to run speech on your GPU."
+        );
+    }
+}
