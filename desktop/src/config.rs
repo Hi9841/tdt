@@ -88,6 +88,8 @@ pub struct AppConfig {
     /// Look for a new release at start, every hour, and when the panel opens.
     pub check_updates: bool,
     pub hotkey: String,
+    #[cfg(target_os = "linux")]
+    pub desktop_shortcut_enabled: bool,
     pub model_dir: Option<PathBuf>,
     pub model_id: String,
     /// Run speech inference on the GPU when enabled (`false` uses the CPU).
@@ -103,6 +105,8 @@ impl Default for AppConfig {
             remove_fillers: true,
             check_updates: cfg!(windows),
             hotkey: crate::hotkey::HotkeyBinding::DEFAULT.display(),
+            #[cfg(target_os = "linux")]
+            desktop_shortcut_enabled: false,
             model_dir: None,
             model_id: voice_stt_desktop::stt::DEFAULT_MODEL_ID.to_string(),
             use_gpu: false,

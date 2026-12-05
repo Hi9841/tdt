@@ -456,6 +456,8 @@ pub struct HudView {
     /// A failed startup change or settings save, shown under the settings.
     settings_error: Option<String>,
     hotkey: hotkey::HotkeyBinding,
+    #[cfg(target_os = "linux")]
+    desktop_shortcut: hotkey::ShortcutStatus,
     wave_peaks: [f32; WAVE_BARS],
     /// The open microphone while listening. The wave reads it on each frame.
     wave_source: Option<LiveWave>,
@@ -546,6 +548,12 @@ impl HudView {
             autostart_enabled: crate::autostart::is_enabled(),
             settings_error: None,
             hotkey,
+            #[cfg(target_os = "linux")]
+            desktop_shortcut: if is_preview {
+                hotkey::ShortcutStatus::Ready
+            } else {
+                hotkey::ShortcutStatus::Checking
+            },
             wave_peaks: [0.0; WAVE_BARS],
             wave_source: None,
             mode: if open_panel {
@@ -1281,6 +1289,7 @@ impl HudView {
         });
     }
 
+    #[cfg(windows)]
     pub fn toggle_auto_paste(&mut self) {
         let on = !self.auto_paste();
         self.save_setting(|config| config.auto_paste = on);
@@ -1303,6 +1312,7 @@ impl HudView {
         self.settings.get(|config| config.model_dir.clone())
     }
 
+    #[cfg(windows)]
     fn auto_paste(&self) -> bool {
         self.settings.get(|config| config.auto_paste)
     }
@@ -1332,12 +1342,11 @@ impl HudView {
         }
     }
 
-    fn toggle_autostart(&mut self) {
+    fn set_autostart(&mut self, enabled: bool) {
         if self.preview {
-            self.autostart_enabled = !self.autostart_enabled;
+            self.autostart_enabled = enabled;
             return;
         }
-        let enabled = !crate::autostart::is_enabled();
         match crate::autostart::set_enabled(enabled) {
             Ok(()) => {
                 self.autostart_enabled = enabled;
@@ -1512,6 +1521,107 @@ impl HudView {
     #[cfg(windows)]
     pub fn shortcut_capture_cancelled(&mut self) {
         self.hotkey_capturing = false;
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn desktop_shortcut_changed(&mut self, status: hotkey::ShortcutStatus) {
+        use hotkey::ShortcutStatus;
+        let enabled = match &status {
+            ShortcutStatus::Registered { .. } => Some(true),
+            ShortcutStatus::Ready => Some(false),
+            _ => None,
+        };
+        if let Some(enabled) = enabled {
+            if enabled != self.settings.get(|config| config.desktop_shortcut_enabled) {
+                if let Err(error) = self
+                    .settings
+                    .update(|config| config.desktop_shortcut_enabled = enabled)
+                {
+                    voice_stt_desktop::log::note(&format!(
+                        "Could not save the desktop shortcut preference: {error}"
+                    ));
+                    self.settings_error = Some(
+                        "TDT could not save whether to reconnect the desktop shortcut on startup."
+                            .into(),
+                    );
+                }
+            }
+        }
+        self.desktop_shortcut = status;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn desktop_shortcut_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        use hotkey::{ShortcutRequest, ShortcutStatus};
+        let (subtitle, button) = match &self.desktop_shortcut {
+            ShortcutStatus::Checking => ("Checking desktop shortcut support.".into(), None),
+            ShortcutStatus::Ready => (
+                "Press once to start dictation and again to stop.".into(),
+                Some(("Set shortcut", ShortcutRequest::Set)),
+            ),
+            ShortcutStatus::Setting => (
+                "Choose a key combination in your desktop's dialog.".into(),
+                None,
+            ),
+            ShortcutStatus::Registered {
+                trigger,
+                can_change,
+            } => (
+                match (trigger, can_change) {
+                    (Some(label), true) => {
+                        format!("{label}. Press once to start and again to stop.")
+                    }
+                    (Some(label), false) => {
+                        format!("{label}. Change it in system keyboard settings.")
+                    }
+                    (None, true) => "No keys assigned.".into(),
+                    (None, false) => "Assign keys to TDT in system keyboard settings.".into(),
+                },
+                if *can_change {
+                    Some(("Change", ShortcutRequest::Change))
+                } else {
+                    None
+                },
+            ),
+            ShortcutStatus::Failed => (
+                "TDT could not set a shortcut. Try again or add one in system settings.".into(),
+                Some(("Try again", ShortcutRequest::Set)),
+            ),
+            ShortcutStatus::Unavailable => {
+                ("The desktop shortcut dialog is unavailable.".into(), None)
+            }
+        };
+        let controls = div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .when_some(button, |row, (label, request)| {
+                row.child(
+                    controls::secondary_button("linux_shortcut", label)
+                        .disabled(self.preview)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if hotkey::request_shortcut(request)
+                                && matches!(request, ShortcutRequest::Set)
+                            {
+                                this.desktop_shortcut = ShortcutStatus::Setting;
+                                cx.notify();
+                            }
+                        })),
+                )
+            })
+            .when(
+                matches!(self.desktop_shortcut, ShortcutStatus::Registered { .. }),
+                |row| {
+                    row.child(
+                        controls::secondary_button("disable_linux_shortcut", "Turn off").on_click(
+                            |_, _, _| {
+                                hotkey::request_shortcut(ShortcutRequest::Disable);
+                            },
+                        ),
+                    )
+                },
+            );
+        controls::line_row("Shortcut", subtitle, controls.into_any_element()).into_any_element()
     }
 
     /// A click on the pill asked to start a take, since the last call.
@@ -1955,7 +2065,9 @@ impl HudView {
                     .whitespace_nowrap()
                     .child("Click to start dictation"),
             )
-            .child(controls::shortcut_keys(self.hotkey))
+            .when(cfg!(windows), |tip| {
+                tip.child(controls::shortcut_keys(self.hotkey))
+            })
             .child(
                 div()
                     .id("open_settings_btn")
@@ -2450,7 +2562,9 @@ impl HudView {
     }
 
     fn render_settings_tab(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
+        #[cfg(windows)]
         let is_auto_paste = self.auto_paste();
+        #[cfg(windows)]
         let hotkey = self.hotkey;
 
         let settings_row = |title: &'static str, subtitle: String, trailing: AnyElement| {
@@ -2458,6 +2572,7 @@ impl HudView {
         };
 
         let hud = cx.entity();
+        #[cfg(windows)]
         let auto_paste_switch = Switch::new("auto_paste", is_auto_paste).on_change({
             let hud = hud.clone();
             move |on, _, cx| {
@@ -2469,6 +2584,7 @@ impl HudView {
                 });
             }
         });
+        #[cfg(windows)]
         let auto_paste_row = settings_row(
             "Auto-paste",
             if is_auto_paste {
@@ -2522,7 +2638,7 @@ impl HudView {
             move |on, _, cx| {
                 hud.update(cx, |this, cx| {
                     if this.autostart_enabled != on {
-                        this.toggle_autostart();
+                        this.set_autostart(on);
                     }
                     cx.notify();
                 });
@@ -2557,17 +2673,20 @@ impl HudView {
         .on_click(
             "startup_row",
             cx.listener(|this, _, _, cx| {
-                this.toggle_autostart();
+                this.set_autostart(!this.autostart_enabled);
                 cx.notify();
             }),
         );
 
+        #[cfg(windows)]
         let capturing = self.hotkey_capturing;
+        #[cfg(windows)]
         let hotkey_sub = if capturing {
             "Press keys or a side mouse button. Esc cancels.".to_string()
         } else {
             "Tap to toggle. Hold to talk.".to_string()
         };
+        #[cfg(windows)]
         let hotkey_control = div()
             .flex()
             .items_center()
@@ -2593,6 +2712,7 @@ impl HudView {
                 })),
             )
             .into_any_element();
+        #[cfg(windows)]
         let hotkey_row = settings_row("Shortcut", hotkey_sub, hotkey_control).on_click(
             "hotkey_row",
             cx.listener(|this, _, window, cx| {
@@ -2915,18 +3035,24 @@ impl HudView {
         );
 
         let inset = |content: AnyElement| controls::inset().child(content);
+        let dictation = controls::section("Dictation");
+        #[cfg(windows)]
+        let dictation = dictation.child(hotkey_row).child(auto_paste_row);
+        #[cfg(target_os = "linux")]
+        let dictation = dictation.child(self.desktop_shortcut_row(cx)).when(
+            !matches!(self.desktop_shortcut, hotkey::ShortcutStatus::Registered { trigger: Some(_), .. }),
+            |card| card.note(inset(InlineMessage::new(
+                Severity::Info,
+                "For a manual shortcut, bind tdt --toggle in system keyboard settings. If you use the portable archive, use the full path to tdt.",
+            ).into_any_element())),
+        );
         div()
             .flex()
             .flex_col()
             .w_full()
             .gap(px(GAP_SECTION + 4.0))
             .child(
-                controls::section("Dictation")
-                    .when(cfg!(windows), |card| card.child(hotkey_row).child(auto_paste_row))
-                    .when(!cfg!(windows), |card| card.note(inset(InlineMessage::new(
-                        Severity::Info,
-                        "Set a desktop shortcut to run `tdt --toggle`. TDT copies transcripts to the clipboard on Linux.",
-                    ).into_any_element())))
+                dictation
                     .child(fillers_row)
                     .child(dictionary_row)
                     .when_some(self.dictionary_error.clone(), |card, error| {
@@ -2965,7 +3091,9 @@ impl HudView {
             .child(
                 controls::section("App")
                     .child(startup_row)
-                    .when(cfg!(windows), |card| card.child(auto_updates_row).child(update_row))
+                    .when(cfg!(windows), |card| {
+                        card.child(auto_updates_row).child(update_row)
+                    })
                     .when_some(update_meter, |card, meter| {
                         card.note(inset(meter.into_any_element()))
                     })

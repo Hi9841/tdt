@@ -7130,7 +7130,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice-stt-desktop"
-version = "0.9.18"
+version = "0.9.19"
 dependencies = [
  "arboard",
  "async-channel",
@@ -7139,6 +7139,7 @@ dependencies = [
  "directories",
  "ely-gpui-component",
  "embed-resource",
+ "futures-lite",
  "gpui",
  "gpui_platform",
  "jiff",
@@ -7151,6 +7152,7 @@ dependencies = [
  "trit",
  "ureq",
  "windows 0.58.0",
+ "zbus",
 ]
 
 [[package]]

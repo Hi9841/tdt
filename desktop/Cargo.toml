@@ -1,6 +1,6 @@
 [package]
 name = "voice-stt-desktop"
-version = "0.9.18"
+version = "0.9.19"
 edition = "2021"
 description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and GPUI, with its own Parakeet speech engine"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -76,8 +76,10 @@ windows = { version = "0.58", features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.4", features = ["wayland-data-control"] }
+futures-lite = "2.6"
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1a28cff4b409169bac058bca40dfbfeb7621d19b", features = ["wayland", "x11"] }
 jiff = "0.2"
+zbus = "5.19"
 
 [build-dependencies]
 embed-resource = "3.0"

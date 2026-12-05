@@ -67,8 +67,20 @@ TDT open while you dictate. Linux copies each transcript to your clipboard;
 paste it yourself into the destination app. Updates come from the package, not
 the Windows in-app updater.
 
-In GNOME or KDE, add a custom desktop shortcut that runs `/usr/bin/tdt --toggle`.
-Press it once to start and again to stop. For hold-to-talk on Hyprland/Omarchy,
+To launch TDT automatically when you sign in, turn on **Settings > App >
+Start on sign-in**. This works with packaged and portable installs on desktops
+that support XDG autostart, such as Fedora Workstation. If you move a portable
+install, turn the setting on again from its new location.
+
+Open **TDT Settings > Dictation > Shortcut > Set shortcut** and choose your keys
+in the desktop dialog. Press the shortcut once to start and again to stop.
+If your desktop does not offer the dialog, add a custom keyboard shortcut in
+your system settings that runs `/usr/bin/tdt --toggle`. On Fedora Workstation,
+look under **Settings > Keyboard > View and Customize Shortcuts > Custom Shortcuts**.
+For the portable archive, use the full path to its `tdt` binary instead.
+Use either the TDT shortcut or the manual shortcut, not both.
+
+For hold-to-talk on Hyprland/Omarchy,
 use an unused shortcut in `~/.config/hypr/bindings.conf`, for example:
 
 ```ini

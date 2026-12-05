@@ -1,3 +1,4 @@
+use super::portal::{self, ShortcutRequest, ShortcutStatus};
 use async_channel::{Receiver, Sender};
 use parking_lot::Mutex;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -6,13 +7,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HotkeyAction {
     Wake,
     Show,
     Toggle,
     Start,
     Stop,
+    ShortcutStatus(ShortcutStatus),
 }
 
 impl HotkeyAction {
@@ -44,6 +46,16 @@ impl HotkeyBinding {
 
 static LISTENER: Mutex<Option<UnixDatagram>> = Mutex::new(None);
 static EVENTS: Mutex<Option<Sender<HotkeyAction>>> = Mutex::new(None);
+static PORTAL: Mutex<Option<Sender<ShortcutRequest>>> = Mutex::new(None);
+
+pub const APP_ID: &str = "io.github.Hi9841.TDT";
+
+pub fn request_shortcut(request: ShortcutRequest) -> bool {
+    PORTAL
+        .lock()
+        .as_ref()
+        .is_some_and(|sender| sender.try_send(request).is_ok())
+}
 
 pub fn wake_loop() {
     if let Some(sender) = EVENTS.lock().as_ref() {
@@ -101,7 +113,7 @@ fn socket_path() -> io::Result<PathBuf> {
                     metadata.is_dir() && metadata.permissions().mode() & 0o077 == 0
                 })
         })
-        .map(|dir| dir.join("io.github.Hi9841.TDT.sock"))
+        .map(|dir| dir.join(format!("{APP_ID}.sock")))
         .ok_or_else(|| {
             io::Error::other("Start TDT from a desktop session with a private XDG_RUNTIME_DIR.")
         })
@@ -146,7 +158,7 @@ pub fn handle_cli() -> bool {
 pub struct HotkeyListener;
 
 impl HotkeyListener {
-    pub fn start() -> Result<(Self, Receiver<HotkeyAction>), String> {
+    pub fn start(restore_shortcut: bool) -> Result<(Self, Receiver<HotkeyAction>), String> {
         let socket = LISTENER.lock().take().ok_or("No TDT shortcut listener.")?;
         let (sender, receiver) = async_channel::bounded(64);
         let commands = sender.clone();
@@ -163,6 +175,15 @@ impl HotkeyListener {
                 }
             })
             .map_err(|error| error.to_string())?;
+        match portal::start(sender.clone(), restore_shortcut) {
+            Ok(portal) => *PORTAL.lock() = Some(portal),
+            Err(error) => {
+                voice_stt_desktop::log::note(&format!(
+                    "Could not start the shortcut portal: {error}"
+                ));
+                let _ = sender.try_send(HotkeyAction::ShortcutStatus(ShortcutStatus::Unavailable));
+            }
+        }
         *EVENTS.lock() = Some(sender);
         Ok((Self, receiver))
     }
@@ -170,6 +191,9 @@ impl HotkeyListener {
 
 impl Drop for HotkeyListener {
     fn drop(&mut self) {
+        if let Some(sender) = PORTAL.lock().take() {
+            sender.close();
+        }
         if let Some(sender) = EVENTS.lock().take() {
             sender.close();
         }

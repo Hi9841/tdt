@@ -185,7 +185,6 @@ fn main() {
     } else {
         Live::start(
             &stt_engine,
-            #[cfg(windows)]
             &settings,
             #[cfg(windows)]
             &update_state,
@@ -278,7 +277,7 @@ fn main() {
                 title: Some("TDT".into()),
                 ..Default::default()
             }),
-            app_id: Some("io.github.Hi9841.TDT".into()),
+            app_id: Some(hotkey::APP_ID.into()),
             ..Default::default()
         };
 
@@ -552,6 +551,13 @@ fn main() {
                                 HotkeyAction::Start => input.push(Input::Start),
                                 #[cfg(target_os = "linux")]
                                 HotkeyAction::Stop => input.push(Input::Stop),
+                                #[cfg(target_os = "linux")]
+                                HotkeyAction::ShortcutStatus(status) => {
+                                    let _ = this.update(cx, |view, cx| {
+                                        view.desktop_shortcut_changed(status);
+                                        cx.notify();
+                                    });
+                                }
                                 HotkeyAction::Wake => {}
                             }
                         }
@@ -612,6 +618,10 @@ fn main() {
                     is_preview,
                     cx,
                 );
+                #[cfg(target_os = "linux")]
+                if hotkey_error.is_some() {
+                    view.desktop_shortcut_changed(hotkey::ShortcutStatus::Unavailable);
+                }
                 let startup_errors = [
                     (config_error, ErrorKind::Other),
                     (microphone_error, ErrorKind::Microphone),
@@ -653,7 +663,7 @@ struct Live {
 impl Live {
     fn start(
         stt_engine: &EngineSlot,
-        #[cfg(windows)] settings: &Settings,
+        settings: &Settings,
         #[cfg(windows)] update_state: &Arc<Mutex<UpdatePhase>>,
     ) -> Self {
         // Task Scheduler calls are slow enough to delay the first window.
@@ -711,7 +721,12 @@ impl Live {
         }
 
         // A failed install must not look like a working shortcut.
-        let (hotkey, hotkey_rx, hotkey_error) = match HotkeyListener::start() {
+        #[cfg(windows)]
+        let listener = HotkeyListener::start();
+        #[cfg(target_os = "linux")]
+        let listener =
+            HotkeyListener::start(settings.get(|config| config.desktop_shortcut_enabled));
+        let (hotkey, hotkey_rx, hotkey_error) = match listener {
             Ok((guard, rx)) => {
                 // The hook installs fine at low integrity but never sees keys
                 // typed into normal apps, so say why instead of failing silently.
