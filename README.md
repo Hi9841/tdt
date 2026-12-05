@@ -64,8 +64,11 @@ system dependencies or a launcher.
 
 Open **TDT** from your app launcher. In Settings, download a speech model. Keep
 TDT open while you dictate. Linux copies each transcript to your clipboard;
-paste it yourself into the destination app. Updates come from the package, not
-the Windows in-app updater.
+paste it yourself into the destination app. Under **Settings > App > Updates**,
+select **Check for updates** or leave automatic checks on. **Get packages** opens
+the new release. Download the package for your distro, run the same install
+command as above, then reopen TDT. For the portable archive, close TDT and
+replace the extracted files in the same location before reopening it.
 
 To launch TDT automatically when you sign in, turn on **Settings > App >
 Start on sign-in**. This works with packaged and portable installs on desktops
@@ -140,7 +143,7 @@ the end of your last word, the model, and the delivery.
 | Remove filler words | Removes "um", "uh", "erm", and "hmm". Words that can carry meaning, such as "like", stay. On by default. |
 | Dictionary | Names and terms that TDT must spell your way. See [Dictionary](#dictionary). |
 | Start with Windows | Opens TDT when you sign in. |
-| Check for updates automatically | Looks for a new release at start and every hour. **Update now** downloads the new setup from GitHub, checks its SHA-256 digest, and installs it. |
+| Check for updates automatically | Looks for a new release at start and every hour. On Windows, **Update now** verifies and installs the new setup. On Linux, **Get packages** opens the release downloads. |
 
 ## Dictionary
 

@@ -30,12 +30,14 @@ jobs:
         run: ./packaging/build-installer.ps1 -Version "${{ github.ref_name }}" -SkipAccuracy
       # TDT-Setup.exe is the release. SHA256SUMS.txt only lets TDT 0.2.32
       # and older find it; drop it when those versions are gone.
-      - name: Publish GitHub release
+      - name: Stage Windows installer in draft release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          draft: true
           files: |
             dist/TDT-Setup.exe
             dist/SHA256SUMS.txt
+          fail_on_unmatched_files: true
           generate_release_notes: true
   linux:
     needs: windows

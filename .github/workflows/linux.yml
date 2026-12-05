@@ -25,12 +25,17 @@ jobs:
           sudo apt-get install -y build-essential pkg-config clang cmake desktop-file-utils file rpm \
             libasound2-dev libfontconfig1-dev libfreetype6-dev libwayland-dev libxcb1-dev \
             libxkbcommon-x11-dev libx11-dev libx11-xcb-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-            xvfb xauth dbus-x11 mesa-vulkan-drivers
+            xvfb xauth dbus-x11 libglib2.0-bin mesa-vulkan-drivers
       - name: Test and lint
         if: ${{ !inputs.publish }}
         run: |
           cargo test --locked --manifest-path desktop/Cargo.toml --bin TDT
           cargo clippy --locked --manifest-path desktop/Cargo.toml --bin TDT -- -D warnings
+      - name: Launch the generated sign-in entry
+        if: ${{ !inputs.publish }}
+        run: |
+          dbus-run-session -- cargo test --locked --manifest-path desktop/Cargo.toml --bin TDT \
+            autostart::tests::launches_written_autostart_entry -- --ignored --exact
       - name: Build Linux desktop
         run: cargo build --release --locked --manifest-path desktop/Cargo.toml --bin TDT
       - name: Build and check packages
@@ -48,10 +53,12 @@ jobs:
           bash packaging/linux/smoke-x11.sh
           bash packaging/linux/check-packages.sh "$version"
           (cd dist && sha256sum ./*.deb ./*.rpm ./*.pkg.tar.zst ./*.tar.gz > SHA256SUMS-linux.txt)
-      - name: Publish Linux packages
+      - name: Add Linux packages and publish release
         if: ${{ inputs.publish }}
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
+          draft: false
+          make_latest: true
           files: |
             dist/*.deb
             dist/*.rpm

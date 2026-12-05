@@ -183,12 +183,7 @@ fn main() {
     let live = if is_preview {
         Live::default()
     } else {
-        Live::start(
-            &stt_engine,
-            &settings,
-            #[cfg(windows)]
-            &update_state,
-        )
+        Live::start(&stt_engine, &settings, &update_state)
     };
     let Live {
         recorder,
@@ -664,7 +659,7 @@ impl Live {
     fn start(
         stt_engine: &EngineSlot,
         settings: &Settings,
-        #[cfg(windows)] update_state: &Arc<Mutex<UpdatePhase>>,
+        update_state: &Arc<Mutex<UpdatePhase>>,
     ) -> Self {
         // Task Scheduler calls are slow enough to delay the first window.
         #[cfg(windows)]
@@ -745,9 +740,7 @@ impl Live {
             }
         };
 
-        #[cfg(windows)]
         let settings = settings.clone();
-        #[cfg(windows)]
         update::start_automatic_checks(Arc::clone(update_state), move || {
             settings.get(|config| config.check_updates)
         });

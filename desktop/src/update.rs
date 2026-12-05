@@ -1,13 +1,15 @@
-//! In-app updates, the same way as Prism: read the latest GitHub release,
-//! download its `TDT-Setup.exe`, verify it, start it silently, and quit.
-//! Setup replaces TDT.exe and starts the new version. Speech models stay.
+//! Check GitHub for updates. Windows installs a verified setup; Linux opens
+//! the release so the user can upgrade with their package manager.
 
+#[cfg(windows)]
 use std::io::{Read, Write};
+#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+#[cfg(windows)]
 use sha2::Digest;
 
 /// Fixed at compile time, so a release build cannot be redirected at runtime.
@@ -15,6 +17,7 @@ const REPO: &str = match option_env!("TDT_UPDATE_REPO") {
     Some(repo) => repo,
     None => "Hi9841/tdt",
 };
+#[cfg(windows)]
 const ASSET: &str = "TDT-Setup.exe";
 /// Automatic checks (start, every hour, panel open) run at most this often.
 const AUTO_CHECK_EVERY: Duration = Duration::from_secs(10 * 60);
@@ -47,8 +50,10 @@ impl UpdatePhase {
 pub struct Release {
     pub version: String,
     url: String,
+    #[cfg(windows)]
     size: u64,
     /// Lowercase hex. A release without one is never offered.
+    #[cfg(windows)]
     sha256: String,
 }
 
@@ -58,9 +63,16 @@ impl Release {
         Self {
             version: version.into(),
             url: String::new(),
+            #[cfg(windows)]
             size: 7_900_000,
+            #[cfg(windows)]
             sha256: String::new(),
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn downloads_url(&self) -> &str {
+        &self.url
     }
 }
 
@@ -68,15 +80,23 @@ impl Release {
 struct GitHubRelease {
     tag_name: String,
     assets: Vec<GitHubAsset>,
+    #[cfg(target_os = "linux")]
+    draft: bool,
+    #[cfg(target_os = "linux")]
+    prerelease: bool,
 }
 
 #[derive(serde::Deserialize)]
 struct GitHubAsset {
     name: String,
+    #[cfg(windows)]
     browser_download_url: String,
     size: u64,
     /// `sha256:<hex>`, which GitHub computes for each uploaded asset.
+    #[cfg(windows)]
     digest: Option<String>,
+    #[cfg(target_os = "linux")]
+    state: String,
 }
 
 pub fn current_version() -> &'static str {
@@ -84,9 +104,6 @@ pub fn current_version() -> &'static str {
 }
 
 pub fn updates_disabled() -> bool {
-    if !cfg!(windows) {
-        return true;
-    }
     matches!(
         std::env::var("TDT_DISABLE_UPDATES")
             .map(|v| v.trim().to_ascii_lowercase())
@@ -95,9 +112,7 @@ pub fn updates_disabled() -> bool {
     )
 }
 
-#[cfg(windows)]
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(8);
-#[cfg(windows)]
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
 /// The Settings text of the automatic checks: `FIRST_CHECK_AFTER`,
 /// `CHECK_EVERY`, and the check when the panel opens.
@@ -105,7 +120,6 @@ pub const AUTOMATIC_SCHEDULE: &str = "At start, every hour, and when Settings op
 
 /// Checks soon after the start, then each `CHECK_EVERY`, while
 /// `auto_checks` gives true. Opening the panel checks too (`AUTOMATIC_SCHEDULE`).
-#[cfg(windows)]
 pub fn start_automatic_checks(
     cell: Arc<Mutex<UpdatePhase>>,
     auto_checks: impl Fn() -> bool + Send + 'static,
@@ -165,6 +179,7 @@ pub fn check(cell: &Arc<Mutex<UpdatePhase>>, kind: CheckKind, auto_checks: bool)
 
 /// Downloads the available release on a new thread and starts its setup.
 /// On success the phase becomes `Installing`, and the main loop quits TDT.
+#[cfg(windows)]
 pub fn install(cell: &Arc<Mutex<UpdatePhase>>) {
     let release = {
         let mut phase = cell.lock();
@@ -210,20 +225,27 @@ fn claim_check_slot(kind: CheckKind) -> bool {
     true
 }
 
-fn latest_release() -> Result<Option<Release>, String> {
-    let url = format!("https://api.github.com/repos/{REPO}/releases/latest");
-    let response = match agent(Duration::from_secs(15))
+fn fetch_releases(endpoint: &str) -> Result<Option<ureq::Response>, String> {
+    let url = format!("https://api.github.com/repos/{REPO}/releases{endpoint}");
+    match agent(Duration::from_secs(15))
         .get(&url)
         .set("Accept", "application/vnd.github+json")
         .call()
     {
-        Ok(response) => response,
+        Ok(response) => Ok(Some(response)),
         // No published release yet.
-        Err(ureq::Error::Status(404, _)) => return Ok(None),
+        Err(ureq::Error::Status(404, _)) => Ok(None),
         Err(ureq::Error::Status(403 | 429, _)) => {
-            return Err("GitHub is busy. Try again in a few minutes.".into())
+            Err("GitHub is busy. Try again in a few minutes.".into())
         }
-        Err(_) => return Err("Could not reach GitHub. Check your connection.".into()),
+        Err(_) => Err("Could not reach GitHub. Check your connection.".into()),
+    }
+}
+
+#[cfg(windows)]
+fn latest_release() -> Result<Option<Release>, String> {
+    let Some(response) = fetch_releases("/latest")? else {
+        return Ok(None);
     };
     let release: GitHubRelease = response
         .into_json()
@@ -254,6 +276,60 @@ fn latest_release() -> Result<Option<Release>, String> {
     }))
 }
 
+#[cfg(target_os = "linux")]
+fn latest_release() -> Result<Option<Release>, String> {
+    let releases = fetch_releases("?per_page=100")?
+        .map(|response| response.into_json::<Vec<GitHubRelease>>())
+        .transpose()
+        .map_err(|_| "GitHub sent an unexpected answer.")?
+        .unwrap_or_default();
+    linux_release(releases, current_version())
+}
+
+#[cfg(target_os = "linux")]
+fn linux_release(releases: Vec<GitHubRelease>, current: &str) -> Result<Option<Release>, String> {
+    fn version(raw: &str) -> Option<[u64; 3]> {
+        let mut parts = raw.split('.');
+        let mut numbers = [0; 3];
+        for number in &mut numbers {
+            let part = parts.next()?;
+            if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            *number = part.parse().ok()?;
+        }
+        parts.next().is_none().then_some(numbers)
+    }
+
+    let current = version(current).ok_or("Unexpected current TDT version.")?;
+    let (latest, release) = releases
+        .into_iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .filter_map(|release| {
+            let tag = &release.tag_name;
+            let number = tag.trim_start_matches(['v', 'V']);
+            let parsed = version(number)?;
+            let archive = format!("tdt-{number}-linux-{}.tar.gz", std::env::consts::ARCH);
+            release
+                .assets
+                .iter()
+                .any(|asset| asset.name == archive && asset.state == "uploaded" && asset.size > 0)
+                .then(|| {
+                    (
+                        parsed,
+                        Release {
+                            version: number.to_string(),
+                            url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
+                        },
+                    )
+                })
+        })
+        .max_by_key(|(number, _)| *number)
+        .ok_or("No compatible Linux release found.")?;
+    Ok((latest > current).then_some(release))
+}
+
+#[cfg(windows)]
 fn download(release: &Release, mut on_progress: impl FnMut(u64)) -> Result<PathBuf, String> {
     let failed = |e: &dyn std::fmt::Display| format!("Download failed: {e}");
     let path = std::env::temp_dir().join(format!("TDT-Setup-{}.exe", release.version));
@@ -300,6 +376,7 @@ fn download(release: &Release, mut on_progress: impl FnMut(u64)) -> Result<PathB
     Ok(path)
 }
 
+#[cfg(windows)]
 fn is_newer(latest: &str, current: &str) -> bool {
     fn parse(raw: &str) -> Option<(u64, u64, u64)> {
         let mut parts = raw.split(['.', '-', '+']);
@@ -335,5 +412,79 @@ pub fn remove_downloaded_setups() {
         if name.starts_with("TDT-Setup-") && name.ends_with(".exe") {
             let _ = std::fs::remove_file(entry.path());
         }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    fn release(tag: &str, names: &[&str]) -> GitHubRelease {
+        GitHubRelease {
+            tag_name: tag.into(),
+            draft: false,
+            prerelease: false,
+            assets: names
+                .iter()
+                .map(|name| GitHubAsset {
+                    name: (*name).into(),
+                    size: 1024,
+                    state: "uploaded".into(),
+                })
+                .collect(),
+        }
+    }
+
+    fn packaged(tag: &str) -> GitHubRelease {
+        let number = tag.trim_start_matches('v');
+        release(
+            tag,
+            &[&format!(
+                "tdt-{number}-linux-{}.tar.gz",
+                std::env::consts::ARCH
+            )],
+        )
+    }
+
+    #[test]
+    fn selects_the_newest_published_linux_release() {
+        let mut draft = packaged("v0.9.25");
+        draft.draft = true;
+        let mut prerelease = packaged("v0.9.24");
+        prerelease.prerelease = true;
+        let mut incomplete = packaged("v0.9.23");
+        incomplete.assets[0].state = "new".into();
+        let update = linux_release(
+            vec![
+                release("macos-v0.9.26", &["TDT.dmg"]),
+                draft,
+                prerelease,
+                incomplete,
+                release("0.9.22", &["TDT-Setup.exe"]),
+                packaged("0.9.19"),
+                packaged("v0.9.20"),
+            ],
+            "0.9.9",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(update.version, "0.9.20");
+        assert_eq!(
+            update.downloads_url(),
+            format!("https://github.com/{REPO}/releases/tag/v0.9.20")
+        );
+    }
+
+    #[test]
+    fn never_offers_an_older_or_incompatible_linux_package() {
+        assert_eq!(
+            linux_release(vec![packaged("0.9.19")], "0.9.20").unwrap(),
+            None
+        );
+        assert_eq!(
+            linux_release(vec![packaged("v0.9.20")], "0.9.20").unwrap(),
+            None
+        );
+        assert!(linux_release(vec![release("v0.9.21", &["TDT-Setup.exe"])], "0.9.20").is_err());
     }
 }

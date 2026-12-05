@@ -1,5 +1,6 @@
 use std::fs;
 use std::io::ErrorKind;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 fn entry_path() -> Option<PathBuf> {
@@ -20,14 +21,7 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
     if enable {
         let exe = std::env::current_exe()
             .map_err(|error| format!("Could not locate TDT for startup: {error}"))?;
-        if !exe.is_file() {
-            return Err("Could not find the TDT executable for startup.".into());
-        }
-        let entry = desktop_entry(&exe)?;
-        let app_dir = path.parent().expect("autostart entry has a directory");
-        fs::create_dir_all(app_dir)
-            .and_then(|()| fs::write(path, entry))
-            .map_err(|error| format!("Could not enable startup: {error}"))
+        write_entry(&path, &exe)
     } else {
         match fs::remove_file(path) {
             Ok(()) => Ok(()),
@@ -35,6 +29,22 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
             Err(error) => Err(format!("Could not disable startup: {error}")),
         }
     }
+}
+
+fn is_executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
+}
+
+fn write_entry(path: &Path, exe: &Path) -> Result<(), String> {
+    if !is_executable(exe) {
+        return Err("Could not find an executable TDT for startup.".into());
+    }
+    let entry = desktop_entry(exe)?;
+    let app_dir = path.parent().expect("autostart entry has a directory");
+    fs::create_dir_all(app_dir)
+        .and_then(|()| fs::write(path, entry))
+        .map_err(|error| format!("Could not enable startup: {error}"))
 }
 
 fn desktop_entry(exe: &Path) -> Result<String, String> {
@@ -52,7 +62,7 @@ fn desktop_entry(exe: &Path) -> Result<String, String> {
     let exec = quoted.replace('\\', "\\\\");
     let try_exec = exe.replace('\\', "\\\\").replace(' ', "\\s");
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=TDT\nExec=\"{exec}\"\nTryExec={try_exec}\nIcon=io.github.Hi9841.TDT\n"
+        "[Desktop Entry]\nType=Application\nName=TDT\nExec=\"{exec}\"\nTryExec={try_exec}\nTerminal=false\nIcon=io.github.Hi9841.TDT\n"
     ))
 }
 
@@ -77,7 +87,7 @@ fn entry_enabled(entry: &str) -> bool {
                     return false;
                 };
                 let exe = Path::new(&exe);
-                if exe.is_absolute() && !exe.is_file() {
+                if exe.is_absolute() && !is_executable(exe) {
                     return false;
                 }
             }
@@ -134,5 +144,65 @@ mod tests {
         assert!(!entry_enabled("[Desktop Entry]\nType=Application\n"));
         let missing = exe.join("tdt");
         assert!(!entry_enabled(&desktop_entry(&missing).unwrap()));
+    }
+
+    #[test]
+    #[ignore = "requires the systemd autostart generator and gio"]
+    fn launches_written_autostart_entry() {
+        use std::process::Command;
+        use std::time::{Duration, Instant};
+
+        let output = Command::new("mktemp").arg("-d").output().unwrap();
+        assert!(output.status.success());
+        let scratch = PathBuf::from(String::from_utf8(output.stdout).unwrap().trim());
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = fs::remove_dir_all(&self.0);
+            }
+        }
+        let scratch = Scratch(scratch);
+        let exe = scratch.0.join("TDT portable $");
+        let marker = exe.with_extension("started");
+        let entry = scratch
+            .0
+            .join("config/autostart/io.github.Hi9841.TDT.desktop");
+        fs::write(&exe, b"#!/bin/sh\ntouch \"$0.started\"\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o700)).unwrap();
+        write_entry(&entry, &exe).unwrap();
+        assert!(entry_enabled(&fs::read_to_string(&entry).unwrap()));
+        let generated = scratch.0.join("generator");
+        fs::create_dir(&generated).unwrap();
+        assert!(
+            Command::new("/usr/lib/systemd/user-generators/systemd-xdg-autostart-generator")
+                .arg(&generated)
+                .env("XDG_CONFIG_HOME", scratch.0.join("config"))
+                .env("XDG_CONFIG_DIRS", scratch.0.join("system-config"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            generated
+                .join(
+                    "xdg-desktop-autostart.target.wants/app-io.github.Hi9841.TDT@autostart.service"
+                )
+                .is_file(),
+            "systemd did not register the sign-in application"
+        );
+        assert!(Command::new("gio")
+            .arg("launch")
+            .arg(&entry)
+            .status()
+            .unwrap()
+            .success());
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !marker.is_file() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(marker.is_file(), "the desktop launcher did not execute TDT");
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o600)).unwrap();
+        assert!(!entry_enabled(&fs::read_to_string(&entry).unwrap()));
+        assert!(write_entry(&entry, &exe).is_err());
     }
 }

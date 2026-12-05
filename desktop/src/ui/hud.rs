@@ -475,6 +475,7 @@ pub struct HudView {
     stt_engine: EngineSlot,
     panel_motion: Option<PanelMotion>,
     update: Arc<Mutex<UpdatePhase>>,
+    last_update: UpdatePhase,
     model_phase: Arc<Mutex<DownloadPhase>>,
     model_error: Option<String>,
     /// Why the dictionary file could not be opened, shown under the Dictionary row.
@@ -578,6 +579,7 @@ impl HudView {
             stt_engine,
             panel_motion: None,
             update,
+            last_update: UpdatePhase::Idle,
             model_phase: Arc::new(Mutex::new(DownloadPhase::Idle)),
             model_error: None,
             dictionary_error: None,
@@ -812,6 +814,7 @@ impl HudView {
         update::check(&self.update, kind, auto_checks);
     }
 
+    #[cfg(windows)]
     fn install_update(&self) {
         if self.preview {
             return;
@@ -1683,6 +1686,13 @@ impl HudView {
     /// row, a result, and "No speech detected". Returns true when nothing on
     /// the pill or the panel changes with time.
     pub fn tick(&mut self, cx: &mut Context<Self>) -> bool {
+        {
+            let update = self.update.lock();
+            if *update != self.last_update {
+                self.last_update = update.clone();
+                cx.notify();
+            }
+        }
         if let Some(copied_at) = self.copied_at {
             if self.age(copied_at) > Duration::from_millis(1400) {
                 self.copied_key = None;
@@ -2731,12 +2741,17 @@ impl HudView {
             ),
             UpdatePhase::Checking => ("Checking for updates.".to_string(), "Checking".to_string()),
             UpdatePhase::UpToDate => (
-                format!("Version {current} is the latest."),
+                format!("Version {current} is up to date."),
                 "Check again".to_string(),
             ),
             UpdatePhase::Available(release) => (
                 format!("Version {} is ready. You have {current}.", release.version),
-                "Update now".to_string(),
+                if cfg!(windows) {
+                    "Update now"
+                } else {
+                    "Get packages"
+                }
+                .to_string(),
             ),
             UpdatePhase::Downloading { done, total } => (
                 format!(
@@ -2766,7 +2781,14 @@ impl HudView {
             .on_click(cx.listener(move |this, _, _, cx| {
                 let phase = this.update.lock().clone();
                 match phase {
+                    #[cfg(windows)]
                     UpdatePhase::Available(_) => this.install_update(),
+                    #[cfg(target_os = "linux")]
+                    UpdatePhase::Available(release) => {
+                        if !this.preview {
+                            cx.open_url(release.downloads_url());
+                        }
+                    }
                     phase if !phase.is_busy() => this.check_for_update(CheckKind::Manual),
                     _ => {}
                 }
@@ -3091,9 +3113,8 @@ impl HudView {
             .child(
                 controls::section("App")
                     .child(startup_row)
-                    .when(cfg!(windows), |card| {
-                        card.child(auto_updates_row).child(update_row)
-                    })
+                    .child(auto_updates_row)
+                    .child(update_row)
                     .when_some(update_meter, |card, meter| {
                         card.note(inset(meter.into_any_element()))
                     })
