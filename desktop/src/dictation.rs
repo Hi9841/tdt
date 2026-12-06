@@ -192,12 +192,10 @@ enum Restart {
 /// The press of a shortcut, a click on the pill, or the release.
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
+    #[cfg(windows)]
     Press(u64),
     #[cfg(windows)]
-    HoldReleased {
-        asked: Instant,
-        generation: u64,
-    },
+    HoldReleased { asked: Instant, generation: u64 },
     #[cfg(windows)]
     Toggled(Instant),
     #[cfg(target_os = "linux")]
@@ -367,6 +365,7 @@ impl Dictation {
         if !self.frozen {
             for input in input {
                 match input {
+                    #[cfg(windows)]
                     Input::Press(generation) => self.press(generation, &mut changes, &mut stop_now),
                     #[cfg(windows)]
                     Input::HoldReleased { asked, generation } => {

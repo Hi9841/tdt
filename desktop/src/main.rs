@@ -374,6 +374,7 @@ fn main() {
                     let mut at_rest = false;
                     // The overlay chrome/topmost check walks the window list;
                     // a quarter second is often enough for it.
+                    #[cfg(windows)]
                     let mut overlay_checked = Instant::now()
                         .checked_sub(Duration::from_millis(250))
                         .unwrap_or_else(Instant::now);

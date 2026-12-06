@@ -127,7 +127,7 @@ async fn run(
     let can_change = portal
         .get_property::<u32>("version")
         .await
-        .map_or(false, |version| version >= 2);
+        .is_ok_and(|version| version >= 2);
 
     if !restore {
         publish(events, ShortcutStatus::Ready).await;
