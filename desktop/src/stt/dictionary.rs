@@ -50,6 +50,13 @@ pub struct Watch {
 }
 
 impl Watch {
+    /// Forgets the seen stamp, so the next call re-reads the file. Used when
+    /// applying the terms failed: the retry must not wait for the file to
+    /// change again.
+    pub fn forget(&mut self) {
+        self.seen = None;
+    }
+
     /// The user's terms when the file changed since the last call (or on the
     /// first call), otherwise `None`. A missing file counts as empty.
     pub fn changed_terms(&mut self, path: Option<&Path>) -> Option<Vec<String>> {

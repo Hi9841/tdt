@@ -394,21 +394,31 @@ impl HotkeyListener {
                 remove_own_hooks(keyboard_hook, mouse_hook);
                 return;
             }
+            HOOK_PTR.store(keyboard_hook, Ordering::SeqCst);
+            if !mouse_hook.is_null() {
+                MOUSE_HOOK_PTR.store(mouse_hook, Ordering::SeqCst);
+            }
             let mut mine = (keyboard_hook, mouse_hook);
             let _ = ready_tx.send(Ok(()));
             let timer = SetTimer(HWND::default(), 0, HOOK_WATCH_MS, None);
-            let mut watch = HookWatch::default();
+            let mut watch = HookWatch {
+                generation,
+                ..HookWatch::default()
+            };
             let mut msg = MSG::default();
             while running_thread.load(Ordering::Relaxed)
                 && GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool()
             {
                 if msg.message == WM_TIMER && msg.hwnd == HWND::default() {
                     watch.check();
-                    // The watch may have reinstalled the hooks.
-                    mine = (
-                        HOOK_PTR.load(Ordering::SeqCst),
-                        MOUSE_HOOK_PTR.load(Ordering::SeqCst),
-                    );
+                    // The watch may have reinstalled the hooks. A stale
+                    // thread keeps its own handles, never the slots'.
+                    if HOOK_GENERATION.load(Ordering::SeqCst) == generation {
+                        mine = (
+                            HOOK_PTR.load(Ordering::SeqCst),
+                            MOUSE_HOOK_PTR.load(Ordering::SeqCst),
+                        );
+                    }
                 } else {
                     let _ = DispatchMessageW(&msg);
                 }
@@ -509,7 +519,9 @@ fn note_hook_event(events: &AtomicU32) {
 /// Without the mouse hook only a mouse shortcut fails, so that is no error:
 /// the result then holds the cause. The pointers are the hooks this call
 /// installed (null for a mouse hook that failed), so a stale thread can
-/// remove only its own.
+/// remove only its own. This function does not store into the global
+/// slots: the caller stores only while its generation is current, so a
+/// late thread never overwrites a live listener's handles.
 unsafe fn install_hooks() -> Result<
     (
         Option<String>,
@@ -529,13 +541,9 @@ unsafe fn install_hooks() -> Result<
         0,
     )
     .map_err(|error| error.to_string())?;
-    HOOK_PTR.store(keyboard.0, Ordering::SeqCst);
     let (mouse_error, mouse_ptr) =
         match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), HINSTANCE(module.0), 0) {
-            Ok(mouse) => {
-                MOUSE_HOOK_PTR.store(mouse.0, Ordering::SeqCst);
-                (None, mouse.0)
-            }
+            Ok(mouse) => (None, mouse.0),
             Err(error) => (Some(error.to_string()), std::ptr::null_mut()),
         };
     HOOK_SEEN_TICK.store(tick_count(), Ordering::Relaxed);
@@ -611,6 +619,9 @@ unsafe fn remove_hooks() -> [HookEnd; 2] {
 /// about one each minute, until a hook sees an event again.
 #[derive(Default)]
 struct HookWatch {
+    /// The listener generation that owns the hook slots. A stale watch
+    /// neither reinstalls nor touches the slots.
+    generation: u64,
     /// Installs in sequence that no hook event followed.
     failed: u32,
     /// Checks to skip before the next install.
@@ -625,6 +636,9 @@ struct HookWatch {
 impl HookWatch {
     /// Runs on the hook thread.
     unsafe fn check(&mut self) {
+        if HOOK_GENERATION.load(Ordering::SeqCst) != self.generation {
+            return;
+        }
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
         let mut last = LASTINPUTINFO {
             cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
@@ -660,6 +674,20 @@ impl HookWatch {
         }
         let [mouse_end, keyboard_end] = remove_hooks();
         let installed = install_hooks();
+        // Publish the new handles only while this generation still owns
+        // the slots; a superseded watch takes its own back out at once.
+        match &installed {
+            Ok((_, keyboard, mouse))
+                if HOOK_GENERATION.load(Ordering::SeqCst) == self.generation =>
+            {
+                HOOK_PTR.store(*keyboard, Ordering::SeqCst);
+                if !mouse.is_null() {
+                    MOUSE_HOOK_PTR.store(*mouse, Ordering::SeqCst);
+                }
+            }
+            Ok((_, keyboard, mouse)) => remove_own_hooks(*keyboard, *mouse),
+            Err(_) => {}
+        }
         // A hook that Windows removed is the case that this watch is for. A
         // hook that was still installed means input that no hook can get.
         // The line holds the data that tells the two apart.

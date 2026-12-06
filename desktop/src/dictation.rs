@@ -31,8 +31,20 @@ struct LiveTake {
     discard: Arc<AtomicBool>,
     /// The engine thread finished (its result was sent or discarded).
     engine_done: Arc<AtomicBool>,
+    /// When the take was discarded (Unix ms), or 0. Bounds how long a hung
+    /// engine thread can hold a silent restart pending.
+    discarded_at_ms: Arc<AtomicU64>,
     typing_generation: Arc<AtomicU64>,
     handle: CaptureHandle,
+}
+
+/// Marks the engine thread done on drop, including a panic unwind.
+struct EngineDone(Arc<AtomicBool>);
+
+impl Drop for EngineDone {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 impl LiveTake {
@@ -50,6 +62,7 @@ impl LiveTake {
             done: Arc::new(AtomicBool::new(false)),
             discard: Arc::new(AtomicBool::new(false)),
             engine_done: Arc::new(AtomicBool::new(engine.is_none())),
+            discarded_at_ms: Arc::new(AtomicU64::new(0)),
             typing_generation: Arc::new(AtomicU64::new(typing_generation)),
             handle,
         };
@@ -59,12 +72,12 @@ impl LiveTake {
             let engine_done = Arc::clone(&take.engine_done);
             let typing_generation = Arc::clone(&take.typing_generation);
             std::thread::spawn(move || {
+                let _done = EngineDone(engine_done);
                 priority::raise_thread();
                 let result = engine.transcribe_live_reporting(&rx);
                 if !discard.load(Ordering::SeqCst) {
                     on_result(result, typing_generation.load(Ordering::SeqCst));
                 }
-                engine_done.store(true, Ordering::SeqCst);
             });
         } else {
             drop(rx);
@@ -112,8 +125,16 @@ impl LiveTake {
     }
 
     fn discard_and_stop(&self) {
+        self.discarded_at_ms
+            .store(voice_stt_desktop::now_ms().max(1), Ordering::SeqCst);
         self.discard.store(true, Ordering::SeqCst);
         self.stop(Instant::now());
+    }
+
+    /// How long ago the take was discarded, if it was.
+    fn discarded_for(&self) -> Option<Duration> {
+        let at = self.discarded_at_ms.load(Ordering::SeqCst);
+        (at > 0).then(|| Duration::from_millis(voice_stt_desktop::now_ms().saturating_sub(at)))
     }
 
     fn discard(self) {
@@ -353,14 +374,57 @@ impl Dictation {
         }
         // A silent restart whose discarded take has fully ended presses
         // again now; until then the press below returns at its busy guard
-        // and the retry happens on the next step.
-        if self.restart == Restart::Pending && self.take.as_ref().is_none_or(LiveTake::engine_done)
-        {
-            self.take = None;
-            #[cfg(windows)]
-            input.insert(0, Input::Press(self.restart_generation));
-            #[cfg(target_os = "linux")]
-            input.insert(0, Input::Start);
+        // and the retry happens on the next step. A discarded take whose
+        // engine thread has not exited for 30 s (a hung decode) is dropped
+        // instead, so the shortcut cannot wedge quietly.
+        if self.restart == Restart::Pending {
+            let wedged = self.take.as_ref().is_some_and(|take| {
+                !take.engine_done()
+                    && take
+                        .discarded_for()
+                        .is_some_and(|for_how_long| for_how_long >= Duration::from_secs(30))
+            });
+            if wedged {
+                self.take = None;
+                self.restart = Restart::None;
+                changes.push(ViewChange::Error(
+                    "The previous speech job did not finish. Press the shortcut to dictate again."
+                        .into(),
+                    ErrorKind::Other,
+                ));
+            } else if self.take.as_ref().is_none_or(LiveTake::engine_done) {
+                self.take = None;
+                // A press the user already made consumes the restart
+                // itself; jumping ahead of it would stop the restarted
+                // take at birth. A release means the user let go, so the
+                // restart has no purpose.
+                #[cfg(windows)]
+                {
+                    let user_pressed = input.iter().any(|i| matches!(i, Input::Press(_)));
+                    let user_released = input
+                        .iter()
+                        .any(|i| matches!(i, Input::HoldReleased { .. } | Input::Toggled(_)));
+                    if user_pressed {
+                    } else if user_released {
+                        self.restart = Restart::None;
+                    } else {
+                        input.insert(0, Input::Press(self.restart_generation));
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let user_pressed = input
+                        .iter()
+                        .any(|i| matches!(i, Input::Start | Input::Toggle));
+                    let user_released = input.iter().any(|i| matches!(i, Input::Stop));
+                    if user_pressed {
+                    } else if user_released {
+                        self.restart = Restart::None;
+                    } else {
+                        input.insert(0, Input::Start);
+                    }
+                }
+            }
         }
         if !self.frozen {
             for input in input {

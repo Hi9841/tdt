@@ -947,8 +947,17 @@ impl SttEngine {
         // Scope the guard so it drops before the Trit call under it.
         let terms = { self.dictionary.lock().changed_terms(path.as_deref()) };
         if let Some(terms) = terms {
-            let skipped = engine_call(|| engine.set_dictionary(&terms, BiasWeights::default()))
-                .unwrap_or_default();
+            let skipped =
+                match engine_call(|| engine.set_dictionary(&terms, BiasWeights::default())) {
+                    Ok(skipped) => skipped,
+                    Err(_) => {
+                        crate::log::note(
+                            "Applying the dictionary failed; TDT retries on the next take.",
+                        );
+                        self.dictionary.lock().forget();
+                        Vec::new()
+                    }
+                };
             if !skipped.is_empty() {
                 // The count only: the log holds no text of the user.
                 crate::log::note(&format!(
