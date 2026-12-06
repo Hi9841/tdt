@@ -126,7 +126,7 @@ mod tests {
     #[test]
     fn portable_executable_is_escaped_for_the_desktop_launcher() {
         let entry = desktop_entry(Path::new(r#"/home/user/TDT "portable" $`\folder/tdt"#)).unwrap();
-        assert!(entry.contains(r#"Exec="/home/user/TDT \"portable\" \$ \`\\folder/tdt""#));
+        assert!(entry.contains(r#"Exec="/home/user/TDT \"portable\" \$\`\\folder/tdt""#));
         assert!(entry.contains(r#"TryExec=/home/user/TDT\s"portable"\s$`\\folder/tdt"#));
         assert!(desktop_entry(Path::new("/home/user/100%/tdt")).is_err());
     }
