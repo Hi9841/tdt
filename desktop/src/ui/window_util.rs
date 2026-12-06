@@ -743,12 +743,7 @@ pub fn client_animations_enabled() -> bool {
     // value only changes via the system settings dialog.
     static CACHE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
     static LAST_CHECK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    fn now_ms() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64)
-    }
-    let now = now_ms();
+    let now = voice_stt_desktop::now_ms();
     let last = LAST_CHECK.load(std::sync::atomic::Ordering::Relaxed);
     if now.saturating_sub(last) < 500 {
         return CACHE.load(std::sync::atomic::Ordering::Relaxed);

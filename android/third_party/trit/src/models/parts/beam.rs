@@ -35,7 +35,6 @@ struct Live<S> {
     tokens: Vec<usize>,
     score: f32,
     state: S,
-    logits: Buf,
     /// The best next tokens and their scores, best first: filled by the
     /// beam's task of a step. The caller gives it its room, so the task
     /// allocates nothing.
@@ -54,64 +53,88 @@ struct Ended {
 /// logits are `logits`, for at most `limit` tokens. `mask(scores, tokens)`
 /// blocks the tokens a sequence may not take next; `step(states, tokens)`
 /// feeds `tokens[i]` to `states[i]`, all beams as one batch (the weights are
-/// read once per step), and returns the next logits of each. `S` is the
-/// decoder's own state (its self-attention caches), cloned when a beam splits.
+/// read once per step), and returns their next logits packed as `beams x vocab`
+/// in one contiguous buffer. `S` is the decoder's own state (its self-attention
+/// caches), cloned when a beam splits.
 pub fn search<S: Clone + Send>(
     (width, rules): (usize, Rules),
     (state, logits): (S, Buf),
     (limit, eos): (usize, usize),
     mask: impl Fn(&mut [f32], &[usize]) + Sync,
-    mut step: impl FnMut(&mut [S], &[usize]) -> Vec<Buf>,
+    mut step: impl FnMut(&mut [S], &[usize]) -> Buf,
 ) -> Best {
+    let vocab = logits.len();
+    if vocab == 0 {
+        return Best {
+            tokens: Vec::new(),
+            log_probability: 0.0,
+        };
+    }
     // The candidates each sequence offers.
     let offered = match rules {
         Rules::OpenAi => width + 1,
         Rules::Transformers => 2 * width,
     };
-    let mut live = vec![Live {
-        tokens: Vec::new(),
+    let mut live = Vec::with_capacity(width);
+    live.push(Live {
+        tokens: Vec::with_capacity(limit.min(64)),
         score: 0.0,
         state,
-        logits,
         offers: Vec::with_capacity(offered + 1),
-    }];
-    let mut ended: Vec<Ended> = Vec::new();
+    });
+    let mut logits = Some(logits);
+    let mut ended: Vec<Ended> = Vec::with_capacity(width * 2);
+    let mut candidates: Vec<(f32, usize, usize)> = Vec::with_capacity(width * offered);
+    let mut kept: Vec<(usize, usize, f32)> = Vec::with_capacity(width);
+    let mut uses: Vec<usize> = Vec::with_capacity(width);
+    let mut fed: Vec<usize> = Vec::with_capacity(width);
+    let mut states: Vec<S> = Vec::with_capacity(width);
+    let mut offer_pool: Vec<Vec<(usize, f32)>> = Vec::with_capacity(width);
     for generated in 0..limit {
         let last = generated + 1 == limit;
         // (score, beam, token), best first.
-        // One task per sequence: each reads its own logits (three passes
+        // One task per sequence: each reads its own logits row (three passes
         // over the vocabulary). One after the other on the caller, 5 beams
         // took 0.65 ms of each Whisper step, with all other threads idle.
+        let mut step_logits = logits.take().expect("live beam logits");
+        assert_eq!(step_logits.len(), live.len() * vocab);
         let scores = crate::prof::span(crate::prof::Stage::BeamScores);
-        crate::cpu::team::chunks_mut(&mut live, 1, |_, beam| {
+        let logits_ptr = crate::cpu::team::SendPtr::new(&mut step_logits);
+        crate::cpu::team::chunks_mut(&mut live, 1, |b, beam| {
             let beam = &mut beam[0];
+            // SAFETY: each task owns a disjoint `vocab`-wide row of `step_logits`,
+            // which outlives `chunks_mut`.
+            let row = unsafe { logits_ptr.slice_mut(b * vocab, vocab) };
             // log softmax(x) = (x - max) - log sum exp(x - max); the order of
             // the logits is the order of their log probabilities.
             let (max, log_sum) = match rules {
                 Rules::OpenAi => {
-                    mask(&mut beam.logits, &beam.tokens);
-                    log_sum_exp(&beam.logits)
+                    mask(row, &beam.tokens);
+                    log_sum_exp(row)
                 }
                 Rules::Transformers => {
-                    let normalizer = log_sum_exp(&beam.logits);
-                    mask(&mut beam.logits, &beam.tokens);
+                    let normalizer = log_sum_exp(row);
+                    mask(row, &beam.tokens);
                     normalizer
                 }
             };
-            top(&beam.logits, offered, &mut beam.offers);
+            top(row, offered, &mut beam.offers);
             let score = beam.score;
             for (_, logit) in &mut beam.offers {
                 *logit = score + ((*logit - max) - log_sum);
             }
         });
         scores.end();
-        let mut candidates: Vec<(f32, usize, usize)> = Vec::with_capacity(live.len() * offered);
+        // Return the `beams x vocab` buffer to the pool before `step` runs so
+        // the next vocab projection reuses it in place.
+        drop(step_logits);
+        candidates.clear();
         for (b, beam) in live.iter().enumerate() {
             candidates.extend(beam.offers.iter().map(|(token, score)| (*score, b, *token)));
         }
         candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
         // (beam, token, score) of the sequences that go on.
-        let mut kept: Vec<(usize, usize, f32)> = Vec::with_capacity(width);
+        kept.clear();
         match rules {
             Rules::OpenAi => {
                 for &(score, b, token) in &candidates {
@@ -157,65 +180,99 @@ pub fn search<S: Clone + Send>(
                 ended.truncate(width);
             }
         }
-        // A sequence that goes on in one beam gives its state to that beam.
-        // Only a sequence that splits is copied: a copy of every state at
-        // every step moved all the self-attention caches of all beams.
-        let mut uses = vec![0usize; live.len()];
-        for (b, _, _) in &kept {
-            uses[*b] += 1;
-        }
-        let mut parents: Vec<(Vec<usize>, Option<S>)> = std::mem::take(&mut live)
-            .into_iter()
-            .map(|beam| (beam.tokens, Some(beam.state)))
-            .collect();
-        let mut states: Vec<S> = Vec::with_capacity(kept.len());
-        for (b, _, _) in &kept {
-            uses[*b] -= 1;
-            let state = match uses[*b] {
-                0 => parents[*b].1.take(),
-                _ => {
-                    let _span = crate::prof::span(crate::prof::Stage::BeamClone);
-                    parents[*b].1.clone()
-                }
-            };
-            states.extend(state);
-        }
-        let fed: Vec<usize> = kept.iter().map(|(_, token, _)| *token).collect();
-        let logits = if kept.is_empty() {
-            Vec::new()
-        } else {
-            let _span = crate::prof::span(crate::prof::Stage::BeamStep);
-            step(&mut states, &fed)
-        };
-        live = kept
-            .iter()
-            .zip(states)
-            .zip(logits)
-            .map(|((&(b, token, score), state), logits)| {
-                let mut tokens = parents[b].0.clone();
-                tokens.push(token);
-                Live {
-                    tokens,
-                    score,
-                    state,
-                    logits,
-                    offers: Vec::with_capacity(offered + 1),
-                }
-            })
-            .collect();
         let done = match rules {
             Rules::OpenAi => ended.len() >= width,
             // No live sequence can beat the worst ended one: the best live
             // score per token, if no later token cost anything.
             Rules::Transformers => {
                 ended.len() >= width
-                    && live.first().is_none_or(|best| {
-                        best.score / best.tokens.len() as f32 <= ended[width - 1].rank
+                    && kept.first().is_none_or(|&(b, _, score)| {
+                        score / (live[b].tokens.len() + 1) as f32 <= ended[width - 1].rank
                     })
             }
         };
-        if done || live.is_empty() {
+        if kept.is_empty() {
+            if ended.is_empty() {
+                live.clear();
+            }
             break;
+        }
+        if done || last {
+            // The search ends after this iteration: if nothing ended (token
+            // limit reached, or zero-width OpenAI), record the kept selections
+            // without cloning decoder state or running a discarded `step`.
+            if ended.is_empty() {
+                let parents: Vec<Vec<usize>> = std::mem::take(&mut live)
+                    .into_iter()
+                    .map(|beam| beam.tokens)
+                    .collect();
+                ended = kept
+                    .iter()
+                    .map(|&(b, token, score)| {
+                        let mut tokens = parents[b].clone();
+                        tokens.push(token);
+                        Ended {
+                            rank: score / tokens.len().max(1) as f32,
+                            sum: score,
+                            tokens,
+                        }
+                    })
+                    .collect();
+            }
+            break;
+        }
+        // A sequence that goes on in one beam gives its state and token vec to
+        // that beam. Only a sequence that splits is copied.
+        uses.clear();
+        uses.resize(live.len(), 0);
+        for &(b, _, _) in &kept {
+            uses[b] += 1;
+        }
+        let mut parents: Vec<(Vec<usize>, Option<S>)> = Vec::with_capacity(live.len());
+        for beam in live.drain(..) {
+            offer_pool.push(beam.offers);
+            parents.push((beam.tokens, Some(beam.state)));
+        }
+        states.clear();
+        fed.clear();
+        for &(b, token, _) in &kept {
+            uses[b] -= 1;
+            let state = match uses[b] {
+                0 => parents[b].1.take(),
+                _ => {
+                    let _span = crate::prof::span(crate::prof::Stage::BeamClone);
+                    parents[b].1.clone()
+                }
+            };
+            states.extend(state);
+            fed.push(token);
+        }
+        logits = {
+            let _span = crate::prof::span(crate::prof::Stage::BeamStep);
+            Some(step(&mut states, &fed))
+        };
+        // Recompute remaining uses to move parent token Vecs on their last use.
+        uses.fill(0);
+        for &(b, _, _) in &kept {
+            uses[b] += 1;
+        }
+        for (&(b, token, score), state) in kept.iter().zip(states.drain(..)) {
+            uses[b] -= 1;
+            let mut tokens = if uses[b] == 0 {
+                std::mem::take(&mut parents[b].0)
+            } else {
+                parents[b].0.clone()
+            };
+            tokens.push(token);
+            let offers = offer_pool
+                .pop()
+                .unwrap_or_else(|| Vec::with_capacity(offered + 1));
+            live.push(Live {
+                tokens,
+                score,
+                state,
+                offers,
+            });
         }
     }
     // The token limit ended the search: the live sequences count too.
@@ -243,32 +300,53 @@ pub fn search<S: Clone + Send>(
 }
 
 /// The maximum of `logits` and `log sum exp(logits - max)`, so that
-/// `log softmax(x) = (x - max) - log_sum`. The exponentials go to a buffer
-/// that each thread reuses: no vector the size of the vocabulary per call.
+/// `log softmax(x) = (x - max) - log_sum`. Sums exponentials directly from
+/// `logits` in 16 SIMD lanes without writing a vocabulary-sized buffer.
 pub(crate) fn log_sum_exp(logits: &[f32]) -> (f32, f32) {
-    thread_local! {
-        static EXPS: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-    EXPS.with(|exps| {
-        let mut exps = exps.borrow_mut();
-        exps.clear();
-        exps.extend(logits.iter().map(|x| x - max));
-        activation::exp(&mut exps);
-        (max, exps.iter().sum::<f32>().ln())
-    })
+    let max = activation::max(logits);
+    (max, activation::exp_sum(logits, max).ln())
 }
 
-/// The `count` largest values with their indices, largest first, in `best`,
-/// which has room for `count + 1`.
-pub(crate) fn top(values: &[f32], count: usize, best: &mut Vec<(usize, f32)>) {
-    best.clear();
-    for (i, &v) in values.iter().enumerate() {
+multiversion! {
+    /// The `count` largest values with their indices, largest first, in `best`,
+    /// which has room for `count + 1`. Minus infinity (a blocked token) is not
+    /// a value.
+    pub(crate) fn top(values: &[f32], count: usize, best: &mut Vec<(usize, f32)>) {
+        /// Nearly every block of a vocabulary has no value above the current
+        /// floor; one branchless vector scan over 32 values skips it.
+        const BLOCK: usize = 32;
+        best.clear();
+        if count == 0 {
+            return;
+        }
+        let (blocks, tail) = values.as_chunks::<BLOCK>();
+        for (block, part) in blocks.iter().enumerate() {
+            let floor = match best.len() == count {
+                true => best[count - 1].1,
+                false => f32::NEG_INFINITY,
+            };
+            if floor.is_nan()
+                || part
+                    .iter()
+                    .fold(false, |hit, &v| hit | (v > floor) | v.is_nan())
+            {
+                offer(block * BLOCK, part, count, best);
+            }
+        }
+        offer(blocks.len() * BLOCK, tail, count, best);
+    }
+}
+
+/// Puts the values of `part`, whose indices start at `from`, into `best`:
+/// the `count` largest so far, largest first.
+#[inline(always)]
+fn offer(from: usize, part: &[f32], count: usize, best: &mut Vec<(usize, f32)>) {
+    for (i, &v) in part.iter().enumerate() {
         if v == f32::NEG_INFINITY || (best.len() == count && v <= best[count - 1].1) {
             continue;
         }
         let at = best.partition_point(|(_, b)| *b >= v);
-        best.insert(at, (i, v));
+        best.insert(at, (from + i, v));
         best.truncate(count);
     }
 }

@@ -13,6 +13,7 @@ mod speak;
 mod transcribe;
 
 use output::toon;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 /// `Err` is a failure already printed.
@@ -89,6 +90,57 @@ fn error(message: &str, help: &str) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// One kind of model the commands load: how to find it and how to name it.
+struct Kind {
+    find: fn(Option<&Path>) -> Option<PathBuf>,
+    missing: fn(Option<&Path>) -> String,
+    /// As the error names it: `cannot load the <what>`.
+    what: &'static str,
+    /// The fix when no folder is found.
+    help: &'static str,
+}
+
+const SPEECH: Kind = Kind {
+    find: trit::find_model,
+    missing: trit::missing_model,
+    what: "model",
+    help: "Run `trit doctor` to see where Trit looks",
+};
+
+const CLEANUP: Kind = Kind {
+    find: trit::find_cleanup_model,
+    missing: trit::missing_cleanup_model,
+    what: "cleanup model",
+    help: "Run `trit doctor` to see where Trit looks",
+};
+
+const VOICE: Kind = Kind {
+    find: trit::find_voice,
+    missing: trit::missing_voice,
+    what: "voice",
+    help: "Run `trit models` to list the voices",
+};
+
+/// The folder of `kind` for `explicit` (a `--model` value), loaded by
+/// `load`.
+fn load_found<M>(
+    kind: &Kind,
+    explicit: Option<&str>,
+    load: impl FnOnce(&Path) -> Result<M, String>,
+) -> Result<(PathBuf, M), ExitCode> {
+    let explicit = explicit.map(Path::new);
+    let Some(dir) = (kind.find)(explicit) else {
+        return Err(error(&(kind.missing)(explicit), kind.help));
+    };
+    let model = load(&dir).map_err(|e| {
+        error(
+            &format!("cannot load the {}: {e}", kind.what),
+            "Run `trit doctor`",
+        )
+    })?;
+    Ok((dir, model))
+}
+
 struct Parsed {
     positional: Vec<String>,
     values: Vec<(String, String)>,
@@ -136,7 +188,10 @@ fn parse(command: &Command, args: &[String]) -> Result<Parsed, ExitCode> {
     };
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
-        if arg == "--help" || arg == "-h" {
+        if arg == "--" {
+            parsed.positional.extend(iter.cloned());
+            break;
+        } else if arg == "--help" || arg == "-h" {
             parsed.help = true;
         } else if command.values.contains(&arg.as_str()) {
             let Some(value) = iter.next() else {
@@ -192,6 +247,44 @@ fn load_options(parsed: &Parsed) -> Result<trit::LoadOptions, ExitCode> {
     Ok(trit::LoadOptions {
         precision: precision.unwrap_or_default(),
         device: device.unwrap_or_default(),
-        cache: false,
+        cache: !parsed.switch("--no-cache"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cli_load_options_defaults_to_cpu() {
+        let parsed = parse(&transcribe::COMMAND, &["take.wav".into()]).unwrap();
+        let options = load_options(&parsed).unwrap();
+        assert_eq!(options.device, trit::Device::Cpu);
+        assert_eq!(options.precision, trit::Precision::Auto);
+        assert!(options.cache);
+
+        let gpu_parsed = parse(
+            &transcribe::COMMAND,
+            &["take.wav".into(), "--device".into(), "gpu".into()],
+        )
+        .unwrap();
+        assert_eq!(load_options(&gpu_parsed).unwrap().device, trit::Device::Gpu);
+
+        let auto_parsed = parse(
+            &clean::COMMAND,
+            &["hello".into(), "--device".into(), "auto".into()],
+        )
+        .unwrap();
+        assert_eq!(
+            load_options(&auto_parsed).unwrap().device,
+            trit::Device::Auto
+        );
+
+        let dash = parse(
+            &transcribe::COMMAND,
+            &["--".into(), "--weird-file.wav".into()],
+        )
+        .unwrap();
+        assert_eq!(dash.positional, vec!["--weird-file.wav"]);
+    }
 }

@@ -231,24 +231,20 @@ mod on {
     }
 
     /// The products by shape, the longest first, with the floor of each
-    /// line. The peak of this CPU is measured here, in the same process and
-    /// under the same load as the products.
+    /// line when AVX-512 VNNI peak measurements are available.
     pub fn products() -> String {
         #[cfg(target_arch = "x86_64")]
-        if is_x86_feature_detected!("avx512vnni") {
-            let (clock_ghz, int8_peak, float_peak) =
-                crate::cpu::v2::bench::peak(crate::cpu::Spread::OneCache);
-            return table(clock_ghz, int8_peak, float_peak);
-        }
-        "products by shape: the floor needs AVX-512 VNNI (`kernel_bench peak`)\n".into()
+        let peak = is_x86_feature_detected!("avx512vnni")
+            .then(|| crate::cpu::bench::peak(crate::cpu::Spread::OneCache));
+        #[cfg(not(target_arch = "x86_64"))]
+        let peak = None;
+        table(peak)
     }
 
-    /// `clock_ghz` and the peak counts of a core (`vpdpbusd` and
-    /// `vfmadd231ps` for each cycle) give each line its floor: the time of
-    /// its multiply-adds alone, on its threads. "over" is the time above
-    /// that floor: what a kernel at the peak rate would save.
-    #[cfg(target_arch = "x86_64")]
-    fn table(clock_ghz: f64, int8_peak: f64, float_peak: f64) -> String {
+    /// Formats the recorded product table. When `peak` (`clock_ghz`,
+    /// `vpdpbusd` per cycle/core, `vfmadd` per cycle/core) is available, each
+    /// row also shows its multiply-add floor and time over floor.
+    fn table(peak: Option<(f64, f64, f64)>) -> String {
         const KINDS: [&str; 8] = [
             "ternary",
             "int8",
@@ -273,47 +269,67 @@ mod on {
             let calls = slot.calls.load(Ordering::Relaxed);
             let rows = slot.rows.load(Ordering::Relaxed);
             let nanos = slot.nanos.load(Ordering::Relaxed);
-            let work = (rows * n * k) as f64;
-            let lanes = if kind < 2 {
-                64.0 * int8_peak
-            } else {
-                16.0 * float_peak
-            };
-            let floor_ms = work / (lanes * clock_ghz * threads as f64) / 1e6;
             let ms = nanos as f64 / 1e6;
-            let over = ms - floor_ms;
-            if threads == 1 {
-                thread += ms;
-                thread_over += over;
-            } else {
-                wall += ms;
-                wall_over += over;
-            }
             let rows_of = if class <= 16 {
                 format!("{class}")
             } else {
                 format!("<={}", 1u64 << (class - 16))
             };
-            lines.push((
-                nanos,
+            let mb =
+                (n * k) as f64 * [0.25, 1.0, 4.0, 2.0, 1.0, 4.0, 4.0, 2.0][kind] / (1 << 20) as f64;
+            let line = if let Some((clock_ghz, int8_peak, float_peak)) = peak {
+                let work = (rows * n * k) as f64;
+                let lanes = if kind < 2 {
+                    64.0 * int8_peak
+                } else {
+                    16.0 * float_peak
+                };
+                let floor_ms = work / (lanes * clock_ghz * threads as f64) / 1e6;
+                let over = ms - floor_ms;
+                if threads == 1 {
+                    thread += ms;
+                    thread_over += over;
+                } else {
+                    wall += ms;
+                    wall_over += over;
+                }
                 format!(
-                    "  {:9} {n:>6} x {k:<5} rows {rows_of:>7} threads {threads:2} calls {calls:8} {ms:9.1} ms  floor {floor_ms:9.1} ms ({:3.0} %)  over {over:9.1} ms  {:6.1} MB\n",
+                    "  {:9} {n:>6} x {k:<5} rows {rows_of:>7} threads {threads:2} calls {calls:8} {ms:9.1} ms  floor {floor_ms:9.1} ms ({:3.0} %)  over {over:9.1} ms  {mb:6.1} MB\n",
                     KINDS[kind],
                     100.0 * floor_ms / ms.max(1e-9),
-                    (n * k) as f64 * [0.25, 1.0, 4.0, 2.0, 1.0, 4.0, 4.0, 2.0][kind] / (1 << 20) as f64,
-                ),
-            ));
+                )
+            } else {
+                if threads == 1 {
+                    thread += ms;
+                } else {
+                    wall += ms;
+                }
+                format!(
+                    "  {:9} {n:>6} x {k:<5} rows {rows_of:>7} threads {threads:2} calls {calls:8} {ms:9.1} ms  {mb:6.1} MB\n",
+                    KINDS[kind],
+                )
+            };
+            lines.push((nanos, line));
         }
         lines.sort_by_key(|line| std::cmp::Reverse(line.0));
-        let mut out = format!(
-            "products by shape (floor: the multiply-adds at {clock_ghz:.2} GHz, {int8_peak:.2} vpdpbusd and {float_peak:.2} vfmadd for each cycle and core)\n"
-        );
+        let mut out = match peak {
+            Some((clock_ghz, int8_peak, float_peak)) => format!(
+                "products by shape (floor: the multiply-adds at {clock_ghz:.2} GHz, {int8_peak:.2} vpdpbusd and {float_peak:.2} vfmadd for each cycle and core)\n"
+            ),
+            None => "products by shape\n".into(),
+        };
         for (_, line) in lines.iter().take(60) {
             out += line;
         }
-        out += &format!(
-            "  products on the calling thread: {wall:.1} ms wall, {wall_over:.1} ms over the floor\n  products inside tasks: {thread:.1} ms thread time, {thread_over:.1} ms over the floor\n"
-        );
+        if peak.is_some() {
+            out += &format!(
+                "  products on the calling thread: {wall:.1} ms wall, {wall_over:.1} ms over the floor\n  products inside tasks: {thread:.1} ms thread time, {thread_over:.1} ms over the floor\n"
+            );
+        } else {
+            out += &format!(
+                "  products on the calling thread: {wall:.1} ms wall\n  products inside tasks: {thread:.1} ms thread time\n"
+            );
+        }
         out
     }
 

@@ -34,11 +34,12 @@ pub(super) enum Path {
     Scalar,
     #[cfg(target_arch = "x86_64")]
     Avx2,
-    /// 8 outputs per block with 256-bit `vpdpbusd`: the VEX form (AVX-VNNI),
-    /// or the EVEX form where AVX-512 VNNI runs it (`TRIT_ISA=avxvnni`, to
-    /// check this path on such a CPU).
+    /// 8 outputs per block with 256-bit `vpdpbusd` (VEX form, AVX-VNNI).
     #[cfg(target_arch = "x86_64")]
-    Vnni256,
+    Vnni256Vex,
+    /// 8 outputs per block with 256-bit `vpdpbusd` (EVEX form, AVX-512 VNNI + VL).
+    #[cfg(target_arch = "x86_64")]
+    Vnni256Evex,
     #[cfg(target_arch = "x86_64")]
     Vnni512,
     /// 8 outputs per block, widening multiplies (every arm64 CPU).
@@ -60,7 +61,7 @@ impl Path {
         match self {
             Self::Scalar => 1,
             #[cfg(target_arch = "x86_64")]
-            Self::Avx2 | Self::Vnni256 => 8,
+            Self::Avx2 | Self::Vnni256Vex | Self::Vnni256Evex => 8,
             #[cfg(target_arch = "x86_64")]
             Self::Vnni512 => 16,
             #[cfg(target_arch = "aarch64")]
@@ -86,52 +87,249 @@ impl Path {
 
     fn flipped(self) -> bool {
         #[cfg(target_arch = "x86_64")]
-        return matches!(self, Self::Vnni256 | Self::Vnni512);
+        return matches!(self, Self::Vnni256Vex | Self::Vnni256Evex | Self::Vnni512);
         #[cfg(not(target_arch = "x86_64"))]
         false
     }
 }
 
-/// One 8-output block of `Path::Vnni256` over every frame, 4 frames per
-/// tile, with `$dpbusd` the VEX or the EVEX instruction (the same result).
+/// Defines `2 blocks (2 * ROWS outputs) x F frames` VNNI kernels (AVX-512 512-bit,
+/// AVX-VNNI 256-bit VEX, and AVX-512-VL 256-bit EVEX) with L1d K-blocking and a
+/// 2-chain single-frame fast path, keeping identical register allocation and zero spills.
 #[cfg(target_arch = "x86_64")]
-macro_rules! vnni256_task {
-    ($self:ident, $q:ident, $block:ident, $out:ident, $dpbusd:ident) => {{
-        use std::arch::x86_64::*;
-        let (k, k4s, groups) = ($self.k, $self.k / 4, $self.k / $self.group);
-        let quads = $self.group / 4;
-        let mut frame0 = 0;
-        while frame0 < $q.m {
-            let frames = ($q.m - frame0).min(4);
-            let mut acc = [_mm256_setzero_ps(); 4];
+macro_rules! define_vnni {
+    (
+        $task:ident, $tile_k:ident, $tile:ident, $m1:ident,
+        feature = $feature:literal,
+        fvec = $FV:ident, ivec = $IV:ident,
+        rows = $ROWS:literal, max_f = $MAX_F:literal,
+        k_bytes = $K_BYTES:literal, min_k = $MIN_K:literal, strip = $STRIP:literal,
+        tails = [$($tail:literal),+],
+        zero_ps = $zero_ps:ident, zero_si = $zero_si:ident,
+        set1_ps = $set1_ps:ident, set1_epi32 = $set1_epi32:ident,
+        loadu_ps = $loadu_ps:ident, storeu_ps = $storeu_ps:ident,
+        loadu_si = $loadu_si:ident, add_ps = $add_ps:ident, mul_ps = $mul_ps:ident,
+        fmadd_ps = $fmadd_ps:ident, cvtepi32_ps = $cvtepi32_ps:ident,
+        add_epi32 = $add_epi32:ident, dpbusd = $dpbusd:path
+    ) => {
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = $feature)]
+        unsafe fn $task(
+            &self,
+            q: &Quantized,
+            task: usize,
+            frames: std::ops::Range<usize>,
+            bias: Option<&[f32]>,
+            out: OutPtr,
+        ) {
+            use std::arch::x86_64::$FV;
+            let groups = self.k / self.group;
+            let k_groups = ($K_BYTES / self.group).max(1);
+            if self.k >= $MIN_K && groups > k_groups && frames.end - frames.start > $MAX_F {
+                let mut buf = std::mem::MaybeUninit::<[[$FV; $STRIP]; 2]>::uninit();
+                let base0 = buf.as_mut_ptr().cast::<$FV>();
+                let base1 = base0.add($STRIP);
+                macro_rules! run_strip {
+                    ($first:literal, $last:literal, $ss:expr, $sl:expr, $g0:expr, $g1:expr) => {{
+                        let mut off = 0;
+                        while off + $MAX_F <= $sl {
+                            self.$tile_k::<$MAX_F, $first, $last>(
+                                q, task, $ss + off, $g0..$g1, base0.add(off), base1.add(off), bias, out,
+                            );
+                            off += $MAX_F;
+                        }
+                        match $sl - off {
+                            1 => self.$tile_k::<1, $first, $last>(
+                                q, task, $ss + off, $g0..$g1, base0.add(off), base1.add(off), bias, out,
+                            ),
+                            $($tail => self.$tile_k::<$tail, $first, $last>(
+                                q, task, $ss + off, $g0..$g1, base0.add(off), base1.add(off), bias, out,
+                            ),)+
+                            _ => {}
+                        }
+                    }};
+                }
+                let mut strip_start = frames.start;
+                while strip_start < frames.end {
+                    let strip_len = (frames.end - strip_start).min($STRIP);
+                    let mut g0 = 0;
+                    while g0 < groups {
+                        let g1 = (g0 + k_groups).min(groups);
+                        match (g0 == 0, g1 == groups) {
+                            (true, false) => run_strip!(true, false, strip_start, strip_len, g0, g1),
+                            (false, false) => run_strip!(false, false, strip_start, strip_len, g0, g1),
+                            (false, true) => run_strip!(false, true, strip_start, strip_len, g0, g1),
+                            (true, true) => run_strip!(true, true, strip_start, strip_len, g0, g1),
+                        }
+                        g0 = g1;
+                    }
+                    strip_start += strip_len;
+                }
+                return;
+            }
+            let mut frame = frames.start;
+            while frame + $MAX_F <= frames.end {
+                self.$tile::<$MAX_F>(q, task, frame, bias, out);
+                frame += $MAX_F;
+            }
+            match frames.end - frame {
+                1 => self.$m1(q, task, frame, bias, out),
+                $($tail => self.$tile::<$tail>(q, task, frame, bias, out),)+
+                _ => {}
+            }
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = $feature)]
+        unsafe fn $m1(
+            &self,
+            q: &Quantized,
+            task: usize,
+            frame: usize,
+            bias: Option<&[f32]>,
+            out: OutPtr,
+        ) {
+            use std::arch::x86_64::*;
+            const W_STRIDE: usize = $ROWS * 4;
+            let (k, k4s, groups) = (self.k, self.k / 4, self.k / self.group);
+            let quads = self.group / 4;
+            debug_assert!(quads.is_multiple_of(2));
+            let blocks = [2 * task, 2 * task + 1];
+            let w0_base = self.weights.as_ptr().add(blocks[0] * k4s * W_STRIDE);
+            let w1_base = self.weights.as_ptr().add(blocks[1] * k4s * W_STRIDE);
+            let s0_base = self.scales.as_ptr().add(blocks[0] * groups * $ROWS);
+            let s1_base = self.scales.as_ptr().add(blocks[1] * groups * $ROWS);
+            let x_row = q.values.as_ptr().add(frame * k);
+            let x_scales = q.scales.as_ptr().add(frame * groups);
+            let x_sums = q.sums.as_ptr().add(frame * groups);
+            let (mut acc0, mut acc1) = ($zero_ps(), $zero_ps());
             for g in 0..groups {
-                let mut dots = [_mm256_setzero_si256(); 4];
+                let neg_bias = $set1_epi32((-128i32).wrapping_mul(*x_sums.add(g)));
+                let (mut d0a, mut d0b) = (neg_bias, $zero_si());
+                let (mut d1a, mut d1b) = (neg_bias, $zero_si());
+                let mut k4 = g * quads;
+                let k4_end = k4 + quads;
+                while k4 + 2 <= k4_end {
+                    let w0a = $loadu_si(w0_base.add(k4 * W_STRIDE).cast());
+                    let w1a = $loadu_si(w1_base.add(k4 * W_STRIDE).cast());
+                    let xa = $set1_epi32(std::ptr::read_unaligned(x_row.add(k4 * 4).cast::<i32>()));
+                    d0a = $dpbusd(d0a, w0a, xa);
+                    d1a = $dpbusd(d1a, w1a, xa);
+                    let w0b = $loadu_si(w0_base.add((k4 + 1) * W_STRIDE).cast());
+                    let w1b = $loadu_si(w1_base.add((k4 + 1) * W_STRIDE).cast());
+                    let xb = $set1_epi32(std::ptr::read_unaligned(x_row.add((k4 + 1) * 4).cast::<i32>()));
+                    d0b = $dpbusd(d0b, w0b, xb);
+                    d1b = $dpbusd(d1b, w1b, xb);
+                    k4 += 2;
+                }
+                let xscale = $set1_ps(*x_scales.add(g));
+                let ws0 = $loadu_ps(s0_base.add(g * $ROWS));
+                let ws1 = $loadu_ps(s1_base.add(g * $ROWS));
+                acc0 = $fmadd_ps($cvtepi32_ps($add_epi32(d0a, d0b)), $mul_ps(ws0, xscale), acc0);
+                acc1 = $fmadd_ps($cvtepi32_ps($add_epi32(d1a, d1b)), $mul_ps(ws1, xscale), acc1);
+            }
+            if let Some(bias) = bias {
+                acc0 = $add_ps(acc0, $loadu_ps(bias.as_ptr().add(blocks[0] * $ROWS)));
+                acc1 = $add_ps(acc1, $loadu_ps(bias.as_ptr().add(blocks[1] * $ROWS)));
+            }
+            let dst = out.0.add(frame * self.n);
+            $storeu_ps(dst.add(blocks[0] * $ROWS), acc0);
+            $storeu_ps(dst.add(blocks[1] * $ROWS), acc1);
+        }
+
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = $feature)]
+        #[allow(clippy::needless_range_loop, clippy::too_many_arguments)]
+        unsafe fn $tile_k<const F: usize, const FIRST: bool, const LAST: bool>(
+            &self,
+            q: &Quantized,
+            task: usize,
+            frame0: usize,
+            g_range: std::ops::Range<usize>,
+            buf0: *mut std::arch::x86_64::$FV,
+            buf1: *mut std::arch::x86_64::$FV,
+            bias: Option<&[f32]>,
+            out: OutPtr,
+        ) {
+            use std::arch::x86_64::*;
+            const W_STRIDE: usize = $ROWS * 4;
+            let (k, k4s, groups) = (self.k, self.k / 4, self.k / self.group);
+            let quads = self.group / 4;
+            let blocks = [2 * task, 2 * task + 1];
+            let w0_base = self.weights.as_ptr().add(blocks[0] * k4s * W_STRIDE);
+            let w1_base = self.weights.as_ptr().add(blocks[1] * k4s * W_STRIDE);
+            let s0_base = self.scales.as_ptr().add(blocks[0] * groups * $ROWS);
+            let s1_base = self.scales.as_ptr().add(blocks[1] * groups * $ROWS);
+            let x_base = q.values.as_ptr().add(frame0 * k);
+            let x_scales = q.scales.as_ptr().add(frame0 * groups);
+            let x_sums = q.sums.as_ptr().add(frame0 * groups);
+            let mut acc = [[$zero_ps(); F]; 2];
+            if !FIRST {
+                for f in 0..F {
+                    acc[0][f] = *buf0.add(f);
+                    acc[1][f] = *buf1.add(f);
+                }
+            }
+            for g in g_range {
+                let mut dots = [[$zero_si(); F]; 2];
+                for f in 0..F {
+                    let neg_bias = $set1_epi32((-128i32).wrapping_mul(*x_sums.add(f * groups + g)));
+                    dots[0][f] = neg_bias;
+                    dots[1][f] = neg_bias;
+                }
                 for k4 in g * quads..(g + 1) * quads {
-                    let w = _mm256_loadu_si256(
-                        $self.weights.as_ptr().add(($block * k4s + k4) * 32).cast(),
-                    );
-                    for f in 0..frames {
-                        let src = $q.values.as_ptr().add((frame0 + f) * k + k4 * 4);
-                        let x = _mm256_set1_epi32(std::ptr::read_unaligned(src.cast::<i32>()));
-                        dots[f] = $dpbusd(dots[f], w, x);
+                    let w0 = $loadu_si(w0_base.add(k4 * W_STRIDE).cast());
+                    let w1 = $loadu_si(w1_base.add(k4 * W_STRIDE).cast());
+                    let off = k4 * 4;
+                    for f in 0..F {
+                        let x = $set1_epi32(std::ptr::read_unaligned(x_base.add(f * k + off).cast::<i32>()));
+                        dots[0][f] = $dpbusd(dots[0][f], w0, x);
+                        dots[1][f] = $dpbusd(dots[1][f], w1, x);
                     }
                 }
-                let wscale = _mm256_loadu_ps($self.scales.as_ptr().add(($block * groups + g) * 8));
-                for f in 0..frames {
-                    let index = (frame0 + f) * groups + g;
-                    // (w + 128) . x = w . x + 128 * sum(x)
-                    let corrected =
-                        _mm256_sub_epi32(dots[f], _mm256_set1_epi32(128 * $q.sums[index]));
-                    let scale = _mm256_mul_ps(wscale, _mm256_set1_ps($q.scales[index]));
-                    acc[f] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(corrected), scale, acc[f]);
+                let ws0 = $loadu_ps(s0_base.add(g * $ROWS));
+                let ws1 = $loadu_ps(s1_base.add(g * $ROWS));
+                for f in 0..F {
+                    let xscale = $set1_ps(*x_scales.add(f * groups + g));
+                    acc[0][f] = $fmadd_ps($cvtepi32_ps(dots[0][f]), $mul_ps(ws0, xscale), acc[0][f]);
+                    acc[1][f] = $fmadd_ps($cvtepi32_ps(dots[1][f]), $mul_ps(ws1, xscale), acc[1][f]);
                 }
             }
-            for f in 0..frames {
-                _mm256_storeu_ps($out.0.add((frame0 + f) * $self.n + $block * 8), acc[f]);
+            if LAST {
+                for (b, block) in blocks.iter().enumerate() {
+                    if let Some(bias) = bias {
+                        let shift = $loadu_ps(bias.as_ptr().add(block * $ROWS));
+                        for sum in acc[b].iter_mut() {
+                            *sum = $add_ps(*sum, shift);
+                        }
+                    }
+                    for f in 0..F {
+                        $storeu_ps(out.0.add((frame0 + f) * self.n + block * $ROWS), acc[b][f]);
+                    }
+                }
+            } else {
+                for f in 0..F {
+                    *buf0.add(f) = acc[0][f];
+                    *buf1.add(f) = acc[1][f];
+                }
             }
-            frame0 += frames;
         }
-    }};
+
+        #[cfg(target_arch = "x86_64")]
+        #[target_feature(enable = $feature)]
+        unsafe fn $tile<const F: usize>(
+            &self,
+            q: &Quantized,
+            task: usize,
+            frame0: usize,
+            bias: Option<&[f32]>,
+            out: OutPtr,
+        ) {
+            self.$tile_k::<F, true, true>(
+                q, task, frame0, 0..self.k / self.group, std::ptr::null_mut(), std::ptr::null_mut(), bias, out,
+            );
+        }
+    };
 }
 
 pub fn path_name() -> &'static str {
@@ -140,7 +338,7 @@ pub fn path_name() -> &'static str {
         #[cfg(target_arch = "x86_64")]
         Path::Avx2 => "avx2",
         #[cfg(target_arch = "x86_64")]
-        Path::Vnni256 => "vnni256",
+        Path::Vnni256Vex | Path::Vnni256Evex => "vnni256",
         #[cfg(target_arch = "x86_64")]
         Path::Vnni512 => "vnni512",
         #[cfg(target_arch = "aarch64")]
@@ -165,9 +363,6 @@ pub struct Int8 {
     weights: Store<i8>,
     /// `[n / rows][k / group][rows]`.
     scales: Store<f32>,
-    /// The layer in the second kernel set (`TRIT_KERNELS=v2`); `weights`
-    /// and `scales` are then empty.
-    v2: Option<Box<super::v2::product::IntProduct>>,
 }
 
 /// Values per block of ggml's Q8_0.
@@ -235,33 +430,73 @@ impl Int8 {
         k.is_multiple_of(group) && n.is_multiple_of(32)
     }
 
-    /// A layer that the second kernel set holds.
-    fn second(isa: Isa, path: Path, layer: super::v2::product::IntProduct) -> Self {
-        Self {
+    /// Maps a previously cached int8 layer directly from the active read cache
+    /// without reading or quantizing the source weights.
+    pub fn load_cached(
+        tag: &str,
+        n: usize,
+        k: usize,
+        group: usize,
+        half_scales: bool,
+    ) -> Option<Self> {
+        let choice = super::isa::isa_choice();
+        let (isa, path) = (choice.ternary, choice.int8);
+        let groups = k / group;
+        let weights = Store::<i8>::mapped(&format!("{tag}:w"), n * k)?;
+        let scales = Store::<f32>::mapped(&format!("{tag}:s"), n * groups)?;
+        Some(Self {
             isa,
             path,
-            n: layer.n,
-            k: layer.k,
-            group: layer.group(),
-            half_scales: false,
-            weights: Store::owned(Vec::new()),
-            scales: Store::owned(Vec::new()),
-            v2: Some(Box::new(layer)),
-        }
+            n,
+            k,
+            group,
+            half_scales,
+            weights,
+            scales,
+        })
     }
 
     /// ggml Q8_0 weights as stored: row-major `n x k` codes and one scale
     /// per block of `Q8_0_BLOCK` (the f16 scale widened to f32). The codes
     /// are packed for this CPU's kernel, not changed.
     pub fn from_q8_0(n: usize, k: usize, codes: &[i8], block_scales: &[f32]) -> Self {
+        Self::from_q8_0_named(None, n, k, codes, block_scales)
+    }
+
+    pub fn from_q8_0_named(
+        tag: Option<&str>,
+        n: usize,
+        k: usize,
+        codes: &[i8],
+        block_scales: &[f32],
+    ) -> Self {
         let choice = super::isa::isa_choice();
-        let (isa, path) = (choice.ternary, choice.int8);
-        if super::v2::enabled() {
-            let layer = super::v2::product::IntProduct::int8_from_q8_0(n, k, codes, block_scales);
-            return Self::second(isa, path, layer);
-        }
+        Self::pack_codes(
+            (choice.ternary, choice.int8),
+            tag,
+            n,
+            k,
+            Q8_0_BLOCK,
+            true,
+            codes,
+            block_scales,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pack_codes(
+        (isa, path): (Isa, Path),
+        tag: Option<&str>,
+        n: usize,
+        k: usize,
+        group: usize,
+        half_scales: bool,
+        codes: &[i8],
+        block_scales: &[f32],
+    ) -> Self {
         let rows = path.rows();
-        let groups = k / Q8_0_BLOCK;
+        let groups = k / group;
+        debug_assert!(n.is_multiple_of(rows) && k.is_multiple_of(group));
         let mut weights = vec![0i8; n * k];
         let mut scales = vec![0.0f32; n * groups];
         for row in 0..n {
@@ -275,27 +510,61 @@ impl Int8 {
                 weights[path.at(k, row, kk)] = code;
             }
         }
+        let (weights, scales) = match tag {
+            Some(tag) => (
+                Store::named(&format!("{tag}:w"), weights),
+                Store::named(&format!("{tag}:s"), scales),
+            ),
+            None => (Store::weights(weights), Store::weights(scales)),
+        };
         Self {
             isa,
             path,
             n,
             k,
-            group: Q8_0_BLOCK,
-            half_scales: true,
-            weights: Store::weights(weights),
-            scales: Store::weights(scales),
-            v2: None,
+            group,
+            half_scales,
+            weights,
+            scales,
         }
     }
 
     /// Quantizes row-major `n x k` weights; `row(r, out)` writes row `r` as f32.
     pub fn quantize(n: usize, k: usize, row: impl Fn(usize, &mut [f32]) + Sync) -> Self {
+        Self::quantize_named(None, n, k, row)
+    }
+
+    #[cfg(test)]
+    fn from_codes_with_path(
+        isa_path: (Isa, Path),
+        n: usize,
+        k: usize,
+        group: usize,
+        half_scales: bool,
+        codes: &[i8],
+        block_scales: &[f32],
+    ) -> Self {
+        assert!(n.is_multiple_of(isa_path.1.rows()) && k.is_multiple_of(group));
+        Self::pack_codes(
+            isa_path,
+            None,
+            n,
+            k,
+            group,
+            half_scales,
+            codes,
+            block_scales,
+        )
+    }
+
+    pub fn quantize_named(
+        tag: Option<&str>,
+        n: usize,
+        k: usize,
+        row: impl Fn(usize, &mut [f32]) + Sync,
+    ) -> Self {
         let choice = super::isa::isa_choice();
         let (isa, path) = (choice.ternary, choice.int8);
-        if super::v2::enabled() {
-            let layer = super::v2::product::IntProduct::int8_from_f32(n, k, row);
-            return Self::second(isa, path, layer);
-        }
         let rows = path.rows();
         let groups = k / GROUP;
         let mut weights = vec![0i8; n * k];
@@ -355,6 +624,13 @@ impl Int8 {
                 }
             }
         });
+        let (weights, scales) = match tag {
+            Some(tag) => (
+                Store::named(&format!("{tag}:w"), weights),
+                Store::named(&format!("{tag}:s"), scales),
+            ),
+            None => (Store::weights(weights), Store::weights(scales)),
+        };
         Self {
             isa,
             path,
@@ -362,27 +638,68 @@ impl Int8 {
             k,
             group: GROUP,
             half_scales: false,
-            weights: Store::weights(weights),
-            scales: Store::weights(scales),
-            v2: None,
+            weights,
+            scales,
         }
     }
 
+    #[cfg(any(feature = "gpu", test))]
+    pub(crate) fn group(&self) -> usize {
+        self.group
+    }
+
+    /// Unpacks the packed weights into row-major `[n][k / 4]` little-endian
+    /// `u32` words (four signed `i8` values per word) and row-major
+    /// `[n][k / group]` `f32` scales, undoing the CPU path's tiling and VNNI
+    /// sign flip.
+    #[cfg(any(feature = "gpu", test))]
+    pub(crate) fn unpack_row_major_i8(&self) -> (Vec<u32>, Vec<f32>) {
+        let (n, k, group) = (self.n, self.k, self.group);
+        debug_assert!(k.is_multiple_of(4) && k.is_multiple_of(group));
+        let k4 = k / 4;
+        let groups = k / group;
+        let rows = self.path.rows();
+        debug_assert!(n.is_multiple_of(rows));
+        let flip_mask = if self.path.flipped() {
+            0x8080_8080u32
+        } else {
+            0u32
+        };
+        let mut words = vec![0u32; n * k4];
+        let mut scales = vec![0.0f32; n * groups];
+        for block in 0..n / rows {
+            for r in 0..rows {
+                let row = block * rows + r;
+                let dst_scales = &mut scales[row * groups..(row + 1) * groups];
+                for g in 0..groups {
+                    dst_scales[g] = self.scales[(block * groups + g) * rows + r];
+                }
+                let dst_words = &mut words[row * k4..(row + 1) * k4];
+                for (q, dst) in dst_words.iter_mut().enumerate() {
+                    // Every `Path` stores 4 consecutive inputs `q * 4..q * 4 + 4`
+                    // contiguously starting at `self.path.at(k, row, q * 4)`.
+                    let at = self.path.at(k, row, q * 4);
+                    let bytes = [
+                        self.weights[at] as u8,
+                        self.weights[at + 1] as u8,
+                        self.weights[at + 2] as u8,
+                        self.weights[at + 3] as u8,
+                    ];
+                    *dst = u32::from_le_bytes(bytes) ^ flip_mask;
+                }
+            }
+        }
+        (words, scales)
+    }
+
     /// The weights as f32, one scale per group. The VNNI byte flip is undone.
-    #[cfg(feature = "gpu")]
+    #[cfg(any(feature = "gpu", test))]
     pub(crate) fn dequant_f32(&self) -> Vec<f32> {
         let (n, k, group) = (self.n, self.k, self.group);
         let groups = k / group;
         let rows = self.path.rows();
         let flipped = self.path.flipped();
         let mut out = vec![0.0f32; n * k];
-        if let Some(layer) = &self.v2 {
-            for (at, value) in out.iter_mut().enumerate() {
-                let (row, kk) = (at / k, at % k);
-                *value = f32::from(layer.int8_code(row, kk)) * layer.scale(row, kk / group);
-            }
-            return out;
-        }
         for block in 0..n / rows {
             for r in 0..rows {
                 let row = block * rows + r;
@@ -407,84 +724,116 @@ impl Int8 {
         self.forward_biased(x, m, None)
     }
 
-    /// True when `forward_biased` adds a bias itself: the AVX-512 VNNI tile
-    /// of the first kernel set.
-    pub fn adds_bias(&self) -> bool {
-        #[cfg(target_arch = "x86_64")]
-        let tile = self.path == Path::Vnni512;
-        #[cfg(not(target_arch = "x86_64"))]
-        let tile = false;
-        tile && self.v2.is_none()
-    }
-
     /// `forward` with `bias` (`n` values) added to every output row. The
     /// tile adds it to a sum before it stores the sum, so each output is
     /// written once: a pass over the output to add the bias moved up to
     /// 9 MB through memory again (a Whisper encoder layer has 1,500 rows)
-    /// and took 7 % of a Whisper tiny clip. Only when `adds_bias()`.
+    /// and took 7 % of a Whisper tiny clip.
     pub fn forward_biased(&self, x: &[f32], m: usize, bias: Option<&[f32]>) -> Buf {
         let _span = crate::prof::span(crate::prof::Stage::Int8);
         let _product = crate::prof::product(crate::prof::Product::Int8, self.n, self.k, m);
-        assert!(bias.is_none_or(|bias| self.adds_bias() && bias.len() == self.n));
-        if let Some(layer) = &self.v2 {
-            return layer.forward(x, m);
-        }
+        assert!(bias.is_none_or(|bias| bias.len() == self.n));
         let mut out = Buf::scratch(m * self.n);
         let q = Quantized::grouped(self.isa, x, m, self.k, self.group, self.half_scales);
         let ptr = OutPtr(out.as_mut_ptr());
         let rows = self.path.rows();
         // The multiply-adds of one block of `rows` outputs over the frames.
         let block_work = q.m * self.k * rows;
+        let inline = inline_work(self.path);
         match self.path {
-            Path::Scalar => grouped(self.n, q.m * self.k, |row| self.scalar_row(&q, row, ptr)),
-            #[cfg(target_arch = "x86_64")]
-            // SAFETY: Path::detect confirmed the CPU features.
-            Path::Vnni512 => grouped(self.n / (2 * rows), 2 * block_work, |task| unsafe {
-                self.vnni_task(&q, task, bias, ptr)
+            Path::Scalar => grouped_with(self.n, q.m * self.k, inline, |row| {
+                self.scalar_row(&q, row, bias, ptr)
             }),
             #[cfg(target_arch = "x86_64")]
-            // SAFETY: Path::detect confirmed the CPU features: AVX-VNNI, or
-            // AVX-512 VNNI (with VL), which runs the EVEX form.
-            Path::Vnni256 => grouped(self.n / rows, block_work, |block| unsafe {
-                if is_x86_feature_detected!("avxvnni") {
-                    self.vnni256_vex(&q, block, ptr)
-                } else {
-                    self.vnni256_evex(&q, block, ptr)
-                }
-            }),
+            Path::Vnni512 => dispatch_2d_with(
+                self.n / (2 * rows),
+                2 * block_work,
+                q.m,
+                6,
+                inline,
+                |unit, f| {
+                    // SAFETY: `isa_choice` confirmed AVX-512 VNNI; each (unit, f) writes disjoint outputs.
+                    unsafe { self.vnni_task(&q, unit, f, bias, ptr) }
+                },
+            ),
             #[cfg(target_arch = "x86_64")]
-            // SAFETY: Isa::detect confirmed the CPU features.
-            Path::Avx2 => grouped(self.n / rows, block_work, |block| unsafe {
-                self.avx2_task(&q, block, ptr)
-            }),
+            Path::Vnni256Vex => dispatch_2d_with(
+                self.n / (2 * rows),
+                2 * block_work,
+                q.m,
+                4,
+                inline,
+                |unit, f| {
+                    // SAFETY: `isa_choice` confirmed AVX2 + FMA + AVX-VNNI.
+                    unsafe { self.vnni256_vex(&q, unit, f, bias, ptr) }
+                },
+            ),
+            #[cfg(target_arch = "x86_64")]
+            Path::Vnni256Evex => dispatch_2d_with(
+                self.n / (2 * rows),
+                2 * block_work,
+                q.m,
+                4,
+                inline,
+                |unit, f| {
+                    // SAFETY: `isa_choice` confirmed AVX2 + FMA + AVX-512F/BW/VL/VNNI.
+                    unsafe { self.vnni256_evex(&q, unit, f, bias, ptr) }
+                },
+            ),
+            #[cfg(target_arch = "x86_64")]
+            Path::Avx2 => dispatch_2d_with(
+                self.n / (2 * rows),
+                2 * block_work,
+                q.m,
+                4,
+                inline,
+                |unit, f| {
+                    // SAFETY: `isa_choice` confirmed AVX2 + FMA.
+                    unsafe { self.avx2_task(&q, unit, f, bias, ptr) }
+                },
+            ),
             #[cfg(target_arch = "aarch64")]
-            // SAFETY: NEON is part of every arm64 CPU.
-            Path::Neon => grouped(self.n / rows, block_work, |block| unsafe {
-                self.neon_task::<neon::Smull>(&q, block, ptr)
-            }),
+            Path::Neon => {
+                let tile = if self.group >= 128 { 8 } else { 4 };
+                dispatch_2d_with(self.n / rows, block_work, q.m, tile, inline, |block, f| {
+                    // SAFETY: NEON is part of every arm64 CPU.
+                    unsafe { self.neon_task::<neon::Smull>(&q, block, f, bias, ptr) }
+                });
+            }
             #[cfg(target_arch = "aarch64")]
-            // SAFETY: Isa::detect confirmed the dot product feature.
-            Path::NeonDot => grouped(self.n / rows, block_work, |block| unsafe {
-                self.sdot_task(&q, block, ptr)
-            }),
+            Path::NeonDot => {
+                let tile = if self.group >= 128 { 8 } else { 4 };
+                dispatch_2d_with(self.n / rows, block_work, q.m, tile, inline, |block, f| {
+                    // SAFETY: `isa_choice` confirmed the arm64 dotprod feature.
+                    unsafe { self.sdot_task(&q, block, f, bias, ptr) }
+                });
+            }
             #[cfg(target_arch = "aarch64")]
             Path::NeonMmla => {
                 let x = paired(&q, self.k, self.k / self.group);
                 // A tile reads whole frame pairs: an odd last frame costs a pair.
                 let work = x.pairs * 2 * self.k * rows;
-                // SAFETY: Path::detect confirmed the int8 matrix multiply
-                // feature; each task writes the columns of its own blocks.
-                grouped(self.n / rows, work, |block| unsafe {
-                    self.mmla_task(&x, q.m, block, ptr)
-                })
+                let tile = if self.group >= 128 { 4 } else { 2 };
+                dispatch_2d_with(
+                    self.n / rows,
+                    work,
+                    x.pairs,
+                    tile,
+                    inline,
+                    |block, pairs| {
+                        // SAFETY: `isa_choice` confirmed arm64 i8mm; each (block, pairs) writes disjoint outputs.
+                        unsafe { self.mmla_task(&x, q.m, block, pairs, bias, ptr) }
+                    },
+                );
             }
         }
         out
     }
 
-    fn scalar_row(&self, q: &Quantized, row: usize, out: OutPtr) {
+    fn scalar_row(&self, q: &Quantized, row: usize, bias: Option<&[f32]>, out: OutPtr) {
         let (k, group) = (self.k, self.group);
         let groups = k / group;
+        let shift = bias.map(|b| b[row]);
         for frame in 0..q.m {
             let mut total = 0.0f32;
             for g in 0..groups {
@@ -495,34 +844,133 @@ impl Int8 {
                 }
                 total += dot as f32 * self.scales[row * groups + g] * q.scales[frame * groups + g];
             }
+            if let Some(shift) = shift {
+                total += shift;
+            }
             // SAFETY: each output element belongs to one task.
             unsafe { *out.0.add(frame * self.n + row) = total };
         }
     }
 
     #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
-    unsafe fn vnni_task(&self, q: &Quantized, task: usize, bias: Option<&[f32]>, out: OutPtr) {
-        let mut frame = 0;
-        while frame + 6 <= q.m {
-            self.vnni_tile::<6>(q, task, frame, bias, out);
-            frame += 6;
+    define_vnni!(
+        vnni_task,
+        vnni_tile_k,
+        vnni_tile,
+        vnni_tile_m1,
+        feature = "avx512f,avx512bw,avx512vnni",
+        fvec = __m512,
+        ivec = __m512i,
+        rows = 16,
+        max_f = 6,
+        k_bytes = 512,
+        min_k = 1024,
+        strip = 48,
+        tails = [2, 3, 4, 5],
+        zero_ps = _mm512_setzero_ps,
+        zero_si = _mm512_setzero_si512,
+        set1_ps = _mm512_set1_ps,
+        set1_epi32 = _mm512_set1_epi32,
+        loadu_ps = _mm512_loadu_ps,
+        storeu_ps = _mm512_storeu_ps,
+        loadu_si = _mm512_loadu_si512,
+        add_ps = _mm512_add_ps,
+        mul_ps = _mm512_mul_ps,
+        fmadd_ps = _mm512_fmadd_ps,
+        cvtepi32_ps = _mm512_cvtepi32_ps,
+        add_epi32 = _mm512_add_epi32,
+        dpbusd = std::arch::x86_64::_mm512_dpbusd_epi32
+    );
+
+    #[cfg(target_arch = "x86_64")]
+    define_vnni!(
+        vnni256_vex,
+        vnni256_tile_vex_k,
+        vnni256_tile_vex,
+        vnni256_tile_vex_m1,
+        feature = "avx2,fma,avxvnni",
+        fvec = __m256,
+        ivec = __m256i,
+        rows = 8,
+        max_f = 4,
+        k_bytes = 1024,
+        min_k = 2048,
+        strip = 32,
+        tails = [2, 3],
+        zero_ps = _mm256_setzero_ps,
+        zero_si = _mm256_setzero_si256,
+        set1_ps = _mm256_set1_ps,
+        set1_epi32 = _mm256_set1_epi32,
+        loadu_ps = _mm256_loadu_ps,
+        storeu_ps = _mm256_storeu_ps,
+        loadu_si = _mm256_loadu_si256,
+        add_ps = _mm256_add_ps,
+        mul_ps = _mm256_mul_ps,
+        fmadd_ps = _mm256_fmadd_ps,
+        cvtepi32_ps = _mm256_cvtepi32_ps,
+        add_epi32 = _mm256_add_epi32,
+        dpbusd = std::arch::x86_64::_mm256_dpbusd_avx_epi32
+    );
+
+    #[cfg(target_arch = "x86_64")]
+    define_vnni!(
+        vnni256_evex,
+        vnni256_tile_evex_k,
+        vnni256_tile_evex,
+        vnni256_tile_evex_m1,
+        feature = "avx2,fma,avx512f,avx512bw,avx512vl,avx512vnni",
+        fvec = __m256,
+        ivec = __m256i,
+        rows = 8,
+        max_f = 4,
+        k_bytes = 1024,
+        min_k = 2048,
+        strip = 32,
+        tails = [2, 3],
+        zero_ps = _mm256_setzero_ps,
+        zero_si = _mm256_setzero_si256,
+        set1_ps = _mm256_set1_ps,
+        set1_epi32 = _mm256_set1_epi32,
+        loadu_ps = _mm256_loadu_ps,
+        storeu_ps = _mm256_storeu_ps,
+        loadu_si = _mm256_loadu_si256,
+        add_ps = _mm256_add_ps,
+        mul_ps = _mm256_mul_ps,
+        fmadd_ps = _mm256_fmadd_ps,
+        cvtepi32_ps = _mm256_cvtepi32_ps,
+        add_epi32 = _mm256_add_epi32,
+        dpbusd = std::arch::x86_64::_mm256_dpbusd_epi32
+    );
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2,fma")]
+    unsafe fn avx2_task(
+        &self,
+        q: &Quantized,
+        task: usize,
+        frames: std::ops::Range<usize>,
+        bias: Option<&[f32]>,
+        out: OutPtr,
+    ) {
+        let mut frame = frames.start;
+        while frame + 4 <= frames.end {
+            self.avx2_tile::<4>(q, task, frame, bias, out);
+            frame += 4;
         }
-        match q.m - frame {
-            1 => self.vnni_tile::<1>(q, task, frame, bias, out),
-            2 => self.vnni_tile::<2>(q, task, frame, bias, out),
-            3 => self.vnni_tile::<3>(q, task, frame, bias, out),
-            4 => self.vnni_tile::<4>(q, task, frame, bias, out),
-            5 => self.vnni_tile::<5>(q, task, frame, bias, out),
+        match frames.end - frame {
+            1 => self.avx2_tile::<1>(q, task, frame, bias, out),
+            2 => self.avx2_tile::<2>(q, task, frame, bias, out),
+            3 => self.avx2_tile::<3>(q, task, frame, bias, out),
             _ => {}
         }
     }
 
-    /// 32 outputs (two 16-row blocks) by F frames, each plus its `bias`.
+    /// 16 outputs (two 8-row blocks) by F frames: shares each broadcast `x` across
+    /// both blocks (`8 dots + 1 ones + 4 w/mag + 1 x + 1 tmp = 15 <= 16 YMMs`).
     #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx512f,avx512bw,avx512vnni")]
+    #[target_feature(enable = "avx2,fma")]
     #[allow(clippy::needless_range_loop)]
-    unsafe fn vnni_tile<const F: usize>(
+    unsafe fn avx2_tile<const F: usize>(
         &self,
         q: &Quantized,
         task: usize,
@@ -534,145 +982,107 @@ impl Int8 {
         let (k, k4s, groups) = (self.k, self.k / 4, self.k / self.group);
         let quads = self.group / 4;
         let blocks = [2 * task, 2 * task + 1];
-        let mut acc = [[_mm512_setzero_ps(); F]; 2];
+        let w0_base = self.weights.as_ptr().add(blocks[0] * k4s * 32);
+        let w1_base = self.weights.as_ptr().add(blocks[1] * k4s * 32);
+        let s0_base = self.scales.as_ptr().add(blocks[0] * groups * 8);
+        let s1_base = self.scales.as_ptr().add(blocks[1] * groups * 8);
+        let x_base = q.values.as_ptr().add(frame0 * k);
+        let x_scales = q.scales.as_ptr().add(frame0 * groups);
+        let ones = _mm256_set1_epi16(1);
+        let mut acc = [[_mm256_setzero_ps(); F]; 2];
         for g in 0..groups {
-            let mut dots = [[_mm512_setzero_si512(); F]; 2];
+            let mut dots = [[_mm256_setzero_si256(); F]; 2];
             for k4 in g * quads..(g + 1) * quads {
-                let w0 = _mm512_loadu_si512(
-                    self.weights
-                        .as_ptr()
-                        .add((blocks[0] * k4s + k4) * 64)
-                        .cast(),
-                );
-                let w1 = _mm512_loadu_si512(
-                    self.weights
-                        .as_ptr()
-                        .add((blocks[1] * k4s + k4) * 64)
-                        .cast(),
-                );
+                let w0 = _mm256_loadu_si256(w0_base.add(k4 * 32).cast());
+                let w1 = _mm256_loadu_si256(w1_base.add(k4 * 32).cast());
+                let mag0 = _mm256_abs_epi8(w0);
+                let mag1 = _mm256_abs_epi8(w1);
+                let off = k4 * 4;
                 for f in 0..F {
-                    let src = q.values.as_ptr().add((frame0 + f) * k + k4 * 4);
-                    let x = _mm512_set1_epi32(std::ptr::read_unaligned(src.cast::<i32>()));
-                    dots[0][f] = _mm512_dpbusd_epi32(dots[0][f], w0, x);
-                    dots[1][f] = _mm512_dpbusd_epi32(dots[1][f], w1, x);
+                    let x = _mm256_set1_epi32(std::ptr::read_unaligned(
+                        x_base.add(f * k + off).cast::<i32>(),
+                    ));
+                    let p0 = _mm256_maddubs_epi16(mag0, _mm256_sign_epi8(x, w0));
+                    let p1 = _mm256_maddubs_epi16(mag1, _mm256_sign_epi8(x, w1));
+                    dots[0][f] = _mm256_add_epi32(dots[0][f], _mm256_madd_epi16(p0, ones));
+                    dots[1][f] = _mm256_add_epi32(dots[1][f], _mm256_madd_epi16(p1, ones));
                 }
             }
-            for (b, block) in blocks.iter().enumerate() {
-                let wscale = _mm512_loadu_ps(self.scales.as_ptr().add((block * groups + g) * 16));
-                for f in 0..F {
-                    let index = (frame0 + f) * groups + g;
-                    // (w + 128) . x = w . x + 128 * sum(x)
-                    let corrected =
-                        _mm512_sub_epi32(dots[b][f], _mm512_set1_epi32(128 * q.sums[index]));
-                    let scale = _mm512_mul_ps(wscale, _mm512_set1_ps(q.scales[index]));
-                    acc[b][f] = _mm512_fmadd_ps(_mm512_cvtepi32_ps(corrected), scale, acc[b][f]);
-                }
+            let wscale0 = _mm256_loadu_ps(s0_base.add(g * 8));
+            let wscale1 = _mm256_loadu_ps(s1_base.add(g * 8));
+            for f in 0..F {
+                let xscale = _mm256_set1_ps(*x_scales.add(f * groups + g));
+                let scale0 = _mm256_mul_ps(wscale0, xscale);
+                let scale1 = _mm256_mul_ps(wscale1, xscale);
+                acc[0][f] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dots[0][f]), scale0, acc[0][f]);
+                acc[1][f] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dots[1][f]), scale1, acc[1][f]);
             }
         }
         for (b, block) in blocks.iter().enumerate() {
             if let Some(bias) = bias {
-                // No bias is not a bias of zero: a sum of -0.0 stays -0.0.
-                let shift = _mm512_loadu_ps(bias.as_ptr().add(block * 16));
+                let shift = _mm256_loadu_ps(bias.as_ptr().add(block * 8));
                 for sum in acc[b].iter_mut() {
-                    *sum = _mm512_add_ps(*sum, shift);
+                    *sum = _mm256_add_ps(*sum, shift);
                 }
             }
             for f in 0..F {
-                _mm512_storeu_ps(out.0.add((frame0 + f) * self.n + block * 16), acc[b][f]);
+                _mm256_storeu_ps(out.0.add((frame0 + f) * self.n + block * 8), acc[b][f]);
             }
-        }
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2,fma,avxvnni")]
-    unsafe fn vnni256_vex(&self, q: &Quantized, block: usize, out: OutPtr) {
-        use std::arch::x86_64::_mm256_dpbusd_avx_epi32 as dpbusd;
-        vnni256_task!(self, q, block, out, dpbusd);
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2,fma,avx512vl,avx512vnni")]
-    unsafe fn vnni256_evex(&self, q: &Quantized, block: usize, out: OutPtr) {
-        use std::arch::x86_64::_mm256_dpbusd_epi32 as dpbusd;
-        vnni256_task!(self, q, block, out, dpbusd);
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2,fma")]
-    unsafe fn avx2_task(&self, q: &Quantized, block: usize, out: OutPtr) {
-        let mut frame = 0;
-        while frame + 4 <= q.m {
-            self.avx2_tile::<4>(q, block, frame, out);
-            frame += 4;
-        }
-        match q.m - frame {
-            1 => self.avx2_tile::<1>(q, block, frame, out),
-            2 => self.avx2_tile::<2>(q, block, frame, out),
-            3 => self.avx2_tile::<3>(q, block, frame, out),
-            _ => {}
-        }
-    }
-
-    /// 8 outputs by F frames.
-    #[cfg(target_arch = "x86_64")]
-    #[target_feature(enable = "avx2,fma")]
-    #[allow(clippy::needless_range_loop)]
-    unsafe fn avx2_tile<const F: usize>(
-        &self,
-        q: &Quantized,
-        block: usize,
-        frame0: usize,
-        out: OutPtr,
-    ) {
-        use std::arch::x86_64::*;
-        let (k, k4s, groups) = (self.k, self.k / 4, self.k / self.group);
-        let quads = self.group / 4;
-        let ones = _mm256_set1_epi16(1);
-        let mut acc = [_mm256_setzero_ps(); F];
-        for g in 0..groups {
-            let mut dots = [_mm256_setzero_si256(); F];
-            for k4 in g * quads..(g + 1) * quads {
-                let w =
-                    _mm256_loadu_si256(self.weights.as_ptr().add((block * k4s + k4) * 32).cast());
-                let magnitude = _mm256_abs_epi8(w);
-                for f in 0..F {
-                    let src = q.values.as_ptr().add((frame0 + f) * k + k4 * 4);
-                    let x = _mm256_set1_epi32(std::ptr::read_unaligned(src.cast::<i32>()));
-                    let pairs = _mm256_maddubs_epi16(magnitude, _mm256_sign_epi8(x, w));
-                    dots[f] = _mm256_add_epi32(dots[f], _mm256_madd_epi16(pairs, ones));
-                }
-            }
-            let wscale = _mm256_loadu_ps(self.scales.as_ptr().add((block * groups + g) * 8));
-            for f in 0..F {
-                let scale =
-                    _mm256_mul_ps(wscale, _mm256_set1_ps(q.scales[(frame0 + f) * groups + g]));
-                acc[f] = _mm256_fmadd_ps(_mm256_cvtepi32_ps(dots[f]), scale, acc[f]);
-            }
-        }
-        for f in 0..F {
-            _mm256_storeu_ps(out.0.add((frame0 + f) * self.n + block * 8), acc[f]);
         }
     }
 
     #[cfg(target_arch = "aarch64")]
     #[target_feature(enable = "dotprod")]
-    unsafe fn sdot_task(&self, q: &Quantized, block: usize, out: OutPtr) {
-        self.neon_task::<neon::Sdot>(q, block, out);
+    unsafe fn sdot_task(
+        &self,
+        q: &Quantized,
+        block: usize,
+        frames: std::ops::Range<usize>,
+        bias: Option<&[f32]>,
+        out: OutPtr,
+    ) {
+        self.neon_task::<neon::Sdot>(q, block, frames, bias, out);
     }
 
-    /// One 8-output block over every frame, 4 frames per tile, as on AVX2.
+    /// One 8-output block over `frames`: 8 frames per tile when `group >= 128`
+    /// (`16 dots + 8 x + 2 w = 26 <= 32` NEON registers, halving weight loads),
+    /// or 4 frames per tile for short Q8_0 (`group = 32`) groups so `acc` stays in registers.
     #[cfg(target_arch = "aarch64")]
     #[inline(always)]
-    unsafe fn neon_task<D: neon::Dot>(&self, q: &Quantized, block: usize, out: OutPtr) {
-        let mut frame = 0;
-        while frame + 4 <= q.m {
-            self.neon_tile::<4, D>(q, block, frame, out);
+    unsafe fn neon_task<D: neon::Dot>(
+        &self,
+        q: &Quantized,
+        block: usize,
+        frames: std::ops::Range<usize>,
+        bias: Option<&[f32]>,
+        out: OutPtr,
+    ) {
+        let mut frame = frames.start;
+        if self.group >= 128 {
+            while frame + 8 <= frames.end {
+                self.neon_tile::<8, D>(q, block, frame, bias, out);
+                frame += 8;
+            }
+            match frames.end - frame {
+                1 => self.neon_tile::<1, D>(q, block, frame, bias, out),
+                2 => self.neon_tile::<2, D>(q, block, frame, bias, out),
+                3 => self.neon_tile::<3, D>(q, block, frame, bias, out),
+                4 => self.neon_tile::<4, D>(q, block, frame, bias, out),
+                5 => self.neon_tile::<5, D>(q, block, frame, bias, out),
+                6 => self.neon_tile::<6, D>(q, block, frame, bias, out),
+                7 => self.neon_tile::<7, D>(q, block, frame, bias, out),
+                _ => {}
+            }
+            return;
+        }
+        while frame + 4 <= frames.end {
+            self.neon_tile::<4, D>(q, block, frame, bias, out);
             frame += 4;
         }
-        match q.m - frame {
-            1 => self.neon_tile::<1, D>(q, block, frame, out),
-            2 => self.neon_tile::<2, D>(q, block, frame, out),
-            3 => self.neon_tile::<3, D>(q, block, frame, out),
+        match frames.end - frame {
+            1 => self.neon_tile::<1, D>(q, block, frame, bias, out),
+            2 => self.neon_tile::<2, D>(q, block, frame, bias, out),
+            3 => self.neon_tile::<3, D>(q, block, frame, bias, out),
             _ => {}
         }
     }
@@ -688,6 +1098,7 @@ impl Int8 {
         q: &Quantized,
         block: usize,
         frame0: usize,
+        bias: Option<&[f32]>,
         out: OutPtr,
     ) {
         use std::arch::aarch64::*;
@@ -733,6 +1144,14 @@ impl Int8 {
                 }
             }
         }
+        if let Some(bias) = bias {
+            let b = bias.as_ptr().add(block * 8);
+            let shift = [vld1q_f32(b), vld1q_f32(b.add(4))];
+            for sum in acc.iter_mut() {
+                sum[0] = vaddq_f32(sum[0], shift[0]);
+                sum[1] = vaddq_f32(sum[1], shift[1]);
+            }
+        }
         for f in 0..F {
             let dst = out.0.add((frame0 + f) * self.n + block * 8);
             vst1q_f32(dst, acc[f][0]);
@@ -740,17 +1159,40 @@ impl Int8 {
         }
     }
 
-    /// One 8-output block over every frame pair, two pairs per tile.
+    /// One 8-output block over `pairs`: 4 pairs (8 frames) per tile when `group >= 128`
+    /// (`16 dots + 4 w + 1 x = 21 <= 32` NEON registers, halving weight loads on Apple M2-M5),
+    /// or 2 pairs (4 frames) for short Q8_0 (`group = 32`) groups so `acc` stays in registers.
     #[cfg(target_arch = "aarch64")]
     #[target_feature(enable = "i8mm")]
-    unsafe fn mmla_task(&self, x: &Paired, m: usize, block: usize, out: OutPtr) {
-        let mut pair = 0;
-        while pair + 2 <= x.pairs {
-            self.mmla_tile::<2>(x, m, block, pair, out);
+    unsafe fn mmla_task(
+        &self,
+        x: &Paired,
+        m: usize,
+        block: usize,
+        pairs: std::ops::Range<usize>,
+        bias: Option<&[f32]>,
+        out: OutPtr,
+    ) {
+        let mut pair = pairs.start;
+        if self.group >= 128 {
+            while pair + 4 <= pairs.end {
+                self.mmla_tile::<4>(x, m, block, pair, bias, out);
+                pair += 4;
+            }
+            match pairs.end - pair {
+                1 => self.mmla_tile::<1>(x, m, block, pair, bias, out),
+                2 => self.mmla_tile::<2>(x, m, block, pair, bias, out),
+                3 => self.mmla_tile::<3>(x, m, block, pair, bias, out),
+                _ => {}
+            }
+            return;
+        }
+        while pair + 2 <= pairs.end {
+            self.mmla_tile::<2>(x, m, block, pair, bias, out);
             pair += 2;
         }
-        if pair < x.pairs {
-            self.mmla_tile::<1>(x, m, block, pair, out);
+        if pair < pairs.end {
+            self.mmla_tile::<1>(x, m, block, pair, bias, out);
         }
     }
 
@@ -768,6 +1210,7 @@ impl Int8 {
         m: usize,
         block: usize,
         pair0: usize,
+        bias: Option<&[f32]>,
         out: OutPtr,
     ) {
         use std::arch::aarch64::*;
@@ -811,6 +1254,17 @@ impl Int8 {
                 }
             }
         }
+        if let Some(bias) = bias {
+            let b = bias.as_ptr().add(block * 8);
+            for r in 0..4 {
+                let shift = vreinterpretq_f32_u64(vdupq_n_u64(std::ptr::read_unaligned(
+                    b.add(2 * r).cast::<u64>(),
+                )));
+                for p in 0..P {
+                    acc[p][r] = vaddq_f32(acc[p][r], shift);
+                }
+            }
+        }
         for p in 0..P {
             let first = 2 * (pair0 + p);
             for r in 0..4 {
@@ -832,41 +1286,158 @@ impl Int8 {
 /// and then those of frame 2p + 1 (zeros past the last frame). Scales as
 /// `[pair][group]` of `[x0, x0, x1, x1]`, the order of `smmla`'s results.
 #[cfg(target_arch = "aarch64")]
-struct Paired {
-    pairs: usize,
-    values: Vec<i8>,
-    scales: Vec<f32>,
+pub(super) struct Paired {
+    pub(super) pairs: usize,
+    pub(super) values: Vec<i8>,
+    pub(super) scales: Vec<f32>,
 }
 
 #[cfg(target_arch = "aarch64")]
+type PairedBufs = (Vec<i8>, Vec<f32>);
+
+#[cfg(target_arch = "aarch64")]
 thread_local! {
-    static PAIRED: std::cell::RefCell<Vec<i8>> = const { std::cell::RefCell::new(Vec::new()) };
+    static PAIRED: std::cell::RefCell<PairedBufs> = const { std::cell::RefCell::new((Vec::new(), Vec::new())) };
 }
 
 #[cfg(target_arch = "aarch64")]
 impl Drop for Paired {
     fn drop(&mut self) {
-        let values = std::mem::take(&mut self.values);
-        PAIRED.with(|cell| *cell.borrow_mut() = values);
+        let bufs = (
+            std::mem::take(&mut self.values),
+            std::mem::take(&mut self.scales),
+        );
+        PAIRED.with(|cell| *cell.borrow_mut() = bufs);
     }
 }
 
-/// Least work of a product task, in multiply-adds of whole tiles. A
-/// decoder step (one frame) had 320 tasks of about 0.1 us each on arm64,
-/// and the claims took longer than the work: grouped, its products ran 3
-/// times faster on the OnePlus 13R. A block of a take's encoder is far above
-/// it, so its tasks stay one block each.
+/// Below this total multiply-add count, run inline on the calling thread
+/// rather than paying cross-thread synchronization overhead.
+const INLINE_WORK: usize = 250_000;
+/// Least work per task on small/medium decoder steps.
+const MIN_DECODER_TASK_WORK: usize = 180_000;
+/// Least work of a large product task, in multiply-adds of whole tiles. Keeps
+/// task claims cheap on slower or arm64 cores while giving every thread plenty
+/// of chunks on large encoders.
 const MIN_TASK_WORK: usize = 800_000;
 
-/// Runs `run` for each of `units` units of `work` multiply-adds, in tasks
-/// of whole units: at least `MIN_TASK_WORK` each, while every thread still
-/// gets two tasks. Each unit is the same work in any task.
-fn grouped(units: usize, work: usize, run: impl Fn(usize) + Sync) {
-    let per_task = MIN_TASK_WORK
-        .div_ceil(work.max(1))
-        .clamp(1, (units / (2 * team::threads())).max(1));
-    team::for_each(units.div_ceil(per_task), |task| {
-        for unit in task * per_task..((task + 1) * per_task).min(units) {
+/// Scales the inline threshold with the kernel's throughput so fast SIMD paths
+/// (e.g. AVX-512 VNNI running Whisper's 384x384 x 5 = 737K MACs in ~1.2 us)
+/// do not pay cross-thread wake latency for sub-2 us products.
+fn inline_work(path: Path) -> usize {
+    match path {
+        #[cfg(target_arch = "x86_64")]
+        Path::Vnni512 => 1_000_000,
+        #[cfg(target_arch = "x86_64")]
+        Path::Vnni256Vex | Path::Vnni256Evex => 500_000,
+        #[cfg(target_arch = "aarch64")]
+        Path::NeonMmla => 500_000,
+        _ => INLINE_WORK,
+    }
+}
+
+fn gcd(mut a: usize, mut b: usize) -> usize {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+/// Splits an int8/ternary product over `(unit, frame_span)` when column units
+/// alone do not balance across the active team (or on heterogeneous CPUs that
+/// need finer chunks for fast cores to steal dynamically); otherwise delegates
+/// to `grouped_with`.
+pub(super) fn dispatch_2d(
+    units: usize,
+    work_per_unit: usize,
+    extent: usize,
+    tile: usize,
+    run: impl Fn(usize, std::ops::Range<usize>) + Sync,
+) {
+    dispatch_2d_with(units, work_per_unit, extent, tile, INLINE_WORK, run);
+}
+
+fn dispatch_2d_with(
+    units: usize,
+    work_per_unit: usize,
+    extent: usize,
+    tile: usize,
+    inline_threshold: usize,
+    run: impl Fn(usize, std::ops::Range<usize>) + Sync,
+) {
+    if units == 0 || extent == 0 {
+        return;
+    }
+    let threads = team::threads().max(1);
+    let hetero = team::is_heterogeneous();
+    let total = units.saturating_mul(work_per_unit);
+    let spans = if threads <= 1 || total <= inline_threshold {
+        1
+    } else if hetero {
+        let target = 4 * threads;
+        if units < target && extent >= 8 * tile {
+            target.div_ceil(units).min(extent / (4 * tile)).max(1)
+        } else {
+            1
+        }
+    } else {
+        let min_spans = threads / gcd(units, threads);
+        if min_spans > 1 && units < 6 * threads && extent >= min_spans * (4 * tile) {
+            if units * min_spans < 2 * threads && extent >= min_spans * (8 * tile) {
+                min_spans * 2
+            } else {
+                min_spans
+            }
+        } else {
+            1
+        }
+    };
+    if spans > 1 {
+        let tile_groups = extent.div_ceil(tile);
+        team::for_each(units * spans, |task| {
+            let (unit, span) = (task / spans, task % spans);
+            let start = (span * tile_groups / spans) * tile;
+            let end = (((span + 1) * tile_groups / spans) * tile).min(extent);
+            if start < end {
+                run(unit, start..end);
+            }
+        });
+    } else {
+        grouped_with(units, work_per_unit, inline_threshold, |unit| {
+            run(unit, 0..extent)
+        });
+    }
+}
+
+/// Runs `run` for each of `units` units of `work` multiply-adds, running tiny
+/// products inline and spreading larger products across threads (with finer
+/// chunks on heterogeneous teams so fast cores steal work from slower cores).
+fn grouped_with(units: usize, work: usize, inline_threshold: usize, run: impl Fn(usize) + Sync) {
+    if units == 0 {
+        return;
+    }
+    let threads = team::threads().max(1);
+    let hetero = team::is_heterogeneous();
+    let total = units.saturating_mul(work);
+    let tasks = if threads == 1 || total <= inline_threshold {
+        1
+    } else if total < 8_000_000 {
+        let cap = if hetero { 4 * threads } else { threads };
+        total
+            .div_ceil(MIN_DECODER_TASK_WORK)
+            .min(cap)
+            .clamp(1, units)
+    } else {
+        let waves = if hetero { 4 } else { 2 };
+        let per_task = MIN_TASK_WORK
+            .div_ceil(work.max(1))
+            .clamp(1, (units / (waves * threads)).max(1));
+        units.div_ceil(per_task).clamp(1, units)
+    };
+    team::for_each(tasks, |task| {
+        let start = task * units / tasks;
+        let end = (task + 1) * units / tasks;
+        for unit in start..end {
             run(unit);
         }
     });
@@ -877,15 +1448,17 @@ fn grouped(units: usize, work: usize, run: impl Fn(usize) + Sync) {
 const PAIRS_PER_TASK: usize = 4;
 
 #[cfg(target_arch = "aarch64")]
-fn paired(q: &Quantized, k: usize, groups: usize) -> Paired {
+pub(super) fn paired(q: &Quantized, k: usize, groups: usize) -> Paired {
     use std::arch::aarch64::*;
     let (m, pairs) = (q.m, q.m.div_ceil(2));
-    // Reuse this thread's buffer: a fresh one would fault in new pages.
-    let mut values = PAIRED.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
+    // Reuse this thread's buffers: fresh ones would fault in new pages.
+    let (mut values, mut scales) = PAIRED.with(|cell| std::mem::take(&mut *cell.borrow_mut()));
     if values.len() < pairs * 2 * k {
         values.resize(pairs * 2 * k, 0);
     }
-    let mut scales = vec![0.0f32; pairs * groups * 4];
+    if scales.len() < pairs * groups * 4 {
+        scales.resize(pairs * groups * 4, 0.0);
+    }
     let (all_values, all_scales) = (
         team::SendPtr::new(&mut values),
         team::SendPtr::new(&mut scales),
@@ -939,7 +1512,7 @@ fn paired(q: &Quantized, k: usize, groups: usize) -> Paired {
 /// `i8mm` feature on.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-unsafe fn smmla(
+pub(super) unsafe fn smmla(
     acc: std::arch::aarch64::int32x4_t,
     a: std::arch::aarch64::int8x16_t,
     b: std::arch::aarch64::int8x16_t,
@@ -953,4 +1526,382 @@ unsafe fn smmla(
         options(pure, nomem, nostack, preserves_flags),
     );
     acc
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lcg(state: &mut u64) -> f32 {
+        *state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        let bits = ((*state >> 40) as u32) as f32 / ((1u32 << 24) as f32);
+        bits * 2.0 - 1.0
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn ref_int8(
+        x: &[f32],
+        m: usize,
+        k: usize,
+        n: usize,
+        group: usize,
+        half_scales: bool,
+        w_codes: &[i8],
+        w_scales: &[f32],
+        bias: Option<&[f32]>,
+    ) -> Vec<f32> {
+        let q = Quantized::grouped(Isa::Scalar, x, m, k, group, half_scales);
+        let groups = k / group;
+        let mut out = vec![0.0f32; m * n];
+        for frame in 0..m {
+            for row in 0..n {
+                let mut total = 0.0f64;
+                for g in 0..groups {
+                    let mut dot = 0i32;
+                    for i in 0..group {
+                        let kk = g * group + i;
+                        dot +=
+                            i32::from(w_codes[row * k + kk]) * i32::from(q.values[frame * k + kk]);
+                    }
+                    total += f64::from(dot)
+                        * f64::from(w_scales[row * groups + g])
+                        * f64::from(q.scales[frame * groups + g]);
+                }
+                let mut v = total as f32;
+                if let Some(b) = bias {
+                    v += b[row];
+                }
+                out[frame * n + row] = v;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn int8_and_q8_0_match_reference_across_k_blocks_and_strips() {
+        let mut seed = 0x7777_8888_9999_aaaau64;
+        // k = 1024 and 2048 with m = 49 cross K_BYTES blocking and STRIP boundaries
+        // (STRIP = 48 on AVX-512 VNNI, STRIP = 32 on AVX-VNNI/AVX2) plus m = 1 fast paths.
+        for (n, k) in [(32usize, 128usize), (64, 1024), (32, 2048)] {
+            let weights_f32: Vec<f32> = (0..n * k).map(|_| lcg(&mut seed)).collect();
+            let bias: Vec<f32> = (0..n).map(|_| lcg(&mut seed) * 0.5).collect();
+
+            // 1. Int8::quantize (128-value groups).
+            let groups128 = k / GROUP;
+            let mut w_codes = vec![0i8; n * k];
+            let mut w_scales = vec![0.0f32; n * groups128];
+            for row in 0..n {
+                for g in 0..groups128 {
+                    let span = &weights_f32[row * k + g * GROUP..][..GROUP];
+                    let max = span.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+                    let scale = group_scale(max);
+                    w_scales[row * groups128 + g] = scale;
+                    for (i, &v) in span.iter().enumerate() {
+                        w_codes[row * k + g * GROUP + i] = quantize_code(v, scale);
+                    }
+                }
+            }
+            let layer128 = Int8::quantize(n, k, |r, dst| {
+                dst.copy_from_slice(&weights_f32[r * k..(r + 1) * k]);
+            });
+
+            // 2. Int8::from_q8_0 (32-value groups, f16 activation scales).
+            let groups32 = k / Q8_0_BLOCK;
+            let q_codes: Vec<i8> = (0..n * k)
+                .map(|_| (lcg(&mut seed) * 127.0).round().clamp(-127.0, 127.0) as i8)
+                .collect();
+            let q_scales: Vec<f32> = (0..n * groups32)
+                .map(|_| lcg(&mut seed).abs() * 0.05 + 1e-3)
+                .collect();
+            let layer32 = Int8::from_q8_0(n, k, &q_codes, &q_scales);
+
+            for &m in &[1usize, 2, 3, 4, 5, 6, 7, 11, 33, 49] {
+                let x: Vec<f32> = (0..m * k).map(|_| lcg(&mut seed) * 2.0).collect();
+                let tol = (k as f32).sqrt() * 2e-4 + 1e-3;
+                for use_bias in [false, true] {
+                    let b_opt = use_bias.then_some(bias.as_slice());
+
+                    let got128 = layer128.forward_biased(&x, m, b_opt);
+                    let want128 = ref_int8(&x, m, k, n, GROUP, false, &w_codes, &w_scales, b_opt);
+                    for (i, (&g, &w)) in got128.iter().zip(&want128).enumerate() {
+                        assert!(
+                            g.is_finite() && (g - w).abs() <= tol,
+                            "int8 n={n} k={k} m={m} bias={use_bias} at {i}: got={g} want={w}"
+                        );
+                    }
+
+                    let got32 = layer32.forward_biased(&x, m, b_opt);
+                    let want32 =
+                        ref_int8(&x, m, k, n, Q8_0_BLOCK, true, &q_codes, &q_scales, b_opt);
+                    assert_eq!(got32.len(), want32.len());
+                    for (i, (&g, &w)) in got32.iter().zip(&want32).enumerate() {
+                        assert!(
+                            g.is_finite() && (g - w).abs() <= tol,
+                            "q8_0 n={n} k={k} m={m} bias={use_bias} at {i}: got={g} want={w}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn verification_int8_dot_matches_integer_oracle() {
+        const ROWS: usize = 32;
+        const FRAMES: usize = 7;
+        let verified = std::env::var_os("TRIT_VERIFY_INT8_EXPECTED").map(|path| {
+            let text = std::fs::read_to_string(path).unwrap();
+            let values: Vec<i64> = text.lines().map(|line| line.parse().unwrap()).collect();
+            assert_eq!(values.len(), 4 * FRAMES * ROWS);
+            values
+        });
+
+        let sample_w = |row: usize, col: usize| -> i8 {
+            let v: i32 = if row == 0 {
+                127
+            } else if row == 1 {
+                -127
+            } else if row == 2 {
+                0
+            } else if row == 3 {
+                if col.is_multiple_of(2) {
+                    127
+                } else {
+                    -127
+                }
+            } else if col.is_multiple_of(32) {
+                127
+            } else {
+                ((17 * col + 29 * row) % 255) as i32 - 127
+            };
+            v as i8
+        };
+        let sample_x = |frame: usize, col: usize| -> i8 {
+            let v: i32 = if frame == 0 {
+                127
+            } else if frame == 1 {
+                -127
+            } else if frame == 2 {
+                0
+            } else if frame == 3 {
+                if col.is_multiple_of(2) {
+                    127
+                } else {
+                    -127
+                }
+            } else if col.is_multiple_of(32) {
+                127
+            } else {
+                ((19 * col + 31 * frame) % 255) as i32 - 127
+            };
+            v as i8
+        };
+
+        let choice = super::super::isa::isa_choice();
+        let mut paths = vec![(Isa::Scalar, Path::Scalar), (choice.ternary, choice.int8)];
+        #[cfg(target_arch = "x86_64")]
+        {
+            let avx2 = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
+            let vnni512 = is_x86_feature_detected!("avx512f")
+                && is_x86_feature_detected!("avx512bw")
+                && is_x86_feature_detected!("avx512vnni");
+            let vnni256_vex = avx2 && is_x86_feature_detected!("avxvnni");
+            let vnni256_evex = avx2 && vnni512 && is_x86_feature_detected!("avx512vl");
+            if avx2 {
+                paths.push((Isa::Avx2, Path::Avx2));
+            }
+            if vnni256_vex {
+                paths.push((Isa::AvxVnniVex, Path::Vnni256Vex));
+            }
+            if vnni256_evex {
+                paths.push((Isa::AvxVnniEvex, Path::Vnni256Evex));
+            }
+            if vnni512 {
+                paths.push((Isa::Avx512Vnni, Path::Vnni512));
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            paths.push((Isa::Neon, Path::Neon));
+            if std::arch::is_aarch64_feature_detected!("dotprod") {
+                paths.push((Isa::NeonDot, Path::NeonDot));
+            }
+            if std::arch::is_aarch64_feature_detected!("i8mm") {
+                paths.push((Isa::NeonMmla, Path::NeonMmla));
+            }
+        }
+
+        let cases = [
+            (Q8_0_BLOCK, 32usize, true),
+            (Q8_0_BLOCK, 64usize, true),
+            (GROUP, 128usize, false),
+            (GROUP, 256usize, false),
+        ];
+
+        for (case_idx, &(group, width, half_scales)) in cases.iter().enumerate() {
+            let groups = width / group;
+            let mut w_codes = vec![0i8; ROWS * width];
+            for row in 0..ROWS {
+                for col in 0..width {
+                    w_codes[row * width + col] = sample_w(row, col);
+                }
+            }
+            let unit_scales = vec![1.0f32; ROWS * groups];
+            let input: Vec<f32> = (0..FRAMES * width)
+                .map(|idx| f32::from(sample_x(idx / width, idx % width)))
+                .collect();
+
+            let mut layers: Vec<Int8> = paths
+                .iter()
+                .map(|&(isa, path)| {
+                    Int8::from_codes_with_path(
+                        (isa, path),
+                        ROWS,
+                        width,
+                        group,
+                        half_scales,
+                        &w_codes,
+                        &unit_scales,
+                    )
+                })
+                .collect();
+            if group == Q8_0_BLOCK {
+                layers.push(Int8::from_q8_0(ROWS, width, &w_codes, &unit_scales));
+            } else {
+                layers.push(Int8::quantize(ROWS, width, |row, dst| {
+                    for (col, slot) in dst.iter_mut().enumerate() {
+                        *slot = f32::from(w_codes[row * width + col]);
+                    }
+                }));
+            }
+
+            for layer in &layers {
+                for m in [1usize, FRAMES] {
+                    let got = layer.forward(&input[..m * width], m);
+                    for frame in 0..m {
+                        for row in 0..ROWS {
+                            let want: i64 = (0..width)
+                                .map(|col| {
+                                    i64::from(sample_w(row, col)) * i64::from(sample_x(frame, col))
+                                })
+                                .sum();
+                            if m == FRAMES {
+                                if let Some(values) = &verified {
+                                    assert_eq!(
+                                        want,
+                                        values[(case_idx * FRAMES + frame) * ROWS + row],
+                                        "lean vector mismatch group={group} width={width} frame={frame} row={row}"
+                                    );
+                                }
+                            }
+                            assert_eq!(
+                                got[frame * ROWS + row],
+                                want as f32,
+                                "group={group} width={width} m={m} frame={frame} row={row}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unpack_row_major_i8_matches_dequant_f32_bits() {
+        let mut seed = 0xa1b2_c3d4_e5f6_0718u64;
+        let choice = super::super::isa::isa_choice();
+        let mut paths = vec![(Isa::Scalar, Path::Scalar), (choice.ternary, choice.int8)];
+        #[cfg(target_arch = "x86_64")]
+        {
+            let avx2 = is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma");
+            let vnni512 = is_x86_feature_detected!("avx512f")
+                && is_x86_feature_detected!("avx512bw")
+                && is_x86_feature_detected!("avx512vnni");
+            let vnni256_vex = avx2 && is_x86_feature_detected!("avxvnni");
+            let vnni256_evex = avx2 && vnni512 && is_x86_feature_detected!("avx512vl");
+            if avx2 {
+                paths.push((Isa::Avx2, Path::Avx2));
+            }
+            if vnni256_vex {
+                paths.push((Isa::AvxVnniVex, Path::Vnni256Vex));
+            }
+            if vnni256_evex {
+                paths.push((Isa::AvxVnniEvex, Path::Vnni256Evex));
+            }
+            if vnni512 {
+                paths.push((Isa::Avx512Vnni, Path::Vnni512));
+            }
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            paths.push((Isa::Neon, Path::Neon));
+            if std::arch::is_aarch64_feature_detected!("dotprod") {
+                paths.push((Isa::NeonDot, Path::NeonDot));
+            }
+            if std::arch::is_aarch64_feature_detected!("i8mm") {
+                paths.push((Isa::NeonMmla, Path::NeonMmla));
+            }
+        }
+
+        for &(group, half_scales, n, k) in &[
+            (Q8_0_BLOCK, true, 32usize, 32usize),
+            (Q8_0_BLOCK, true, 64usize, 128usize),
+            (GROUP, false, 32usize, 128usize),
+            (GROUP, false, 64usize, 256usize),
+        ] {
+            let groups = k / group;
+            let codes: Vec<i8> = (0..n * k)
+                .map(|idx| {
+                    if idx == 0 {
+                        -128
+                    } else if idx == 1 {
+                        127
+                    } else if idx == 2 {
+                        -1
+                    } else {
+                        ((lcg(&mut seed) * 127.0).round() as i32).clamp(-128, 127) as i8
+                    }
+                })
+                .collect();
+            let scales: Vec<f32> = (0..n * groups)
+                .map(|_| lcg(&mut seed).abs() * 0.25 + 1e-4)
+                .collect();
+
+            for &(isa, path) in &paths {
+                let layer = Int8::from_codes_with_path(
+                    (isa, path),
+                    n,
+                    k,
+                    group,
+                    half_scales,
+                    &codes,
+                    &scales,
+                );
+                let want = layer.dequant_f32();
+                let (words, unpacked_scales) = layer.unpack_row_major_i8();
+                assert_eq!(layer.group(), group);
+                assert_eq!(words.len(), n * (k / 4));
+                assert_eq!(unpacked_scales.len(), n * groups);
+                let k4 = k / 4;
+                for row in 0..n {
+                    for q in 0..k4 {
+                        let word = words[row * k4 + q];
+                        for lane in 0..4 {
+                            let kk = q * 4 + lane;
+                            let code = ((word >> (lane * 8)) & 0xff) as u8 as i8;
+                            let scale = unpacked_scales[row * groups + kk / group];
+                            let got = f32::from(code) * scale;
+                            assert_eq!(
+                                got.to_bits(),
+                                want[row * k + kk].to_bits(),
+                                "bit mismatch group={group} n={n} k={k} row={row} kk={kk}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

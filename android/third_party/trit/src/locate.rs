@@ -7,7 +7,7 @@ use crate::tts::{is_kokoro, VOICE_REPOS};
 use std::path::{Path, PathBuf};
 
 /// The Hugging Face repository of the default model.
-pub const MODEL_REPO: &str = "moondream/parakeet-redux";
+pub const MODEL_REPO: &str = crate::catalog::DEFAULT_MODEL.repo;
 /// The files every model folder holds; a family may need more. A large
 /// model may hold `model.safetensors.index.json` and its shards instead of
 /// `model.safetensors`.
@@ -46,22 +46,29 @@ const VOICE: Lookup = Lookup {
 };
 
 impl Lookup {
+    fn resolve(&self, dir: &Path) -> Option<PathBuf> {
+        if (self.holds)(dir) {
+            return Some(dir.to_path_buf());
+        }
+        let entry = known(&dir.to_string_lossy())?;
+        candidates(entry.repo)
+            .into_iter()
+            .find(|dir| (self.holds)(dir))
+    }
+
+    fn env_var(&self) -> Option<std::ffi::OsString> {
+        std::env::var_os(self.variable).filter(|v| !v.is_empty())
+    }
+
     /// `explicit` if given (a folder, or a `CATALOG` name found in the
-    /// places of `candidates`), else the folder of `variable`, else the
-    /// first complete folder of `repos`.
+    /// places of `candidates`), else the folder or catalog name of `variable`,
+    /// else the first complete folder of `repos`.
     fn find(&self, explicit: Option<&Path>) -> Option<PathBuf> {
         if let Some(dir) = explicit {
-            if (self.holds)(dir) {
-                return Some(dir.to_path_buf());
-            }
-            let entry = known(&dir.to_string_lossy())?;
-            return candidates(entry.repo)
-                .into_iter()
-                .find(|dir| (self.holds)(dir));
+            return self.resolve(dir);
         }
-        if let Some(dir) = std::env::var_os(self.variable) {
-            let dir = PathBuf::from(dir);
-            return (self.holds)(&dir).then_some(dir);
+        if let Some(dir) = self.env_var() {
+            return self.resolve(Path::new(&dir));
         }
         self.repos
             .iter()
@@ -83,15 +90,23 @@ impl Lookup {
                 self.what,
                 MODEL_FILES.join(", ")
             ),
-            None => match std::env::var_os(self.variable) {
-                // `find` reads only the variable when it is set.
-                Some(dir) => format!(
-                    "{}={} is not a {} folder ({}); correct the variable or remove it",
-                    self.variable,
-                    Path::new(&dir).display(),
-                    self.what,
-                    MODEL_FILES.join(", ")
-                ),
+            None => match self.env_var() {
+                // `find` reads only the variable when it is set and non-empty.
+                Some(dir) => match known(&Path::new(&dir).to_string_lossy()) {
+                    Some(entry) => format!(
+                        "{}={} is not on this computer; get it: {}",
+                        self.variable,
+                        entry.name,
+                        entry.download_command()
+                    ),
+                    None => format!(
+                        "{}={} is not a {} folder ({}) or a name from `trit models`; correct the variable or remove it",
+                        self.variable,
+                        Path::new(&dir).display(),
+                        self.what,
+                        MODEL_FILES.join(", ")
+                    ),
+                },
                 None => format!(
                     "no {} found; get it: {}",
                     self.what,
@@ -163,6 +178,10 @@ pub fn candidates(repo: &str) -> Vec<PathBuf> {
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
         roots.push(PathBuf::from(local).join("TDT").join("models"));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join("Library/Application Support/TDT/models"));
     }
     let mut dirs: Vec<PathBuf> = roots
         .iter()

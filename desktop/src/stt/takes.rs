@@ -24,9 +24,7 @@ pub fn save(samples: &[f32], text: &str) -> Result<(), String> {
     let dir = folder().ok_or("Could not find the TDT data directory")?;
     std::fs::create_dir_all(&dir)
         .map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_millis());
+    let stamp = crate::now_ms();
     let wav = crate::wav::encode_mono(samples, crate::SAMPLE_RATE as u32);
     let (mut text_file, base) = claim_name(&dir, stamp)
         .map_err(|e| format!("Could not write a take in {}: {e}", dir.display()))?;
@@ -44,7 +42,7 @@ pub fn save(samples: &[f32], text: &str) -> Result<(), String> {
 
 /// Creates the `.txt` of a new take. Only one take can create a file, so this
 /// also reserves the `.wav`. The base path has no extension.
-fn claim_name(dir: &Path, stamp: u128) -> io::Result<(File, PathBuf)> {
+fn claim_name(dir: &Path, stamp: u64) -> io::Result<(File, PathBuf)> {
     for try_number in 0u32.. {
         let base = dir.join(match try_number {
             0 => format!("take-{stamp}"),

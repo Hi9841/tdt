@@ -122,7 +122,12 @@ async fn run(
         }
     }
     let portal = proxy_no_cache(&connection, DESKTOP_PATH, SHORTCUTS).await?;
-    let can_change = portal.get_property::<u32>("version").await? >= 2;
+    // A portal without a readable version is a pre-v2 portal: it cannot
+    // configure shortcuts, but binding still works.
+    let can_change = portal
+        .get_property::<u32>("version")
+        .await
+        .map_or(false, |version| version >= 2);
 
     if !restore {
         publish(events, ShortcutStatus::Ready).await;
@@ -195,11 +200,21 @@ async fn run(
                 continue;
             }
         };
-        let shortcuts = response
+        let shortcuts = match response
             .remove("shortcuts")
             .map(Shortcuts::try_from)
-            .transpose()?
-            .unwrap_or_default();
+            .transpose()
+        {
+            Ok(shortcuts) => shortcuts.unwrap_or_default(),
+            Err(error) => {
+                let _ = session.call::<_, _, ()>("Close", &()).await;
+                voice_stt_desktop::log::note(&format!(
+                    "Could not read the bound desktop shortcut: {error}"
+                ));
+                publish(events, ShortcutStatus::Failed).await;
+                continue;
+            }
+        };
         let mut can_change = can_change;
         let mut trigger = trigger_description(&shortcuts);
         let mut press = PortalPressState::default();

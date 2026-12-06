@@ -3,7 +3,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use parking_lot::{Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
+use voice_stt_desktop::now_ms;
 use voice_stt_desktop::resample::Resampler;
 use voice_stt_desktop::stt::MAX_TAKE_SAMPLES;
 
@@ -367,11 +368,13 @@ impl CaptureHandle {
         self.capture.samples_ready.notify_all();
     }
 
-    /// Ends the recording and takes the rest of the buffer.
+    /// Ends the recording and takes the rest of the buffer. The sample
+    /// counter stays: the take that just ended still reads as captured
+    /// until `start` zeroes it for the next take. Zeroing here let a race
+    /// with the pump report a finished take as silent.
     pub fn stop(&self) -> Vec<f32> {
         self.close();
         *self.capture.envelope.lock() = SpeechEnvelope::default();
-        self.capture.captured.store(0, Ordering::SeqCst);
         std::mem::take(&mut *self.capture.buffer.lock())
     }
 
@@ -546,12 +549,6 @@ fn input_priority(name: &str) -> Option<u8> {
     }
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
-}
-
 fn note_callback(last_callback_ms: &AtomicU64) {
     last_callback_ms.store(now_ms().max(1), Ordering::Relaxed);
 }
@@ -580,56 +577,46 @@ fn build_stream(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     sample_format: cpal::SampleFormat,
-    mut converter: Converter,
+    converter: Converter,
     capture: Arc<Capture>,
     on_error: impl FnMut(cpal::StreamError) + Send + 'static,
 ) -> Result<cpal::Stream, String> {
-    let unsupported = || format!("Unsupported audio sample format: {sample_format}");
+    // One builder for every sample format; the formats differ only in the
+    // sample type and its conversion to f32.
+    fn build<T>(
+        device: &cpal::Device,
+        config: &cpal::StreamConfig,
+        mut converter: Converter,
+        capture: Arc<Capture>,
+        on_error: impl FnMut(cpal::StreamError) + Send + 'static,
+        to_f32: fn(T) -> f32,
+    ) -> Result<cpal::Stream, String>
+    where
+        T: cpal::SizedSample + Send + 'static,
+    {
+        device
+            .build_input_stream(
+                config,
+                move |data: &[T], info: &cpal::InputCallbackInfo| {
+                    ingest(data, info, to_f32, &mut converter, &capture);
+                },
+                on_error,
+                None,
+            )
+            .map_err(|error| format!("Failed to build input stream: {error}"))
+    }
     match sample_format {
-        cpal::SampleFormat::F32 => device
-            .build_input_stream(
-                config,
-                move |data: &[f32], info: &cpal::InputCallbackInfo| {
-                    ingest(data, info, |sample| sample, &mut converter, &capture);
-                },
-                on_error,
-                None,
-            )
-            .map_err(|error| format!("Failed to build input stream: {error}")),
-        cpal::SampleFormat::I16 => device
-            .build_input_stream(
-                config,
-                move |data: &[i16], info: &cpal::InputCallbackInfo| {
-                    let to_f32 = |sample: i16| sample as f32 / i16::MAX as f32;
-                    ingest(data, info, to_f32, &mut converter, &capture);
-                },
-                on_error,
-                None,
-            )
-            .map_err(|error| format!("Failed to build input stream: {error}")),
-        cpal::SampleFormat::I32 => device
-            .build_input_stream(
-                config,
-                move |data: &[i32], info: &cpal::InputCallbackInfo| {
-                    let to_f32 = |sample: i32| sample as f32 / i32::MAX as f32;
-                    ingest(data, info, to_f32, &mut converter, &capture);
-                },
-                on_error,
-                None,
-            )
-            .map_err(|error| format!("Failed to build input stream: {error}")),
-        cpal::SampleFormat::U16 => device
-            .build_input_stream(
-                config,
-                move |data: &[u16], info: &cpal::InputCallbackInfo| {
-                    let to_f32 = |sample: u16| (sample as f32 / u16::MAX as f32) * 2.0 - 1.0;
-                    ingest(data, info, to_f32, &mut converter, &capture);
-                },
-                on_error,
-                None,
-            )
-            .map_err(|error| format!("Failed to build input stream: {error}")),
-        _ => Err(unsupported()),
+        cpal::SampleFormat::F32 => build(device, config, converter, capture, on_error, |s: f32| s),
+        cpal::SampleFormat::I16 => build(device, config, converter, capture, on_error, |s: i16| {
+            s as f32 / i16::MAX as f32
+        }),
+        cpal::SampleFormat::I32 => build(device, config, converter, capture, on_error, |s: i32| {
+            s as f32 / i32::MAX as f32
+        }),
+        cpal::SampleFormat::U16 => build(device, config, converter, capture, on_error, |s: u16| {
+            (s as f32 / u16::MAX as f32) * 2.0 - 1.0
+        }),
+        _ => Err(format!("Unsupported audio sample format: {sample_format}")),
     }
 }
 

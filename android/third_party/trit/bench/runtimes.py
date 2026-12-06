@@ -30,6 +30,8 @@ from pathlib import Path
 
 warnings.filterwarnings("ignore")  # library deprecation noise; results are on stdout
 
+from words import edits
+
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "target" / "runtimes"
 CPU_THREADS = os.cpu_count() // 2  # physical cores; SMT siblings only add contention
@@ -177,7 +179,7 @@ def load_trit(model, precision="auto", beam=0):
     sys.path.insert(0, str(ROOT / "bindings" / "python"))
     import trit
 
-    engine = trit.Trit(model, precision=precision)
+    engine = trit.Trit(model, precision=precision, device="cpu")
     return lambda samples: engine.transcribe(samples, language="en", beam=beam)
 
 
@@ -221,6 +223,7 @@ def load_hf_parakeet(folder):
 
 
 def load_photon(device):
+    import numpy as np
     """The removed Photon worker, as TDT ran it: offline, telemetry off."""
     os.environ.update(MOONDREAM_API_KEY="", HF_HUB_DISABLE_TELEMETRY="1", DO_NOT_TRACK="1")
     import kestrel.model_download as kestrel_download
@@ -432,32 +435,8 @@ def load_hf_moonshine(repo, beam=1):
 
 
 
-def read_clip(path: Path):
-    with wave.open(str(path)) as w:
-        assert w.getframerate() == 16000 and w.getsampwidth() == 2, path
-        pcm = np.frombuffer(w.readframes(w.getnframes()), dtype=np.int16).reshape(-1, w.getnchannels())
-    samples = pcm.mean(axis=1).astype(np.float32) / 32767.0
-    # The same cut as bench-asr: quiet after the last word down to 150 ms.
-    frame, end = 160, len(samples)
-    while end >= frame:
-        power = float(np.mean(samples[end - frame:end] ** 2))
-        if 10 * np.log10(power + 1e-12) >= -45.0:
-            break
-        end -= frame
-    return samples[: min(end + 150 * 16, len(samples))]
-
-
-def edits(ref: list[str], hyp: list[str]) -> int:
-    prev = list(range(len(hyp) + 1))
-    for i, r in enumerate(ref):
-        cur = [i + 1] + [0] * len(hyp)
-        for j, h in enumerate(hyp):
-            cur[j + 1] = min(prev[j] + (r != h), prev[j + 1] + 1, cur[j] + 1)
-        prev = cur
-    return prev[-1]
-
-
 def child(name: str, sets: list[str]) -> None:
+    from clip_audio import read_clip
     import gc
 
     import psutil
@@ -568,6 +547,4 @@ def run(name: str, sets: list[str]) -> None:
 
 
 if __name__ == "__main__":
-    if "--child" in sys.argv:
-        import numpy as np
     main()

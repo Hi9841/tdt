@@ -20,6 +20,13 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
         .map(|dirs| dirs.data_local_dir().to_path_buf())
 }
 
+/// Milliseconds since the Unix epoch, or 0 before it.
+pub fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+}
+
 pub mod log;
 pub mod resample;
 pub mod stt;

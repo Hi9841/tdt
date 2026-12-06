@@ -2,7 +2,9 @@
 
 use super::clean::{load_cleaner, style};
 use super::output::{print_help, slashes, tilde, toon};
-use super::{error, load_options, usage_error, Command, Format, Outcome, Parsed};
+use super::{
+    error, load_found, load_options, usage_error, Command, Format, Outcome, Parsed, SPEECH,
+};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
@@ -11,7 +13,7 @@ use std::time::Instant;
 const PREVIEW_CHARS: usize = 500;
 
 pub(super) const HELP: &str = "\
-usage: trit transcribe <path>... [--model <dir>] [--language <code>] [--dictionary <file>] [--task <t>] [--timestamps] [--cleanup] [--precision <p>] [--device <d>] [--beam <n>] [--format toon|json|text] [--full]
+usage: trit transcribe <path>... [--model <dir>] [--language <code>] [--dictionary <file>] [--task <t>] [--timestamps] [--cleanup] [--precision <p>] [--device <d>] [--no-cache] [--beam <n>] [--format toon|json|text] [--full]
   <path>          a WAV file (16 kHz, or another rate: Trit resamples it), or a folder: every .wav file in it and its subfolders
   --model <dir>   speech model folder or `trit models` name: Parakeet, Canary, Whisper, Moonshine (default: TRIT_MODEL, then the places `trit doctor` lists)
   --language <code>  spoken language, ISO 639-1 (en, de, ...); default: the model detects it
@@ -21,7 +23,8 @@ usage: trit transcribe <path>... [--model <dir>] [--language <code>] [--dictiona
   --cleanup       clean each transcript with S1-mini (see `trit clean --help`); ms then includes it
   --cleanup-model <dir>, --styling, --structure, --context  as for `trit clean`
   --precision     auto (default: int8 for layers 384 wide and more, f16 below; a GGUF file keeps its stored types), int8 (least memory), f16, f32 (as the reference runtimes), q8_0 (ggml's Q8_0, as llama.cpp and transcribe.cpp run it)
-  --device        cpu (default), gpu, auto. auto uses the GPU for the Parakeet models when the computer has an adapter, and the CPU for the other families (slower on the GPU). TRIT_DEVICE overrides
+  --device        cpu (default), gpu (use the GPU; fails if no hardware adapter), auto (GPU for Parakeet when available, CPU otherwise). TRIT_DEVICE overrides
+  --no-cache      do not read or write `<model>/.trit/` mapped weight caches. TRIT_CACHE=0 overrides
   --beam <n>      beams for Whisper, Moonshine, and Canary (default: 5 for Whisper and Moonshine, 1 (greedy) for Canary; at most 16)
   --format        toon (default), json (full text, for programs), text (one transcript per line)
   --full          do not cut transcripts longer than 500 characters in a list of several files
@@ -49,7 +52,7 @@ pub(super) const COMMAND: Command = Command {
         "--beam",
         "--task",
     ],
-    switches: &["--full", "--cleanup", "--timestamps"],
+    switches: &["--full", "--cleanup", "--timestamps", "--no-cache"],
     in_skill: true,
     run,
 };
@@ -72,10 +75,11 @@ fn run(parsed: &Parsed) -> Outcome {
         ));
     }
     let mut files = Vec::new();
+    let mut visited = std::collections::HashSet::new();
     for path in &parsed.positional {
         let path = PathBuf::from(path);
         if path.is_dir() {
-            wav_files(&path, &mut files);
+            wav_files(&path, &mut files, &mut visited);
         } else if path.is_file() {
             files.push(path);
         } else {
@@ -133,16 +137,9 @@ fn run(parsed: &Parsed) -> Outcome {
     let cleaner = (parsed.switch("--cleanup") || parsed.value("--cleanup-model").is_some())
         .then(|| load_cleaner(parsed.value("--cleanup-model"), &load))
         .transpose()?;
-    let explicit = parsed.value("--model").map(Path::new);
-    let Some(model_dir) = trit::find_model(explicit) else {
-        return Err(error(
-            &trit::missing_model(explicit),
-            "Run `trit doctor` to see where Trit looks",
-        ));
-    };
-    let engine = trit::Trit::load_with(&model_dir, &load)
-        .map_err(|e| error(&format!("cannot load the model: {e}"), "Run `trit doctor`"))?;
-    trit::release_memory();
+    let (model_dir, engine) = load_found(&SPEECH, parsed.value("--model"), |dir| {
+        trit::Trit::load_with(dir, &load)
+    })?;
     engine
         .check(&options)
         .map_err(|e| usage_error(&e, "--language en; without --language the model detects it"))?;
@@ -260,7 +257,16 @@ mod profile {
     }
 }
 
-fn wav_files(dir: &Path, files: &mut Vec<PathBuf>) {
+fn wav_files(
+    dir: &Path,
+    files: &mut Vec<PathBuf>,
+    visited: &mut std::collections::HashSet<PathBuf>,
+) {
+    if let Ok(canon) = dir.canonicalize() {
+        if !visited.insert(canon) {
+            return;
+        }
+    }
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -268,7 +274,7 @@ fn wav_files(dir: &Path, files: &mut Vec<PathBuf>) {
     paths.sort();
     for path in paths {
         if path.is_dir() {
-            wav_files(&path, files);
+            wav_files(&path, files, visited);
         } else if path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"))

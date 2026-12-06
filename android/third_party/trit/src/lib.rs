@@ -1,8 +1,9 @@
 //! Trit: speech to text and text to speech with its own kernels and no
 //! inference library, and no Python. It runs the models in `models/`; the
-//! files are read as published on Hugging Face. The `gpu` feature runs the
-//! Parakeet encoder, and the dense and ternary products of the speech
-//! models, on a GPU. Without that feature every product runs on the CPU.
+//! files are read as published on Hugging Face. Models run on the CPU by
+//! default (`Device::Cpu`); when built with the default `gpu` feature, callers
+//! can opt into GPU acceleration with `Device::Gpu` or `Device::Auto`.
+//! Without the `gpu` feature every product runs on the CPU.
 //!
 //! ```no_run
 //! let model = trit::find_model(None).expect("model not found");
@@ -48,7 +49,8 @@ pub use models::parts::logit_bias::BiasWeights;
 pub use models::MODEL_TYPES;
 pub use options::{hundredths, joined, language_code, Cancel, Options, Segment, Task};
 pub use tts::{
-    phonemize, voice_accent, Voice, Voicing, PHONEMIZER_FALLBACKS, VOICE_REPO, VOICE_REPOS,
+    find_phonemizer_fallback, phonemize, voice_accent, Voice, Voicing, PHONEMIZER_FALLBACKS,
+    VOICE_REPO, VOICE_REPOS,
 };
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -56,7 +58,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Times the kernels in isolation (`examples/kernel_bench.rs`).
 #[doc(hidden)]
 pub fn kernel_bench(args: &[String]) -> Vec<String> {
-    cpu::v2::bench::run(args)
+    cpu::bench::run(args)
 }
 
 /// Where the engine writes what a call cannot return: a GPU failure and the
@@ -75,7 +77,8 @@ pub fn set_log(sink: Option<Log>) {
 /// One message of the engine, for `set_log`'s sink or stderr.
 #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
 pub(crate) fn log(message: &str) {
-    match LOG.read().as_ref() {
+    let sink = LOG.read().clone();
+    match sink {
         Some(sink) => sink(message),
         #[allow(clippy::print_stderr)]
         None => eprintln!("trit: {message}"),
@@ -85,20 +88,33 @@ pub(crate) fn log(message: &str) {
 /// from audio at another rate.
 pub const SAMPLE_RATE: u32 = 16_000;
 
-/// How to load a model. `LoadOptions::default()` is `Precision::Auto` on the
-/// CPU, with no cache. `TRIT_DEVICE` overrides `device` at load.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// How to load a model. `LoadOptions::default()` uses `Precision::Auto`,
+/// `Device::Cpu`, and the mapped weight cache (`cache: true`).
+/// Pass `Device::Gpu` (or `Device::Auto` for Parakeet when a hardware GPU
+/// is present) to opt into GPU execution. `TRIT_DEVICE` overrides `device`
+/// and `TRIT_CACHE` overrides `cache` at load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LoadOptions {
     pub precision: Precision,
     pub device: Device,
-    /// Keep the converted weights in `<model>/.trit/` and map that file.
-    /// The weights then count as file memory, not private memory (about
-    /// 590 MB of Parakeet Ultra's 750 MB); the system can drop those pages
-    /// under memory pressure and read them back from the file. The file
-    /// takes the same space on disk. The first load writes it and loads
-    /// again. Every load still converts the weights and maps a buffer only
-    /// when the file holds the same bytes, so the text never changes.
+    /// Keep converted weights in `<model>/.trit/` and map that file directly
+    /// on later loads. Mapped weights count as shared file memory rather than
+    /// private heap memory (dropping private RAM by >90 % and cutting warm
+    /// loads of large models by 10-30x), and the OS can drop and reload their
+    /// pages under pressure. Each file carries a source fingerprint and full
+    /// payload/index checksums, rebuilding automatically if the model changes
+    /// and falling back silently on read-only or non-local disks.
     pub cache: bool,
+}
+
+impl Default for LoadOptions {
+    fn default() -> Self {
+        Self {
+            precision: Precision::Auto,
+            device: Device::Cpu,
+            cache: true,
+        }
+    }
 }
 
 /// One loaded model. Load once and keep it. `Trit` is `Send + Sync`; calls
@@ -106,19 +122,23 @@ pub struct LoadOptions {
 /// and do not finish sooner than calls made one after another.
 pub struct Trit {
     model: models::Model,
+    mapping: Option<std::sync::Arc<cpu::store::Mapping>>,
+    cache_hit: bool,
 }
 
 impl std::fmt::Debug for Trit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Trit")
             .field("kind", &self.kind())
+            .field("cache_hit", &self.cache_hit)
             .finish_non_exhaustive()
     }
 }
 
 impl Trit {
-    /// Loads a model folder. The family comes from `model_type` in its
-    /// `config.json`; see `MODEL_TYPES`.
+    /// Loads a model folder with `LoadOptions::default()` (`Device::Cpu`,
+    /// `Precision::Auto`, mapped weight cache enabled). The family comes from
+    /// `model_type` in its `config.json`; see `MODEL_TYPES`.
     pub fn load(model_dir: &Path) -> Result<Self, String> {
         Self::load_with(model_dir, &LoadOptions::default())
     }
@@ -137,13 +157,37 @@ impl Trit {
         options: &LoadOptions,
         progress: Option<std::sync::Arc<dyn Fn(f32) + Send + Sync>>,
     ) -> Result<Self, String> {
-        let cache = options
-            .cache
+        let gpu_before = gpu_weight_bytes();
+        let cache = cpu::store::cache_enabled(options.cache)
             .then(|| cpu::store::file_name(options.precision.name()));
-        let model = cpu::store::load(model_dir, cache, progress, release_memory, || {
+        let loaded = cpu::store::load(model_dir, cache, progress, release_memory, || {
             models::Model::load(model_dir, options.precision, options.device)
         })?;
-        Ok(Self { model })
+        // GPU weight upload faults cached CPU weight pages on Unix; release those
+        // clean pages immediately while keeping the mapping valid for fallbacks.
+        if gpu_weight_bytes() > gpu_before {
+            if let Some(mapping) = &loaded.mapping {
+                mapping.release_pages();
+            }
+        }
+        Ok(Self {
+            model: loaded.model,
+            mapping: loaded.mapping,
+            cache_hit: loaded.cache_hit,
+        })
+    }
+
+    /// Hints to the OS to fault mapped cache weight pages into RAM
+    /// sequentially. No-op when the model was loaded without a mapped cache.
+    pub fn prefetch_weights(&self) {
+        if let Some(mapping) = &self.mapping {
+            mapping.prefetch();
+        }
+    }
+
+    /// True when this model loaded from an existing mapped weight cache.
+    pub fn loaded_from_cache(&self) -> bool {
+        self.cache_hit
     }
 
     /// The model family, for example `parakeet_tdt`.
@@ -204,8 +248,9 @@ impl Trit {
 /// Returns the memory that loading and transcribing freed to the system.
 /// The engines take their temporaries from mimalloc (when the host's global
 /// allocator is mimalloc, as in the CLI, the C library, and TDT), which keeps
-/// freed pages for reuse. Call it after a load and when the app goes idle,
-/// not between calls: the next call would allocate the pages again. It also
+/// freed pages for reuse. Every load (`Trit`, `Cleaner`, `Voice`) calls it
+/// at its end. Call it when the app goes idle, not between calls: the next
+/// call would allocate the pages again. It also
 /// drops the position tables that recordings longer than 30 s built. With the
 /// `gpu` feature it also frees the pooled GPU buffers and the staging buffers
 /// of dropped GPU models.
@@ -215,7 +260,51 @@ pub fn release_memory() {
     #[cfg(feature = "gpu")]
     gpu::trim();
     // Each thread's heap keeps the pages its own frees left (layers load
-    // on the workers), and mi_collect reaches only the calling thread's.
-    // SAFETY: mi_collect only walks mimalloc's own free lists.
-    cpu::team::on_every_thread(|| unsafe { libmimalloc_sys::mi_collect(true) });
+    // on the workers); ask each worker to collect asynchronously without
+    // blocking `team::submit`.
+    cpu::team::request_collect();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn load_options_defaults_to_cpu_auto_precision_and_cache() {
+        let options = LoadOptions::default();
+        assert_eq!(Device::default(), Device::Cpu);
+        assert_eq!(options.device, Device::Cpu);
+        assert_eq!(options.precision, Precision::Auto);
+        assert!(options.cache);
+    }
+
+    #[test]
+    fn log_sink_allows_reentrant_set_log() {
+        set_log(Some(std::sync::Arc::new(|_| set_log(None))));
+        log("reentrant test");
+        set_log(None);
+    }
+
+    #[test]
+    fn wav_rejects_zero_rate_and_zero_channels() {
+        let path = std::env::temp_dir().join(format!("trit-wav-edge-{}.wav", std::process::id()));
+        assert!(write_wav(&path, &[0.0], 0).is_err());
+        // Minimal RIFF/WAVE with channels = 0 in fmt chunk.
+        let mut bad = Vec::new();
+        bad.extend_from_slice(b"RIFF");
+        bad.extend_from_slice(&36u32.to_le_bytes());
+        bad.extend_from_slice(b"WAVEfmt ");
+        bad.extend_from_slice(&16u32.to_le_bytes());
+        bad.extend_from_slice(&1u16.to_le_bytes());
+        bad.extend_from_slice(&0u16.to_le_bytes()); // channels = 0
+        bad.extend_from_slice(&16000u32.to_le_bytes());
+        bad.extend_from_slice(&32000u32.to_le_bytes());
+        bad.extend_from_slice(&2u16.to_le_bytes());
+        bad.extend_from_slice(&16u16.to_le_bytes());
+        bad.extend_from_slice(b"data");
+        bad.extend_from_slice(&0u32.to_le_bytes());
+        std::fs::write(&path, &bad).unwrap();
+        assert!(read_wav(&path).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
 }

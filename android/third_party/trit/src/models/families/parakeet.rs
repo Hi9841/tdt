@@ -135,9 +135,12 @@ impl Parakeet {
     /// Tokens of one window and the encoder frame of each. A cancelled
     /// call has none.
     fn decode_window(&self, samples: &[f32], options: &Options) -> (Vec<usize>, Vec<usize>) {
+        if options.cancelled() {
+            return (Vec::new(), Vec::new());
+        }
         let cancel = options.cancel.as_ref();
         let (features, frames) = self.frontend.compute(samples);
-        if frames < model::MIN_FRAMES {
+        if frames < model::MIN_FRAMES || options.cancelled() {
             return (Vec::new(), Vec::new());
         }
         // Redux's speech head: no speech, no text.
@@ -173,13 +176,21 @@ impl Family for Parakeet {
     ) -> Result<Self, String> {
         let json = config;
         let tensors = files.tensors(precision, device)?;
-        let config = model::Config::parse(json)?;
+        let model_type = json.str("model_type").unwrap_or_default();
+        let head = crate::models::Row::of(model_type)
+            .and_then(|row| row.head)
+            .ok_or_else(|| format!("config.json: no encoder for `{model_type}`"))?;
+        let config = model::Config::parse(json, head)?;
         let frontend = Frontend::load(json, &tensors, &config)?;
         let model = model::Parakeet::load(&tensors, config)?;
         // The weight file is no longer needed; free it before the position
         // tables grow, so load does not hold both at its peak.
         drop(tensors);
-        model.warm_positions();
+        // Skip warming the 100 MB CPU relative-position cache when the GPU
+        // encoder is active; a CPU fallback builds it lazily on demand.
+        if !model.has_gpu_encoder() {
+            model.warm_positions();
+        }
         let tokenizer = Tokenizer::parse(&files.read("tokenizer.json")?)?;
         // Only token ids: the joint row holds the durations after them.
         let vocab = model.config.vocab;

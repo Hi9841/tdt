@@ -59,10 +59,25 @@ impl Watch {
         if self.seen == Some(modified) {
             return None;
         }
-        self.seen = Some(modified);
-        let text = path
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .unwrap_or_default();
+        // Mark the file seen only after a successful read. A read that fails
+        // while an editor saves (locked mid-write on Windows) keeps the old
+        // terms: clearing the dictionary then would stick until the next
+        // modification time change.
+        let text = match path.and_then(|p| std::fs::read_to_string(p).ok()) {
+            Some(text) => {
+                self.seen = Some(modified);
+                text
+            }
+            None if modified.is_none() => {
+                // A missing file counts as empty, as before.
+                self.seen = Some(modified);
+                String::new()
+            }
+            None => {
+                self.seen = None;
+                return None;
+            }
+        };
         Some(parse(&text))
     }
 }

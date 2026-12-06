@@ -84,6 +84,8 @@ def _library() -> ctypes.CDLL:
         "trit_release_memory": ([], None),
         "trit_kind": ([ptr], text),
         "trit_free": ([ptr], None),
+        "trit_transcribe_with": ([ptr, floats, size, text, ctypes.c_int], ptr),
+        "trit_transcribe_wav": ([ptr, text, text], ptr),
         "trit_transcribe_json": ([ptr, floats, size, text], ptr),
         "trit_transcribe_wav_json": ([ptr, text, text], ptr),
         "trit_free_text": ([ptr], None),
@@ -103,10 +105,8 @@ def _library() -> ctypes.CDLL:
         "trit_phonemes": ([ptr, text, text], ptr),
     }
     for fn, (args, result) in signatures.items():
-        # An older library has fewer functions (an A/B of two builds, `oploop/ab.py`).
-        if hasattr(lib, fn):
-            getattr(lib, fn).argtypes = args
-            getattr(lib, fn).restype = result
+        getattr(lib, fn).argtypes = args
+        getattr(lib, fn).restype = result
     return lib
 
 
@@ -176,7 +176,7 @@ def _options(language, beam, task, fallback, timestamps, sample_rate=None) -> by
         options["fallback"] = fallback
     if sample_rate is not None:  # an older library does not know the key
         options["sample_rate"] = sample_rate
-    return json.dumps(options).encode()
+    return json.dumps(options, allow_nan=False).encode()
 
 
 def _samples(samples):
@@ -202,28 +202,23 @@ class Trit:
         model: str | os.PathLike | None = None,
         precision: str | None = None,
         device: str = "cpu",
-        cache: bool = False,
+        cache: bool = True,
     ):
         """`model`: a folder, a `trit models` name, or None for the default.
         `precision`: "auto" (None; int8 for layers 384 wide and more, f16
         below; a GGUF file keeps its stored types), "int8" (least memory),
         "f16", "f32" (as the reference), or "q8_0" (ggml's Q8_0).
-        `device`: "cpu" (default), "gpu", or "auto". "auto" uses the GPU for
-        the Parakeet models when the computer has an adapter, and the CPU for
-        the other families (they are slower on the GPU). TRIT_DEVICE overrides it.
-        `cache`: keep the converted weights in `<model>/.trit/` and map that
-        file, so they are file memory and not private memory (the first load
-        writes it; the model must be on a local disk)."""
+        `device`: "cpu" (default: every product runs on the CPU), "gpu"
+        (use the GPU; fails if there is no hardware GPU adapter or built
+        without gpu), or "auto" (GPU for Parakeet models when a hardware
+        adapter is present, CPU otherwise). TRIT_DEVICE overrides it.
+        `cache`: True (default) keeps the converted weights in `<model>/.trit/`
+        and maps that file directly on later loads (TRIT_CACHE=0 disables it)."""
         self._handle = None
         options = {"device": device, "cache": cache}
         if precision is not None:
             options["precision"] = precision
-        if hasattr(_lib, "trit_load_json"):
-            handle = _lib.trit_load_json(_arg(model), json.dumps(options).encode())
-        elif cache:
-            raise TritError("this trit-ffi library is older than the cache option; build it again")
-        else:
-            handle = _lib.trit_load_ex(_arg(model), _arg(precision), _arg(device))
+        handle = _lib.trit_load_json(_arg(model), json.dumps(options).encode())
         if not handle:
             raise _error()
         self._handle = handle
@@ -247,12 +242,17 @@ class Trit:
         (multilingual Whisper, Canary).
         `fallback`: Whisper decodes a window again at higher temperatures
         when its text repeats itself (None: on)."""
+        if task is None and fallback is None and sample_rate is None:
+            pointer, count, _buffer = _samples(samples)
+            return _text(_lib.trit_transcribe_with(self._live(), pointer, count, _arg(language), beam))
         return self._samples(samples, _options(language, beam, task, fallback, False, sample_rate))["text"]
 
     def transcribe_wav(self, path: str | os.PathLike, language: str | None = None, beam: int = 0,
                        task: str | None = None, fallback: bool | None = None) -> str:
         """A WAV file (16, 24, or 32-bit PCM, or 32-bit float; a file that is
         not at 16 kHz is resampled); options as for `transcribe`."""
+        if beam == 0 and task is None and fallback is None:
+            return _text(_lib.trit_transcribe_wav(self._live(), os.fsencode(path), _arg(language)))
         return self._wav(path, _options(language, beam, task, fallback, False))["text"]
 
     def segments(self, samples, language: str | None = None, beam: int = 0,
@@ -295,7 +295,10 @@ class Trit:
         raises TritError ("the call was cancelled"). Parakeet stops in a part
         of a second, the other families at the end of their window. Returns
         the number of calls it stopped."""
-        return _lib.trit_cancel(self._live())
+        stopped = _lib.trit_cancel(self._live())
+        if stopped < 0:
+            raise _error()
+        return stopped
 
     def close(self) -> None:
         """Frees the model. Do not call it while another thread is in a call on this engine."""
@@ -322,7 +325,7 @@ class Cleaner:
         precision: str | None = None,
         device: str = "cpu",
     ):
-        """`precision` and `device` as for `Trit`."""
+        """`precision` and `device` ("cpu" default, "gpu", or "auto") as for `Trit`."""
         self._handle = None
         handle = _lib.trit_cleaner_load_ex(_arg(model), _arg(precision), _arg(device))
         if not handle:
@@ -368,7 +371,10 @@ class Voice:
     @property
     def sample_rate(self) -> int:
         """The rate of the samples of `speak` (24000 for Kokoro, 16000 for MMS-TTS)."""
-        return _lib.trit_voice_sample_rate(self._live())
+        rate = _lib.trit_voice_sample_rate(self._live())
+        if rate < 0:
+            raise _error()
+        return rate
 
     @property
     def kind(self) -> str:
@@ -400,7 +406,8 @@ class Voice:
             raise _error()
         try:
             samples = array("f")
-            samples.frombytes(ctypes.string_at(pointer, count.value * 4))
+            if count.value:
+                samples.frombytes((ctypes.c_char * (count.value * 4)).from_address(ctypes.addressof(pointer.contents)))
             return samples
         finally:
             _lib.trit_free_samples(pointer, count)
@@ -485,4 +492,4 @@ def _voicing(voice=None, speed=None, noise=None, noise_duration=None, seed=0, ph
     for key, value in (("voice", voice), ("speed", speed), ("noise", noise), ("noise_duration", noise_duration)):
         if value is not None:
             options[key] = value
-    return json.dumps(options).encode()
+    return json.dumps(options, allow_nan=False).encode()

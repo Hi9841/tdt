@@ -9,6 +9,7 @@
 mod albert;
 mod blocks;
 mod generator;
+mod voice;
 
 use crate::config::Json;
 use crate::cpu::{buf::Buf, gemm::Dense, team, tensors::Tensors};
@@ -24,8 +25,44 @@ use parking_lot::Mutex;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+pub use voice::KokoroVoice;
 
 /// The style vectors of a voice: one row of `2 * style` per phoneme count.
+/// The files of a Kokoro-82M folder that Trit reads: the config, the
+/// checkpoint, and the voices of the release.
+pub(crate) const FILES: &[&str] = &[
+    "config.json",
+    "kokoro-v1_0.pth",
+    "voices/af_alloy.pt",
+    "voices/af_aoede.pt",
+    "voices/af_bella.pt",
+    "voices/af_heart.pt",
+    "voices/af_jessica.pt",
+    "voices/af_kore.pt",
+    "voices/af_nicole.pt",
+    "voices/af_nova.pt",
+    "voices/af_river.pt",
+    "voices/af_sarah.pt",
+    "voices/af_sky.pt",
+    "voices/am_adam.pt",
+    "voices/am_echo.pt",
+    "voices/am_eric.pt",
+    "voices/am_fenrir.pt",
+    "voices/am_liam.pt",
+    "voices/am_michael.pt",
+    "voices/am_onyx.pt",
+    "voices/am_puck.pt",
+    "voices/am_santa.pt",
+    "voices/bf_alice.pt",
+    "voices/bf_emma.pt",
+    "voices/bf_isabella.pt",
+    "voices/bf_lily.pt",
+    "voices/bm_daniel.pt",
+    "voices/bm_fable.pt",
+    "voices/bm_george.pt",
+    "voices/bm_lewis.pt",
+];
+
 const PACK_ROWS: usize = 510;
 /// The most frames of one pass, about eight minutes of speech: the buffers
 /// of the vocoder grow with the frames, and a request for memory that fails
@@ -60,30 +97,28 @@ pub struct Kokoro {
 
 /// True when `dir` holds a Kokoro checkpoint: a config with `istftnet` and a `.pth` file.
 pub fn is_kokoro(dir: &Path) -> bool {
-    checkpoint(dir).is_some()
-        && std::fs::read_to_string(dir.join("config.json"))
-            .is_ok_and(|c| c.contains("\"istftnet\""))
+    super::voice_config(dir)
+        .ok()
+        .is_some_and(|config| checkpoint(dir, &config).ok().flatten().is_some())
 }
 
-fn checkpoint(dir: &Path) -> Option<PathBuf> {
-    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|e| e == "pth"))
-        .collect();
-    found.sort();
-    found.into_iter().next()
+pub(super) fn checkpoint(dir: &Path, config: &Json) -> Result<Option<PathBuf>, String> {
+    if config.str("model_type") == Some("vits") || !config.get("istftnet").is_object() {
+        return Ok(None);
+    }
+    std::fs::read_dir(dir)
+        .map_err(|err| format!("cannot read {}: {err}", dir.display()))?
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "pth") && path.is_file())
+        .min()
+        .map(Some)
+        .ok_or_else(|| format!("{} has no .pth checkpoint", dir.display()))
 }
 
 impl Kokoro {
-    pub fn load(dir: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(dir.join("config.json"))
-            .map_err(|e| format!("cannot read {}: {e}", dir.join("config.json").display()))?;
-        let c = Json::parse(&text)?;
-        let weights =
-            checkpoint(dir).ok_or_else(|| format!("{} has no .pth checkpoint", dir.display()))?;
-        let t = Tensors::open_torch(&[(&weights, "")], Precision::F32)?;
+    pub fn load(dir: &Path, c: Json, weights: &Path) -> Result<Self, String> {
+        let t = Tensors::open_torch(&[(weights, "")], Precision::F32)?;
         let vocab_size = c.num("n_token")?;
         let hidden = c.num("hidden_dim")?;
         let style = c.num("style_dim")?;
@@ -97,40 +132,95 @@ impl Kokoro {
             .filter_map(|(k, v)| {
                 let mut chars = k.chars();
                 match (chars.next(), chars.next(), v.as_u64()) {
-                    (Some(ch), None, Some(id)) => Some((ch, id as usize)),
+                    (Some(ch), None, Some(id)) => {
+                        let id = usize::try_from(id).ok()?;
+                        (id < vocab_size).then_some((ch, id))
+                    }
                     _ => None,
                 }
             })
             .collect();
         let sample_rate = 24_000;
-        let albert = Albert::load(&t, &c, vocab_size)?;
+        let max_phonemes = c
+            .num("plbert.max_position_embeddings")?
+            .checked_sub(2)
+            .filter(|&n| n > 0)
+            .ok_or("config.json: plbert.max_position_embeddings must be at least 3")?;
+        let half = hidden / 2;
         let block = |name: &str, (i, o): (usize, usize), up: bool| {
             AdaInResBlock::load(&t, name, (i, o, style), up)
         };
-        let half = hidden / 2;
-        Ok(Self {
-            vocab,
-            bert_encoder: linear(&t, "bert_encoder", hidden, albert.hidden)?,
-            max_phonemes: c.num("plbert.max_position_embeddings")? - 2,
-            albert,
-            durations: DurationEncoder::load(&t, (hidden, style, layers))?,
-            lstm: BiLstm::load(&t, "predictor.lstm", hidden + style, half)?,
-            duration_proj: linear(&t, "predictor.duration_proj.linear_layer", max_dur, hidden)?,
-            shared: BiLstm::load(&t, "predictor.shared", hidden + style, half)?,
-            f0: vec![
+        let (front, decoder) = std::thread::scope(|s| {
+            let dec = s.spawn(|| Decoder::load(&t, &c, (hidden, style), sample_rate));
+            let text = s.spawn(|| TextEncoder::load(&t, &c, (vocab_size, hidden, layers)));
+            let albert = Albert::load(&t, &c, vocab_size)?;
+            let bert_encoder = linear(&t, "bert_encoder", hidden, albert.hidden)?;
+            let durations = DurationEncoder::load(&t, (hidden, style, layers))?;
+            let lstm = BiLstm::load(&t, "predictor.lstm", hidden + style, half)?;
+            let duration_proj =
+                linear(&t, "predictor.duration_proj.linear_layer", max_dur, hidden)?;
+            let shared = BiLstm::load(&t, "predictor.shared", hidden + style, half)?;
+            let f0 = vec![
                 block("predictor.F0.0", (hidden, hidden), false)?,
                 block("predictor.F0.1", (hidden, half), true)?,
                 block("predictor.F0.2", (half, half), false)?,
-            ],
-            n: vec![
+            ];
+            let n = vec![
                 block("predictor.N.0", (hidden, hidden), false)?,
                 block("predictor.N.1", (hidden, half), true)?,
                 block("predictor.N.2", (half, half), false)?,
-            ],
-            f0_proj: Conv1d::load(&t, "predictor.F0_proj", (half, 1), (1, 1))?,
-            n_proj: Conv1d::load(&t, "predictor.N_proj", (half, 1), (1, 1))?,
-            text: TextEncoder::load(&t, &c, (vocab_size, hidden, layers))?,
-            decoder: Decoder::load(&t, &c, (hidden, style), sample_rate)?,
+            ];
+            let f0_proj = Conv1d::load(&t, "predictor.F0_proj", (half, 1), (1, 1))?;
+            let n_proj = Conv1d::load(&t, "predictor.N_proj", (half, 1), (1, 1))?;
+            let text = text
+                .join()
+                .map_err(|_| "kokoro text encoder load panicked".to_string())??;
+            Ok::<_, String>((
+                (
+                    albert,
+                    bert_encoder,
+                    durations,
+                    lstm,
+                    duration_proj,
+                    shared,
+                    f0,
+                    n,
+                    f0_proj,
+                    n_proj,
+                    text,
+                ),
+                dec.join()
+                    .map_err(|_| "kokoro decoder load panicked".to_string())??,
+            ))
+        })?;
+        let (
+            albert,
+            bert_encoder,
+            durations,
+            lstm,
+            duration_proj,
+            shared,
+            f0,
+            n,
+            f0_proj,
+            n_proj,
+            text,
+        ) = front;
+        Ok(Self {
+            vocab,
+            bert_encoder,
+            max_phonemes,
+            albert,
+            durations,
+            lstm,
+            duration_proj,
+            shared,
+            f0,
+            n,
+            f0_proj,
+            n_proj,
+            text,
+            decoder,
             style,
             hidden,
             voices_dir: dir.join("voices"),
@@ -400,5 +490,39 @@ impl TextEncoder {
             });
         }
         self.lstm.forward(&x, tokens)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn voice_discovery_checks_the_config_and_only_regular_checkpoints() {
+        let dir =
+            std::env::temp_dir().join(format!("trit-kokoro-discovery-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let config = dir.join("config.json");
+        fs::write(&config, r#"{"istftnet": {}}"#).unwrap();
+        fs::create_dir(dir.join("a.pth")).unwrap();
+        assert!(!is_kokoro(&dir));
+        assert!(checkpoint(&dir, &super::super::voice_config(&dir).unwrap())
+            .unwrap_err()
+            .contains("no .pth checkpoint"));
+        for name in ["z.pth", "b.pth"] {
+            fs::write(dir.join(name), []).unwrap();
+        }
+        assert_eq!(
+            checkpoint(&dir, &super::super::voice_config(&dir).unwrap()).unwrap(),
+            Some(dir.join("b.pth"))
+        );
+        fs::write(&config, r#"{"note": "istftnet"}"#).unwrap();
+        assert!(!is_kokoro(&dir));
+        fs::write(&config, r#"{"model_type": "vits", "istftnet": {}}"#).unwrap();
+        assert!(checkpoint(&dir, &super::super::voice_config(&dir).unwrap())
+            .unwrap()
+            .is_none());
+        fs::remove_dir_all(dir).unwrap();
     }
 }

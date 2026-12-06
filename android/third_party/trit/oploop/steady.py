@@ -17,8 +17,7 @@ clip, then the tests. With two libraries the processes run in turns (A, B, A, B)
             pause before and after, with noise, moved by 5 ms, 10 % faster and slower.
             Errors against the reference, texts that differ from the plain clip, and time.
   load      the short and the middle clip while N other threads are busy (--loads), with
-            0.5 s between the calls. Do not use more than 16: the computer of the ledger
-            is not stable with every processor busy.
+            0.5 s between the calls. Keep busy threads at or below physical core count.
 """
 
 import json
@@ -34,7 +33,9 @@ sys.path.insert(0, str(ROOT / "bench"))
 RATE = 16000
 
 
-def clips_by_length(np, read_clip, count: int = 400):
+def clips_by_length(count: int = 400):
+    from clip_audio import read_clip
+
     paths = sorted((ROOT / "bench" / "clips" / "clean").glob("*.wav"))[:count]
     clips = [(p, read_clip(p)) for p in paths]
     return sorted(clips, key=lambda c: len(c[1]))
@@ -65,10 +66,8 @@ def variants(np, samples):
 def side(model: str, tests: list[str]) -> None:
     sys.path.insert(0, str(ROOT / "bindings" / "python"))
     import numpy as np
-    import runtimes
 
-    runtimes.np = np
-    from runtimes import edits, read_clip
+    from words import edits
     from whisper_normalizer.english import EnglishTextNormalizer
 
     t0 = time.perf_counter()
@@ -77,7 +76,7 @@ def side(model: str, tests: list[str]) -> None:
     engine = trit.Trit(model)
     load_ms = (time.perf_counter() - t0) * 1000
     normalize = EnglishTextNormalizer()
-    ordered = clips_by_length(np, read_clip)
+    ordered = clips_by_length()
     pick = lambda q: ordered[int(q * (len(ordered) - 1))]
     short, middle, long = pick(0.05), pick(0.5), pick(0.97)
 

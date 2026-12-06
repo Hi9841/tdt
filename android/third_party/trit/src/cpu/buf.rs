@@ -159,8 +159,9 @@ fn stepped(len: usize) -> usize {
 
 impl Buf {
     pub fn into_vec(mut self) -> Vec<f32> {
+        let len = self.len;
         let mut values = std::mem::take(&mut self.data);
-        values.truncate(self.len);
+        values.truncate(len);
         values
     }
 }

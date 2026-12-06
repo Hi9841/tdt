@@ -470,7 +470,7 @@ pub struct HudView {
     copied_key: Option<String>,
     expanded_history_key: Option<String>,
     copied_at: Option<Instant>,
-    injector: PasteInjector,
+    injector: Arc<PasteInjector>,
     selected_model: String,
     stt_engine: EngineSlot,
     panel_motion: Option<PanelMotion>,
@@ -517,6 +517,7 @@ pub struct HudView {
 }
 
 impl HudView {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         hotkey: hotkey::HotkeyBinding,
         stt_engine: EngineSlot,
@@ -524,6 +525,7 @@ impl HudView {
         update: Arc<Mutex<UpdatePhase>>,
         open_panel: bool,
         is_preview: bool,
+        injector: Arc<PasteInjector>,
         cx: &mut Context<Self>,
     ) -> Self {
         let config = settings.get(AppConfig::clone);
@@ -574,7 +576,7 @@ impl HudView {
             pill_hovered: false,
             pill_motion: PillMotion::new(),
             click_dictation: false,
-            injector: PasteInjector::new(),
+            injector,
             selected_model,
             stt_engine,
             panel_motion: None,

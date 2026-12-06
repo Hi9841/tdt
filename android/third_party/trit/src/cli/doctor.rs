@@ -82,7 +82,7 @@ fn models(_: &Parsed) -> Outcome {
 fn doctor(_: &Parsed) -> Outcome {
     println!("version: {}", trit::VERSION);
     println!("{}", cpu_line());
-    println!("gpu: {}", trit::gpu_path());
+    println!("gpu: {}", toon(&trit::gpu_path()));
     let candidates = trit::model_candidates();
     let model = trit::find_model(None);
     match &model {
@@ -97,11 +97,8 @@ fn doctor(_: &Parsed) -> Outcome {
         Some(dir) => println!("voice: ok, {}", toon(&tilde(&dir))),
         None => println!("voice: not found (optional; for `trit speak`)"),
     }
-    for (accent, repo) in trit::PHONEMIZER_FALLBACKS {
-        let found = trit::candidates(repo)
-            .into_iter()
-            .find(|d| trit::is_model(d));
-        match found {
+    for (accent, _) in trit::PHONEMIZER_FALLBACKS {
+        match trit::find_phonemizer_fallback(accent) {
             Some(dir) => println!("phonemizer_fallback_{accent}: ok, {}", toon(&tilde(&dir))),
             None => println!(
                 "phonemizer_fallback_{accent}: not found (optional; Kokoro skips words that no dictionary holds)"
@@ -140,11 +137,14 @@ fn doctor(_: &Parsed) -> Outcome {
     if let Some(problem) = trit::isa_problem() {
         problems.push(problem);
     }
-    if trit::cpu_path() == "scalar" {
-        problems.push(
-            "This CPU has no AVX2; Trit runs on the slow scalar path (expect about 10x slower)"
-                .into(),
-        );
+    if trit::cpu_path().contains("float scalar") {
+        #[cfg(target_arch = "x86_64")]
+        let message =
+            "This CPU is running on the slow scalar path (no AVX2 or forced via TRIT_ISA=scalar; expect about 10x slower)";
+        #[cfg(not(target_arch = "x86_64"))]
+        let message =
+            "Trit is running on the slow scalar path (check TRIT_ISA; expect about 10x slower)";
+        problems.push(message.into());
     }
     if problems.is_empty() {
         println!("problems: 0, ready");
