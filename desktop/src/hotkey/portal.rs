@@ -1,17 +1,26 @@
+use super::gnome::GnomeShortcut;
 use super::linux::{HotkeyAction, APP_ID};
+use super::press::{PortalEvent, PortalPressState};
 use async_channel::{Receiver, Sender};
 use futures_lite::{future, StreamExt};
 use serde::Serialize;
-use std::{collections::HashMap, io, thread, time::Duration};
+use std::{
+    collections::HashMap,
+    io, thread,
+    time::{Duration, Instant},
+};
 use zbus::{
+    proxy::CacheProperties,
     zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Str},
-    Proxy,
+    Connection, Proxy,
 };
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
 const DESKTOP_PATH: &str = "/org/freedesktop/portal/desktop";
 const SHORTCUTS: &str = "org.freedesktop.portal.GlobalShortcuts";
 const DICTATION: &str = "toggle-dictation";
+/// Default shortcut in XDG shortcuts-spec format (`Ctrl+;`, matching Windows).
+const PREFERRED_TRIGGER: &str = "CTRL+semicolon";
 
 type Options = HashMap<String, OwnedValue>;
 type Shortcuts = Vec<(String, Options)>;
@@ -19,6 +28,11 @@ type Shortcuts = Vec<(String, Options)>;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShortcutStatus {
     Checking,
+    /// Direct GNOME custom keybinding via `gsettings` (in-app capture).
+    Gnome {
+        binding: Option<GnomeShortcut>,
+        error: Option<String>,
+    },
     Ready,
     Setting,
     Registered {
@@ -29,18 +43,20 @@ pub enum ShortcutStatus {
     Unavailable,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum ShortcutRequest {
     Set,
     Change,
     Disable,
+    SetGnome(GnomeShortcut),
+    DisableGnome,
 }
 
 pub(super) fn start(
     events: Sender<HotkeyAction>,
     restore: bool,
 ) -> io::Result<Sender<ShortcutRequest>> {
-    let (requests, receiver) = async_channel::bounded(1);
+    let (requests, receiver) = async_channel::bounded(4);
     thread::Builder::new()
         .name("tdt-shortcut-portal".into())
         .spawn(move || {
@@ -59,6 +75,24 @@ pub(super) fn start(
     Ok(requests)
 }
 
+async fn proxy_no_cache<P>(
+    connection: &Connection,
+    path: P,
+    interface: &'static str,
+) -> zbus::Result<Proxy<'static>>
+where
+    P: TryInto<zbus::zvariant::ObjectPath<'static>>,
+    P::Error: Into<zbus::Error>,
+{
+    zbus::proxy::Builder::<Proxy<'static>>::new(connection)
+        .destination(DESTINATION)?
+        .path(path)?
+        .interface(interface)?
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+}
+
 async fn run(
     events: &Sender<HotkeyAction>,
     requests: &Receiver<ShortcutRequest>,
@@ -68,23 +102,40 @@ async fn run(
         .method_timeout(Duration::from_secs(5))
         .build()
         .await?;
-    let registry = Proxy::new(
+    // Registering lets unsandboxed host apps get an app ID for portals. Ignore
+    // errors here: sandboxed apps, older portals, or already-identified systemd
+    // units still work without Register, and CreateSession reports if app ID is missing.
+    if let Ok(registry) = proxy_no_cache(
         &connection,
-        DESTINATION,
         DESKTOP_PATH,
         "org.freedesktop.host.portal.Registry",
     )
-    .await?;
-    let _: () = registry.call("Register", &(APP_ID, Options::new())).await?;
-    let portal = Proxy::new(&connection, DESTINATION, DESKTOP_PATH, SHORTCUTS).await?;
+    .await
+    {
+        if let Err(error) = registry
+            .call::<_, _, ()>("Register", &(APP_ID, Options::new()))
+            .await
+        {
+            voice_stt_desktop::log::note(&format!(
+                "Shortcut portal app registration skipped: {error}"
+            ));
+        }
+    }
+    let portal = proxy_no_cache(&connection, DESKTOP_PATH, SHORTCUTS).await?;
     let can_change = portal.get_property::<u32>("version").await? >= 2;
 
     if !restore {
         publish(events, ShortcutStatus::Ready).await;
     }
     for attempt in 1.. {
-        if !restore && requests.recv().await.is_err() {
-            break;
+        if !restore {
+            loop {
+                match requests.recv().await {
+                    Ok(ShortcutRequest::Set) => break,
+                    Ok(_) => {}
+                    Err(_) => return Ok(()),
+                }
+            }
         }
         restore = false;
         publish(events, ShortcutStatus::Setting).await;
@@ -106,20 +157,18 @@ async fn run(
             Ok(path) => OwnedObjectPath::try_from(path)?,
             Err(_) => OwnedObjectPath::try_from(handle)?,
         };
-        let session = Proxy::new(
-            &connection,
-            DESTINATION,
-            path.clone(),
-            "org.freedesktop.portal.Session",
-        )
-        .await?;
+        let session =
+            proxy_no_cache(&connection, path.clone(), "org.freedesktop.portal.Session").await?;
         let mut signals = portal.receive_all_signals().await?;
         let mut closed = session.receive_signal("Closed").await?;
         let token = format!("tdt_bind_{attempt}");
         let options = Options::from([string_option("handle_token", token.clone())]);
         let shortcuts = [(
             DICTATION,
-            Options::from([string_option("description", "Start or stop dictation")]),
+            Options::from([
+                string_option("description", "Start or stop dictation"),
+                string_option("preferred_trigger", PREFERRED_TRIGGER),
+            ]),
         )];
         let arguments = (&path, shortcuts, "", &options);
         let binding = future::or(
@@ -153,7 +202,7 @@ async fn run(
             .unwrap_or_default();
         let mut can_change = can_change;
         let mut trigger = trigger_description(&shortcuts);
-        let mut pressed = false;
+        let mut press = PortalPressState::default();
         publish(
             events,
             ShortcutStatus::Registered {
@@ -199,7 +248,7 @@ async fn run(
                     }
                 }
                 Event::Command(Ok(ShortcutRequest::Disable)) => {
-                    session.call::<_, _, ()>("Close", &()).await?;
+                    let _ = session.call::<_, _, ()>("Close", &()).await;
                     publish(events, ShortcutStatus::Ready).await;
                     break;
                 }
@@ -209,22 +258,43 @@ async fn run(
                     let header = signal.header();
                     match header.member().map(|member| member.as_str()) {
                         Some(member @ ("Activated" | "Deactivated")) => {
-                            let (handle, id, _, _): (OwnedObjectPath, String, u64, Options) =
-                                signal.body().deserialize()?;
+                            let Ok((handle, id, _, _)) =
+                                signal
+                                    .body()
+                                    .deserialize::<(OwnedObjectPath, String, u64, Options)>()
+                            else {
+                                voice_stt_desktop::log::note(
+                                    "Ignored unexpected shortcut portal activation payload.",
+                                );
+                                continue;
+                            };
                             if handle == path && id == DICTATION {
-                                let active = member == "Activated";
-                                if active && !pressed {
-                                    let _ = events.send(HotkeyAction::Toggle).await;
+                                let now = Instant::now();
+                                let action = if member == "Activated" {
+                                    press.on_activated(now)
+                                } else {
+                                    press.on_deactivated(now)
+                                };
+                                match action {
+                                    Some(PortalEvent::Toggle) => {
+                                        let _ = events.send(HotkeyAction::Toggle).await;
+                                    }
+                                    Some(PortalEvent::Stop) => {
+                                        let _ = events.send(HotkeyAction::Stop).await;
+                                    }
+                                    None => {}
                                 }
-                                pressed = active;
                             }
                         }
                         Some("ShortcutsChanged") => {
-                            let (handle, shortcuts): (OwnedObjectPath, Shortcuts) =
-                                signal.body().deserialize()?;
+                            let Ok((handle, shortcuts)) =
+                                signal.body().deserialize::<(OwnedObjectPath, Shortcuts)>()
+                            else {
+                                continue;
+                            };
                             if handle == path {
                                 trigger = trigger_description(&shortcuts);
-                                pressed = false;
+                                press.reset();
                                 publish(
                                     events,
                                     ShortcutStatus::Registered {
@@ -265,13 +335,8 @@ async fn request(
         .trim_start_matches(':')
         .replace('.', "_");
     let path = OwnedObjectPath::try_from(format!("{DESKTOP_PATH}/request/{sender}/{token}"))?;
-    let request = Proxy::new(
-        connection,
-        DESTINATION,
-        path.clone(),
-        "org.freedesktop.portal.Request",
-    )
-    .await?;
+    let request =
+        proxy_no_cache(connection, path.clone(), "org.freedesktop.portal.Request").await?;
     let mut responses = request.receive_signal("Response").await?;
     let handle: OwnedObjectPath = portal.call(method, body).await?;
     if handle != path {

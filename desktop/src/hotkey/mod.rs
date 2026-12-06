@@ -7,6 +7,11 @@ pub use hook::{
     HotkeyBinding, HotkeyListener,
 };
 
+#[cfg(any(target_os = "linux", test))]
+pub mod gnome;
+#[cfg(any(target_os = "linux", test))]
+mod press;
+
 #[cfg(target_os = "linux")]
 mod linux;
 #[cfg(target_os = "linux")]

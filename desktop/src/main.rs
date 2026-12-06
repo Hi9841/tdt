@@ -180,6 +180,10 @@ fn main() {
     );
 
     let update_state = Arc::new(Mutex::new(UpdatePhase::Idle));
+    #[cfg(target_os = "linux")]
+    let restart_exe: Arc<Mutex<Option<std::path::PathBuf>>> = Arc::new(Mutex::new(None));
+    #[cfg(target_os = "linux")]
+    let restart_for_loop = Arc::clone(&restart_exe);
     let live = if is_preview {
         Live::default()
     } else {
@@ -278,7 +282,6 @@ fn main() {
 
         let settings_loop = settings.clone();
         let update_for_view = Arc::clone(&update_state);
-        #[cfg(windows)]
         let update_for_loop = Arc::clone(&update_state);
 
         // The panel is open from the start for `VOICE_STT_OPEN_PANEL` and the
@@ -356,8 +359,9 @@ fn main() {
                 let window_handle = window.window_handle();
                 #[cfg(windows)]
                 let settings = settings_loop.clone();
-                #[cfg(windows)]
                 let update_phase = Arc::clone(&update_for_loop);
+                #[cfg(target_os = "linux")]
+                let restart_target = Arc::clone(&restart_for_loop);
                 let mut dictation = dictation.take().expect("GPUI opens the window once");
 
                 cx.spawn(async move |this, cx| {
@@ -572,6 +576,16 @@ fn main() {
                         }
                         #[cfg(target_os = "linux")]
                         {
+                            let ready_exe = match &*update_phase.lock() {
+                                UpdatePhase::ReadyToRestart(exe) => Some(exe.clone()),
+                                _ => None,
+                            };
+                            if let Some(exe) = ready_exe {
+                                *restart_target.lock() = Some(exe);
+                                let _ = this.update(cx, |_, cx| cx.quit());
+                                dictation.quit();
+                                break;
+                            }
                             let Ok(rest) = this.update(cx, |view, cx| view.tick(cx)) else {
                                 dictation.quit();
                                 break;
@@ -642,6 +656,14 @@ fn main() {
     });
     drop(_hotkey_guard);
     drop(_instance);
+    #[cfg(target_os = "linux")]
+    if let Some(exe) = restart_exe.lock().take() {
+        let _ = std::process::Command::new(&exe)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
     exit_now(0);
 }
 
@@ -664,7 +686,6 @@ impl Live {
         // Task Scheduler calls are slow enough to delay the first window.
         #[cfg(windows)]
         std::thread::spawn(autostart::refresh_if_enabled);
-        #[cfg(windows)]
         update::remove_downloaded_setups();
 
         // Open the microphone before the window. Doing it on the GPUI executor

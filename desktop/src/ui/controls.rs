@@ -313,9 +313,9 @@ pub fn progress_bar(id: &'static str, done: u64, total: u64) -> ProgressBar {
     ProgressBar::new(id, fraction)
 }
 
-/// Flat keycaps, one for each key of `hotkey`.
-pub fn shortcut_keys(hotkey: crate::hotkey::HotkeyBinding) -> AnyElement {
-    let keys = hotkey.key_labels().into_iter().map(|key| {
+/// Flat keycaps, one for each label.
+pub fn keycap_row(keys: impl IntoIterator<Item = String>) -> AnyElement {
+    let keys = keys.into_iter().map(|key| {
         div()
             .flex()
             .flex_none()
@@ -336,4 +336,9 @@ pub fn shortcut_keys(hotkey: crate::hotkey::HotkeyBinding) -> AnyElement {
         .gap(px(4.0))
         .children(keys)
         .into_any_element()
+}
+
+/// Flat keycaps, one for each key of `hotkey`.
+pub fn shortcut_keys(hotkey: crate::hotkey::HotkeyBinding) -> AnyElement {
+    keycap_row(hotkey.key_labels())
 }

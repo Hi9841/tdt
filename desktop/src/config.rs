@@ -103,7 +103,7 @@ impl Default for AppConfig {
         Self {
             auto_paste: cfg!(windows),
             remove_fillers: true,
-            check_updates: cfg!(windows),
+            check_updates: true,
             hotkey: crate::hotkey::HotkeyBinding::DEFAULT.display(),
             #[cfg(target_os = "linux")]
             desktop_shortcut_enabled: false,

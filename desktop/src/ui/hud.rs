@@ -814,7 +814,6 @@ impl HudView {
         update::check(&self.update, kind, auto_checks);
     }
 
-    #[cfg(windows)]
     fn install_update(&self) {
         if self.preview {
             return;
@@ -1529,26 +1528,34 @@ impl HudView {
     #[cfg(target_os = "linux")]
     pub fn desktop_shortcut_changed(&mut self, status: hotkey::ShortcutStatus) {
         use hotkey::ShortcutStatus;
-        let enabled = match &status {
-            ShortcutStatus::Registered { .. } => Some(true),
-            ShortcutStatus::Ready => Some(false),
-            _ => None,
-        };
-        if let Some(enabled) = enabled {
-            if enabled != self.settings.get(|config| config.desktop_shortcut_enabled) {
-                if let Err(error) = self
-                    .settings
-                    .update(|config| config.desktop_shortcut_enabled = enabled)
-                {
-                    voice_stt_desktop::log::note(&format!(
-                        "Could not save the desktop shortcut preference: {error}"
-                    ));
-                    self.settings_error = Some(
-                        "TDT could not save whether to reconnect the desktop shortcut on startup."
-                            .into(),
-                    );
+        match &status {
+            ShortcutStatus::Gnome {
+                binding: Some(binding),
+                ..
+            } => {
+                let label = binding.display();
+                if label != self.settings.get(|config| config.hotkey.clone()) {
+                    let _ = self.settings.update(|config| config.hotkey = label.clone());
                 }
             }
+            ShortcutStatus::Registered { .. } | ShortcutStatus::Ready => {
+                let enabled = matches!(status, ShortcutStatus::Registered { .. });
+                if enabled != self.settings.get(|config| config.desktop_shortcut_enabled) {
+                    if let Err(error) = self
+                        .settings
+                        .update(|config| config.desktop_shortcut_enabled = enabled)
+                    {
+                        voice_stt_desktop::log::note(&format!(
+                            "Could not save the desktop shortcut preference: {error}"
+                        ));
+                        self.settings_error = Some(
+                            "TDT could not save whether to reconnect the desktop shortcut on startup."
+                                .into(),
+                        );
+                    }
+                }
+            }
+            _ => {}
         }
         self.desktop_shortcut = status;
     }
@@ -1556,10 +1563,77 @@ impl HudView {
     #[cfg(target_os = "linux")]
     fn desktop_shortcut_row(&self, cx: &mut Context<Self>) -> AnyElement {
         use hotkey::{ShortcutRequest, ShortcutStatus};
+        if let ShortcutStatus::Gnome { binding, .. } = &self.desktop_shortcut {
+            let capturing = self.hotkey_capturing;
+            let subtitle = if capturing {
+                "Press keys. Esc cancels.".to_string()
+            } else if binding.is_some() {
+                "Tap to start and stop.".to_string()
+            } else {
+                "No shortcut set. Click Set shortcut, then press keys.".to_string()
+            };
+            let controls = div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .when(capturing, |row| {
+                    row.child(
+                        div()
+                            .text_size(px(TYPE_META))
+                            .text_color(text())
+                            .child("Press keys"),
+                    )
+                })
+                .when(!capturing, |row| {
+                    row.when_some(binding.clone(), |row, shortcut| {
+                        row.child(controls::keycap_row(shortcut.key_labels()))
+                    })
+                })
+                .child(
+                    controls::secondary_button(
+                        "hotkey_bind_btn",
+                        if capturing {
+                            "Cancel"
+                        } else if binding.is_some() {
+                            "Change"
+                        } else {
+                            "Set shortcut"
+                        },
+                    )
+                    .disabled(self.preview)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_hotkey_capture();
+                        window.focus(&this.panel_focus, cx);
+                        cx.notify();
+                    })),
+                )
+                .when(!capturing && binding.is_some(), |row| {
+                    row.child(
+                        controls::secondary_button("disable_linux_shortcut", "Turn off")
+                            .disabled(self.preview)
+                            .on_click(|_, _, _| {
+                                hotkey::request_shortcut(ShortcutRequest::DisableGnome);
+                            }),
+                    )
+                });
+            return controls::line_row("Shortcut", subtitle, controls.into_any_element())
+                .on_click(
+                    "hotkey_row",
+                    cx.listener(|this, _, window, cx| {
+                        if !this.preview {
+                            this.toggle_hotkey_capture();
+                            window.focus(&this.panel_focus, cx);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .into_any_element();
+        }
         let (subtitle, button) = match &self.desktop_shortcut {
             ShortcutStatus::Checking => ("Checking desktop shortcut support.".into(), None),
+            ShortcutStatus::Gnome { .. } => unreachable!(),
             ShortcutStatus::Ready => (
-                "Press once to start dictation and again to stop.".into(),
+                "Tap to toggle. Hold to talk.".into(),
                 Some(("Set shortcut", ShortcutRequest::Set)),
             ),
             ShortcutStatus::Setting => (
@@ -1572,7 +1646,7 @@ impl HudView {
             } => (
                 match (trigger, can_change) {
                     (Some(label), true) => {
-                        format!("{label}. Press once to start and again to stop.")
+                        format!("{label}. Tap to toggle. Hold to talk.")
                     }
                     (Some(label), false) => {
                         format!("{label}. Change it in system keyboard settings.")
@@ -1603,7 +1677,7 @@ impl HudView {
                     controls::secondary_button("linux_shortcut", label)
                         .disabled(self.preview)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if hotkey::request_shortcut(request)
+                            if hotkey::request_shortcut(request.clone())
                                 && matches!(request, ShortcutRequest::Set)
                             {
                                 this.desktop_shortcut = ShortcutStatus::Setting;
@@ -2078,6 +2152,9 @@ impl HudView {
             .when(cfg!(windows), |tip| {
                 tip.child(controls::shortcut_keys(self.hotkey))
             })
+            .when_some(self.linux_shortcut_labels(), |tip, labels| {
+                tip.child(controls::keycap_row(labels))
+            })
             .child(
                 div()
                     .id("open_settings_btn")
@@ -2263,6 +2340,30 @@ impl HudView {
             .rounded(r_window())
             .overflow_hidden()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                #[cfg(target_os = "linux")]
+                if this.hotkey_capturing && event.keystroke.key != "escape" {
+                    let mods = event.keystroke.modifiers;
+                    match hotkey::gnome::GnomeShortcut::from_gpui_keystroke(
+                        mods.control,
+                        mods.alt,
+                        mods.shift,
+                        mods.platform,
+                        &event.keystroke.key,
+                    ) {
+                        hotkey::gnome::KeyCapture::ModifierOnly => {}
+                        hotkey::gnome::KeyCapture::Valid(binding) => {
+                            this.hotkey_capturing = false;
+                            hotkey::request_shortcut(hotkey::ShortcutRequest::SetGnome(binding));
+                            cx.notify();
+                        }
+                        hotkey::gnome::KeyCapture::Invalid => {
+                            this.hotkey_capturing = false;
+                            cx.notify();
+                        }
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
                 if event.keystroke.key == "tab" && !this.hotkey_capturing {
                     if event.keystroke.modifiers.shift {
                         window.focus_prev(cx);
@@ -2350,6 +2451,8 @@ impl HudView {
                     .child(div().text_size(px(TYPE_DESC)).text_color(muted()).child(
                         if cfg!(windows) {
                             format!("Press or hold {} to talk.", self.hotkey.display())
+                        } else if let Some(labels) = self.linux_shortcut_labels() {
+                            format!("Press {} to talk.", labels.join("+"))
                         } else {
                             "Click the pill or use your desktop shortcut to talk.".into()
                         },
@@ -2746,7 +2849,7 @@ impl HudView {
             ),
             UpdatePhase::Available(release) => (
                 format!("Version {} is ready. You have {current}.", release.version),
-                if cfg!(windows) {
+                if release_can_install(release) {
                     "Update now"
                 } else {
                     "Get packages"
@@ -2765,6 +2868,10 @@ impl HudView {
                 "Installing. TDT opens again in a moment.".to_string(),
                 "Restarting".to_string(),
             ),
+            #[cfg(target_os = "linux")]
+            UpdatePhase::ReadyToRestart(_) => {
+                ("Restarting TDT...".to_string(), "Restarting".to_string())
+            }
             UpdatePhase::Failed(error) => (clip_text(error, 48), "Try again".to_string()),
         };
         let update_btn = if matches!(phase, UpdatePhase::Available(_)) {
@@ -2773,10 +2880,7 @@ impl HudView {
             controls::secondary_button("check_updates_btn", update_action)
         };
         let update_btn = update_btn
-            .loading(matches!(
-                phase,
-                UpdatePhase::Checking | UpdatePhase::Installing
-            ))
+            .loading(phase.is_loading())
             .disabled(phase.is_busy())
             .on_click(cx.listener(move |this, _, _, cx| {
                 let phase = this.update.lock().clone();
@@ -2786,7 +2890,11 @@ impl HudView {
                     #[cfg(target_os = "linux")]
                     UpdatePhase::Available(release) => {
                         if !this.preview {
-                            cx.open_url(release.downloads_url());
+                            if release.can_install() {
+                                this.install_update();
+                            } else {
+                                cx.open_url(release.downloads_url());
+                            }
                         }
                     }
                     phase if !phase.is_busy() => this.check_for_update(CheckKind::Manual),
@@ -3061,13 +3169,37 @@ impl HudView {
         #[cfg(windows)]
         let dictation = dictation.child(hotkey_row).child(auto_paste_row);
         #[cfg(target_os = "linux")]
-        let dictation = dictation.child(self.desktop_shortcut_row(cx)).when(
-            !matches!(self.desktop_shortcut, hotkey::ShortcutStatus::Registered { trigger: Some(_), .. }),
-            |card| card.note(inset(InlineMessage::new(
-                Severity::Info,
-                "For a manual shortcut, bind tdt --toggle in system keyboard settings. If you use the portable archive, use the full path to tdt.",
-            ).into_any_element())),
-        );
+        let gnome_shortcut_error = match &self.desktop_shortcut {
+            hotkey::ShortcutStatus::Gnome { error, .. } => error.clone(),
+            _ => None,
+        };
+        #[cfg(target_os = "linux")]
+        let dictation = dictation
+            .child(self.desktop_shortcut_row(cx))
+            .when_some(gnome_shortcut_error, |card, error| {
+                card.note(inset(
+                    InlineMessage::new(Severity::Danger, error).into_any_element(),
+                ))
+            })
+            .when(
+                !matches!(
+                    self.desktop_shortcut,
+                    hotkey::ShortcutStatus::Gnome { .. }
+                        | hotkey::ShortcutStatus::Registered {
+                            trigger: Some(_),
+                            ..
+                        }
+                ),
+                |card| {
+                    card.note(inset(
+                        InlineMessage::new(
+                            Severity::Info,
+                            "For a manual shortcut, bind tdt --toggle in system keyboard settings. If you use the portable archive, use the full path to tdt.",
+                        )
+                        .into_any_element(),
+                    ))
+                },
+            );
         div()
             .flex()
             .flex_col()
@@ -3125,6 +3257,27 @@ impl HudView {
             })
             .into_any_element()
     }
+    fn linux_shortcut_labels(&self) -> Option<Vec<String>> {
+        #[cfg(target_os = "linux")]
+        if let hotkey::ShortcutStatus::Gnome {
+            binding: Some(binding),
+            ..
+        } = &self.desktop_shortcut
+        {
+            return Some(binding.key_labels());
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+fn release_can_install(_: &update::Release) -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn release_can_install(release: &update::Release) -> bool {
+    release.can_install()
 }
 
 fn gpu_row_subtitle(

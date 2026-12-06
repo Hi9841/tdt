@@ -1,3 +1,4 @@
+use super::gnome;
 use super::portal::{self, ShortcutRequest, ShortcutStatus};
 use async_channel::{Receiver, Sender};
 use parking_lot::Mutex;
@@ -175,11 +176,11 @@ impl HotkeyListener {
                 }
             })
             .map_err(|error| error.to_string())?;
-        match portal::start(sender.clone(), restore_shortcut) {
-            Ok(portal) => *PORTAL.lock() = Some(portal),
+        match start_shortcut_backend(sender.clone(), restore_shortcut) {
+            Ok(backend) => *PORTAL.lock() = Some(backend),
             Err(error) => {
                 voice_stt_desktop::log::note(&format!(
-                    "Could not start the shortcut portal: {error}"
+                    "Could not start the shortcut backend: {error}"
                 ));
                 let _ = sender.try_send(HotkeyAction::ShortcutStatus(ShortcutStatus::Unavailable));
             }
@@ -187,6 +188,78 @@ impl HotkeyListener {
         *EVENTS.lock() = Some(sender);
         Ok((Self, receiver))
     }
+}
+
+fn start_shortcut_backend(
+    events: Sender<HotkeyAction>,
+    restore_shortcut: bool,
+) -> io::Result<Sender<ShortcutRequest>> {
+    if gnome::is_available() {
+        let (requests, receiver) = async_channel::bounded(4);
+        std::thread::Builder::new()
+            .name("tdt-gnome-shortcuts".into())
+            .spawn(move || {
+                let (mut current, initial_error) = match gnome::read_current() {
+                    Ok(binding) => (binding, None),
+                    Err(error) => {
+                        voice_stt_desktop::log::note(&format!(
+                            "Could not read GNOME shortcut: {error}"
+                        ));
+                        (None, Some(error))
+                    }
+                };
+                if events
+                    .send_blocking(HotkeyAction::ShortcutStatus(ShortcutStatus::Gnome {
+                        binding: current.clone(),
+                        error: initial_error,
+                    }))
+                    .is_err()
+                {
+                    return;
+                }
+                while let Ok(request) = receiver.recv_blocking() {
+                    let error = match request {
+                        ShortcutRequest::SetGnome(binding) => match gnome::apply_shortcut(&binding)
+                        {
+                            Ok(()) => {
+                                current = Some(binding);
+                                None
+                            }
+                            Err(error) => {
+                                voice_stt_desktop::log::note(&format!(
+                                    "Could not set GNOME shortcut: {error}"
+                                ));
+                                Some(error)
+                            }
+                        },
+                        ShortcutRequest::DisableGnome => match gnome::disable_shortcut() {
+                            Ok(()) => {
+                                current = None;
+                                None
+                            }
+                            Err(error) => {
+                                voice_stt_desktop::log::note(&format!(
+                                    "Could not disable GNOME shortcut: {error}"
+                                ));
+                                Some(error)
+                            }
+                        },
+                        _ => continue,
+                    };
+                    if events
+                        .send_blocking(HotkeyAction::ShortcutStatus(ShortcutStatus::Gnome {
+                            binding: current.clone(),
+                            error,
+                        }))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })?;
+        return Ok(requests);
+    }
+    portal::start(events, restore_shortcut)
 }
 
 impl Drop for HotkeyListener {

@@ -1,15 +1,14 @@
-//! Check GitHub for updates. Windows installs a verified setup; Linux opens
-//! the release so the user can upgrade with their package manager.
+//! Check GitHub for updates. Windows installs a verified setup; Linux
+//! downloads and verifies the matching package (RPM, DEB, Arch, or portable
+//! archive) and installs it in-app, falling back to the release page when no
+//! supported package manager or privilege helper is present.
 
-#[cfg(windows)]
 use std::io::{Read, Write};
-#[cfg(windows)]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-#[cfg(windows)]
 use sha2::Digest;
 
 /// Fixed at compile time, so a release build cannot be redirected at runtime.
@@ -32,18 +31,56 @@ pub enum UpdatePhase {
         done: u64,
         total: u64,
     },
-    /// Setup is running. TDT quits so that setup can replace it.
+    /// Setup or package installer is running. On Windows TDT quits immediately
+    /// so Setup can replace TDT.exe; on Linux TDT waits for the installer to
+    /// finish so a cancelled password prompt keeps the app open.
     Installing,
+    /// Linux update finished installing; the main loop releases the instance
+    /// lock and starts the new binary.
+    #[cfg(target_os = "linux")]
+    ReadyToRestart(PathBuf),
     Failed(String),
 }
 
 impl UpdatePhase {
     pub fn is_busy(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::ReadyToRestart(_)) {
+            return true;
+        }
         matches!(
             self,
             Self::Checking | Self::Downloading { .. } | Self::Installing
         )
     }
+
+    pub fn is_loading(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if matches!(self, Self::ReadyToRestart(_)) {
+            return true;
+        }
+        matches!(self, Self::Checking | Self::Installing)
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LinuxInstallKind {
+    Rpm,
+    Deb,
+    Pacman,
+    Portable(PathBuf),
+    BrowserOnly,
+}
+
+#[cfg(any(target_os = "linux", test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LinuxPackage {
+    pub url: String,
+    pub size: u64,
+    /// Lowercase 64-character hex SHA-256 from GitHub's asset digest.
+    pub sha256: String,
+    pub kind: LinuxInstallKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -55,6 +92,8 @@ pub struct Release {
     /// Lowercase hex. A release without one is never offered.
     #[cfg(windows)]
     sha256: String,
+    #[cfg(any(target_os = "linux", test))]
+    package: Option<LinuxPackage>,
 }
 
 impl Release {
@@ -67,6 +106,8 @@ impl Release {
             size: 7_900_000,
             #[cfg(windows)]
             sha256: String::new(),
+            #[cfg(any(target_os = "linux", test))]
+            package: None,
         }
     }
 
@@ -74,28 +115,34 @@ impl Release {
     pub fn downloads_url(&self) -> &str {
         &self.url
     }
+
+    #[cfg(target_os = "linux")]
+    pub fn can_install(&self) -> bool {
+        self.package.is_some()
+    }
 }
 
 #[derive(serde::Deserialize)]
 struct GitHubRelease {
     tag_name: String,
     assets: Vec<GitHubAsset>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
+    #[serde(default)]
     draft: bool,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
+    #[serde(default)]
     prerelease: bool,
 }
 
 #[derive(serde::Deserialize)]
 struct GitHubAsset {
     name: String,
-    #[cfg(windows)]
     browser_download_url: String,
     size: u64,
     /// `sha256:<hex>`, which GitHub computes for each uploaded asset.
-    #[cfg(windows)]
     digest: Option<String>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", test))]
+    #[serde(default)]
     state: String,
 }
 
@@ -160,6 +207,7 @@ pub fn check(cell: &Arc<Mutex<UpdatePhase>>, kind: CheckKind, auto_checks: bool)
         }
         std::mem::replace(&mut *phase, UpdatePhase::Checking)
     };
+    crate::hotkey::wake_loop();
     let cell = Arc::clone(cell);
     std::thread::spawn(move || {
         let next = match latest_release() {
@@ -174,6 +222,7 @@ pub fn check(cell: &Arc<Mutex<UpdatePhase>>, kind: CheckKind, auto_checks: bool)
             }
         };
         *cell.lock() = next;
+        crate::hotkey::wake_loop();
     });
 }
 
@@ -193,9 +242,10 @@ pub fn install(cell: &Arc<Mutex<UpdatePhase>>) {
         };
         release
     };
+    crate::hotkey::wake_loop();
     let cell = Arc::clone(cell);
     std::thread::spawn(move || {
-        let result = download(&release, |done| {
+        let result = download_windows(&release, |done| {
             *cell.lock() = UpdatePhase::Downloading {
                 done,
                 total: release.size,
@@ -212,6 +262,61 @@ pub fn install(cell: &Arc<Mutex<UpdatePhase>>) {
             Ok(()) => UpdatePhase::Installing,
             Err(error) => UpdatePhase::Failed(error),
         };
+        crate::hotkey::wake_loop();
+    });
+}
+
+/// Downloads, verifies, and installs the matching Linux package on a new thread.
+#[cfg(target_os = "linux")]
+pub fn install(cell: &Arc<Mutex<UpdatePhase>>) {
+    let (release, pkg) = {
+        let mut phase = cell.lock();
+        let UpdatePhase::Available(release) = &*phase else {
+            return;
+        };
+        let Some(pkg) = release.package.clone() else {
+            return;
+        };
+        let release = release.clone();
+        *phase = UpdatePhase::Downloading {
+            done: 0,
+            total: pkg.size,
+        };
+        (release, pkg)
+    };
+    crate::hotkey::wake_loop();
+    let cell = Arc::clone(cell);
+    std::thread::spawn(move || {
+        let mut last_wake = Instant::now();
+        let downloaded = download_linux(&release.version, &pkg, |done| {
+            *cell.lock() = UpdatePhase::Downloading {
+                done,
+                total: pkg.size,
+            };
+            if last_wake.elapsed() >= Duration::from_millis(100) {
+                crate::hotkey::wake_loop();
+                last_wake = Instant::now();
+            }
+        });
+        let (stage_dir, file_path) = match downloaded {
+            Ok(paths) => paths,
+            Err(error) => {
+                *cell.lock() = UpdatePhase::Failed(error);
+                crate::hotkey::wake_loop();
+                return;
+            }
+        };
+        *cell.lock() = UpdatePhase::Installing;
+        crate::hotkey::wake_loop();
+
+        let next = match apply_linux_package(&pkg.kind, &file_path) {
+            LinuxInstallOutcome::Installed(exe) => UpdatePhase::ReadyToRestart(exe),
+            LinuxInstallOutcome::Cancelled => UpdatePhase::Available(release),
+            LinuxInstallOutcome::Failed(error) => UpdatePhase::Failed(error),
+        };
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        *cell.lock() = next;
+        crate::hotkey::wake_loop();
     });
 }
 
@@ -242,6 +347,13 @@ fn fetch_releases(endpoint: &str) -> Result<Option<ureq::Response>, String> {
     }
 }
 
+fn parse_sha256_digest(digest: Option<&str>) -> Option<String> {
+    digest
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .filter(|hex| hex.len() == 64 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(str::to_ascii_lowercase)
+}
+
 #[cfg(windows)]
 fn latest_release() -> Result<Option<Release>, String> {
     let Some(response) = fetch_releases("/latest")? else {
@@ -259,13 +371,7 @@ fn latest_release() -> Result<Option<Release>, String> {
         return Ok(None);
     };
     // No digest, no install: size and the MZ header prove nothing.
-    let Some(sha256) = asset
-        .digest
-        .as_deref()
-        .and_then(|d| d.strip_prefix("sha256:"))
-        .filter(|hex| hex.len() == 64)
-        .map(str::to_ascii_lowercase)
-    else {
+    let Some(sha256) = parse_sha256_digest(asset.digest.as_deref()) else {
         return Err("GitHub did not send the update's checksum. Try again later.".into());
     };
     Ok(Some(Release {
@@ -273,6 +379,8 @@ fn latest_release() -> Result<Option<Release>, String> {
         url: asset.browser_download_url,
         size: asset.size,
         sha256,
+        #[cfg(test)]
+        package: None,
     }))
 }
 
@@ -283,11 +391,30 @@ fn latest_release() -> Result<Option<Release>, String> {
         .transpose()
         .map_err(|_| "GitHub sent an unexpected answer.")?
         .unwrap_or_default();
-    linux_release(releases, current_version())
+    let kind = detect_linux_install_kind();
+    linux_release(releases, current_version(), std::env::consts::ARCH, &kind)
 }
 
-#[cfg(target_os = "linux")]
-fn linux_release(releases: Vec<GitHubRelease>, current: &str) -> Result<Option<Release>, String> {
+#[cfg(any(target_os = "linux", test))]
+fn linux_asset_name(number: &str, arch: &str, kind: &LinuxInstallKind) -> Option<String> {
+    match kind {
+        LinuxInstallKind::Rpm if arch == "x86_64" => Some(format!("tdt-{number}-1.x86_64.rpm")),
+        LinuxInstallKind::Deb if arch == "x86_64" => Some(format!("tdt_{number}-1_amd64.deb")),
+        LinuxInstallKind::Pacman if arch == "x86_64" => {
+            Some(format!("tdt-{number}-1-x86_64.pkg.tar.zst"))
+        }
+        LinuxInstallKind::Portable(_) => Some(format!("tdt-{number}-linux-{arch}.tar.gz")),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn linux_release(
+    releases: Vec<GitHubRelease>,
+    current: &str,
+    arch: &str,
+    kind: &LinuxInstallKind,
+) -> Result<Option<Release>, String> {
     fn version(raw: &str) -> Option<[u64; 3]> {
         let mut parts = raw.split('.');
         let mut numbers = [0; 3];
@@ -309,37 +436,59 @@ fn linux_release(releases: Vec<GitHubRelease>, current: &str) -> Result<Option<R
             let tag = &release.tag_name;
             let number = tag.trim_start_matches(['v', 'V']);
             let parsed = version(number)?;
-            let archive = format!("tdt-{number}-linux-{}.tar.gz", std::env::consts::ARCH);
-            release
+            let archive = format!("tdt-{number}-linux-{arch}.tar.gz");
+            let has_linux = release
                 .assets
                 .iter()
-                .any(|asset| asset.name == archive && asset.state == "uploaded" && asset.size > 0)
-                .then(|| {
-                    (
-                        parsed,
-                        Release {
-                            version: number.to_string(),
-                            url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
-                        },
-                    )
+                .any(|asset| asset.name == archive && asset.state == "uploaded" && asset.size > 0);
+            if !has_linux {
+                return None;
+            }
+            let package = linux_asset_name(number, arch, kind).and_then(|wanted| {
+                let asset = release.assets.iter().find(|asset| {
+                    asset.name == wanted && asset.state == "uploaded" && asset.size > 0
+                })?;
+                let sha256 = parse_sha256_digest(asset.digest.as_deref())?;
+                Some(LinuxPackage {
+                    url: asset.browser_download_url.clone(),
+                    size: asset.size,
+                    sha256,
+                    kind: kind.clone(),
                 })
+            });
+            Some((
+                parsed,
+                Release {
+                    version: number.to_string(),
+                    url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
+                    #[cfg(windows)]
+                    size: 0,
+                    #[cfg(windows)]
+                    sha256: String::new(),
+                    package,
+                },
+            ))
         })
         .max_by_key(|(number, _)| *number)
         .ok_or("No compatible Linux release found.")?;
     Ok((latest > current).then_some(release))
 }
 
-#[cfg(windows)]
-fn download(release: &Release, mut on_progress: impl FnMut(u64)) -> Result<PathBuf, String> {
+fn download_verified(
+    url: &str,
+    expected_size: u64,
+    expected_sha256: &str,
+    path: &std::path::Path,
+    mut on_progress: impl FnMut(u64),
+) -> Result<[u8; 2], String> {
     let failed = |e: &dyn std::fmt::Display| format!("Download failed: {e}");
-    let path = std::env::temp_dir().join(format!("TDT-Setup-{}.exe", release.version));
     let response = agent(Duration::from_secs(10 * 60))
-        .get(&release.url)
+        .get(url)
         .set("Accept", "application/octet-stream")
         .call()
         .map_err(|e| failed(&e))?;
     let mut reader = response.into_reader();
-    let mut file = std::fs::File::create(&path).map_err(|e| failed(&e))?;
+    let mut file = std::fs::File::create(path).map_err(|e| failed(&e))?;
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0u8; 256 * 1024];
     let mut done = 0u64;
@@ -360,20 +509,211 @@ fn download(release: &Release, mut on_progress: impl FnMut(u64)) -> Result<PathB
     drop(file);
 
     let hash = format!("{:x}", hasher.finalize());
-    let problem = if done != release.size {
+    let problem = if done != expected_size {
         Some("The download is incomplete. Try again.")
-    } else if release.sha256 != hash {
+    } else if expected_sha256 != hash {
         Some("The download failed its integrity check. Try again.")
-    } else if &head != b"MZ" {
-        Some("The download is not a Windows program.")
     } else {
         None
     };
     if let Some(problem) = problem {
-        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path);
         return Err(problem.into());
     }
+    Ok(head)
+}
+
+#[cfg(windows)]
+fn download_windows(release: &Release, on_progress: impl FnMut(u64)) -> Result<PathBuf, String> {
+    let path = std::env::temp_dir().join(format!("TDT-Setup-{}.exe", release.version));
+    let head = download_verified(
+        &release.url,
+        release.size,
+        &release.sha256,
+        &path,
+        on_progress,
+    )?;
+    if &head != b"MZ" {
+        let _ = std::fs::remove_file(&path);
+        return Err("The download is not a Windows program.".into());
+    }
     Ok(path)
+}
+
+#[cfg(target_os = "linux")]
+fn download_linux(
+    version: &str,
+    pkg: &LinuxPackage,
+    on_progress: impl FnMut(u64),
+) -> Result<(PathBuf, PathBuf), String> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let stage_dir =
+        std::env::temp_dir().join(format!("tdt-update-{version}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&stage_dir);
+    std::fs::create_dir_all(&stage_dir)
+        .map_err(|e| format!("Could not prepare update folder: {e}"))?;
+    let _ = std::fs::set_permissions(&stage_dir, std::fs::Permissions::from_mode(0o755));
+    let filename = linux_asset_name(version, std::env::consts::ARCH, &pkg.kind)
+        .unwrap_or_else(|| format!("tdt-{version}.pkg"));
+    let file_path = stage_dir.join(filename);
+    if let Err(error) = download_verified(&pkg.url, pkg.size, &pkg.sha256, &file_path, on_progress)
+    {
+        let _ = std::fs::remove_dir_all(&stage_dir);
+        return Err(error);
+    }
+    let _ = std::fs::set_permissions(&file_path, std::fs::Permissions::from_mode(0o644));
+    Ok((stage_dir, file_path))
+}
+
+#[cfg(target_os = "linux")]
+enum LinuxInstallOutcome {
+    Installed(PathBuf),
+    Cancelled,
+    Failed(String),
+}
+
+#[cfg(target_os = "linux")]
+fn apply_linux_package(
+    kind: &LinuxInstallKind,
+    file_path: &std::path::Path,
+) -> LinuxInstallOutcome {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    match kind {
+        LinuxInstallKind::Rpm | LinuxInstallKind::Deb | LinuxInstallKind::Pacman => {
+            let mut cmd = Command::new("pkexec");
+            match kind {
+                LinuxInstallKind::Rpm => {
+                    cmd.args(["dnf", "install", "-y"]).arg(file_path);
+                }
+                LinuxInstallKind::Deb => {
+                    cmd.args(["apt-get", "install", "-y"]).arg(file_path);
+                }
+                LinuxInstallKind::Pacman => {
+                    cmd.args(["pacman", "-U", "--noconfirm"]).arg(file_path);
+                }
+                _ => unreachable!(),
+            }
+            match cmd.status() {
+                Ok(status) if status.success() => {
+                    let relaunch =
+                        std::env::current_exe().unwrap_or_else(|_| PathBuf::from("/usr/bin/tdt"));
+                    LinuxInstallOutcome::Installed(relaunch)
+                }
+                Ok(status) if status.code() == Some(126) => LinuxInstallOutcome::Cancelled,
+                Ok(status) => LinuxInstallOutcome::Failed(format!(
+                    "Package install exited with status {}.",
+                    status.code().unwrap_or(-1)
+                )),
+                Err(error) => {
+                    LinuxInstallOutcome::Failed(format!("Could not start the installer: {error}"))
+                }
+            }
+        }
+        LinuxInstallKind::Portable(exe_path) => {
+            let output = match Command::new("tar")
+                .arg("-xOzf")
+                .arg(file_path)
+                .arg("usr/bin/tdt")
+                .output()
+            {
+                Ok(output) => output,
+                Err(error) => {
+                    return LinuxInstallOutcome::Failed(format!(
+                        "Could not extract the update archive: {error}"
+                    ));
+                }
+            };
+            if !output.status.success() || output.stdout.is_empty() {
+                return LinuxInstallOutcome::Failed(
+                    "Could not extract TDT from the update archive.".into(),
+                );
+            }
+            let Some(parent) = exe_path.parent() else {
+                return LinuxInstallOutcome::Failed("Could not locate TDT's folder.".into());
+            };
+            let staged = parent.join(format!(".tdt-update-{}.tmp", std::process::id()));
+            if let Err(error) = std::fs::write(&staged, &output.stdout)
+                .and_then(|()| {
+                    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))
+                })
+                .and_then(|()| std::fs::rename(&staged, exe_path))
+            {
+                let _ = std::fs::remove_file(&staged);
+                return LinuxInstallOutcome::Failed(format!("Could not replace TDT: {error}"));
+            }
+            LinuxInstallOutcome::Installed(exe_path.clone())
+        }
+        LinuxInstallKind::BrowserOnly => {
+            LinuxInstallOutcome::Failed("Automatic install is not available here.".into())
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn detect_linux_install_kind() -> LinuxInstallKind {
+    let Ok(raw_exe) = std::env::current_exe() else {
+        return LinuxInstallKind::BrowserOnly;
+    };
+    let exe = std::fs::canonicalize(&raw_exe).unwrap_or(raw_exe);
+    let exe_str = exe.to_string_lossy();
+    if command_exists("pkexec") {
+        if command_succeeds("rpm", &["-qf", exe_str.as_ref()]) && command_exists("dnf") {
+            return LinuxInstallKind::Rpm;
+        }
+        if command_succeeds("dpkg", &["-S", exe_str.as_ref()]) && command_exists("apt-get") {
+            return LinuxInstallKind::Deb;
+        }
+        if command_succeeds("pacman", &["-Qo", exe_str.as_ref()]) && command_exists("pacman") {
+            return LinuxInstallKind::Pacman;
+        }
+    }
+    if command_exists("tar") && parent_dir_writable(&exe) {
+        return LinuxInstallKind::Portable(exe);
+    }
+    LinuxInstallKind::BrowserOnly
+}
+
+#[cfg(target_os = "linux")]
+fn command_exists(program: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(program);
+        candidate.is_file()
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn command_succeeds(program: &str, args: &[&str]) -> bool {
+    std::process::Command::new(program)
+        .args(args)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|status| status.success())
+}
+
+#[cfg(target_os = "linux")]
+fn parent_dir_writable(exe: &std::path::Path) -> bool {
+    let Some(parent) = exe.parent() else {
+        return false;
+    };
+    let probe = parent.join(format!(".tdt-write-probe-{}", std::process::id()));
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+    {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
 }
 
 #[cfg(windows)]
@@ -400,8 +740,7 @@ fn agent(timeout: Duration) -> ureq::Agent {
         .build()
 }
 
-/// Deletes the setup that an earlier update downloaded.
-#[cfg(windows)]
+/// Deletes the setup or package folder that an earlier update downloaded.
 pub fn remove_downloaded_setups() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;
@@ -409,45 +748,58 @@ pub fn remove_downloaded_setups() {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name = name.to_string_lossy();
+        #[cfg(windows)]
         if name.starts_with("TDT-Setup-") && name.ends_with(".exe") {
             let _ = std::fs::remove_file(entry.path());
+        }
+        #[cfg(target_os = "linux")]
+        if name.starts_with("tdt-update-") {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    fn release(tag: &str, names: &[&str]) -> GitHubRelease {
+    const SAMPLE_SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn asset(name: &str, digest: Option<&str>) -> GitHubAsset {
+        GitHubAsset {
+            name: name.into(),
+            browser_download_url: format!("https://example.invalid/{name}"),
+            size: 1024,
+            digest: digest.map(str::to_string),
+            state: "uploaded".into(),
+        }
+    }
+
+    fn release(tag: &str, assets: Vec<GitHubAsset>) -> GitHubRelease {
         GitHubRelease {
             tag_name: tag.into(),
             draft: false,
             prerelease: false,
-            assets: names
-                .iter()
-                .map(|name| GitHubAsset {
-                    name: (*name).into(),
-                    size: 1024,
-                    state: "uploaded".into(),
-                })
-                .collect(),
+            assets,
         }
     }
 
     fn packaged(tag: &str) -> GitHubRelease {
         let number = tag.trim_start_matches('v');
+        let digest = format!("sha256:{SAMPLE_SHA}");
         release(
             tag,
-            &[&format!(
-                "tdt-{number}-linux-{}.tar.gz",
-                std::env::consts::ARCH
-            )],
+            vec![
+                asset(&format!("tdt-{number}-linux-x86_64.tar.gz"), Some(&digest)),
+                asset(&format!("tdt-{number}-1.x86_64.rpm"), Some(&digest)),
+                asset(&format!("tdt_{number}-1_amd64.deb"), Some(&digest)),
+                asset(&format!("tdt-{number}-1-x86_64.pkg.tar.zst"), Some(&digest)),
+            ],
         )
     }
 
     #[test]
-    fn selects_the_newest_published_linux_release() {
+    fn selects_the_newest_published_linux_release_and_matching_package() {
         let mut draft = packaged("v0.9.25");
         draft.draft = true;
         let mut prerelease = packaged("v0.9.24");
@@ -456,35 +808,114 @@ mod tests {
         incomplete.assets[0].state = "new".into();
         let update = linux_release(
             vec![
-                release("macos-v0.9.26", &["TDT.dmg"]),
+                release("macos-v0.9.26", vec![asset("TDT.dmg", None)]),
                 draft,
                 prerelease,
                 incomplete,
-                release("0.9.22", &["TDT-Setup.exe"]),
+                release("0.9.22", vec![asset("TDT-Setup.exe", None)]),
                 packaged("0.9.19"),
-                packaged("v0.9.20"),
+                packaged("v0.9.21"),
             ],
-            "0.9.9",
+            "0.9.20",
+            "x86_64",
+            &LinuxInstallKind::Rpm,
         )
         .unwrap()
         .unwrap();
-        assert_eq!(update.version, "0.9.20");
+        assert_eq!(update.version, "0.9.21");
         assert_eq!(
-            update.downloads_url(),
-            format!("https://github.com/{REPO}/releases/tag/v0.9.20")
+            update.url,
+            format!("https://github.com/{REPO}/releases/tag/v0.9.21")
         );
+        let pkg = update.package.expect("rpm package selected");
+        assert_eq!(pkg.url, "https://example.invalid/tdt-0.9.21-1.x86_64.rpm");
+        assert_eq!(pkg.sha256, SAMPLE_SHA);
+        assert_eq!(pkg.kind, LinuxInstallKind::Rpm);
+
+        let arch_pkg = linux_release(
+            vec![packaged("v0.9.21")],
+            "0.9.20",
+            "x86_64",
+            &LinuxInstallKind::Pacman,
+        )
+        .unwrap()
+        .unwrap()
+        .package
+        .expect("arch package selected");
+        assert_eq!(
+            arch_pkg.url,
+            "https://example.invalid/tdt-0.9.21-1-x86_64.pkg.tar.zst"
+        );
+
+        let portable_path = PathBuf::from("/home/user/tdt/usr/bin/tdt");
+        let portable_pkg = linux_release(
+            vec![packaged("v0.9.21")],
+            "0.9.20",
+            "x86_64",
+            &LinuxInstallKind::Portable(portable_path.clone()),
+        )
+        .unwrap()
+        .unwrap()
+        .package
+        .expect("portable archive selected");
+        assert_eq!(
+            portable_pkg.url,
+            "https://example.invalid/tdt-0.9.21-linux-x86_64.tar.gz"
+        );
+        assert_eq!(portable_pkg.kind, LinuxInstallKind::Portable(portable_path));
+    }
+
+    #[test]
+    fn falls_back_to_browser_download_when_digest_is_missing_or_unsupported() {
+        let mut no_digest = packaged("v0.9.21");
+        for asset in &mut no_digest.assets {
+            asset.digest = None;
+        }
+        let update = linux_release(vec![no_digest], "0.9.20", "x86_64", &LinuxInstallKind::Deb)
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.version, "0.9.21");
+        assert_eq!(update.package, None);
+
+        let browser_only = linux_release(
+            vec![packaged("v0.9.21")],
+            "0.9.20",
+            "x86_64",
+            &LinuxInstallKind::BrowserOnly,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(browser_only.package, None);
     }
 
     #[test]
     fn never_offers_an_older_or_incompatible_linux_package() {
         assert_eq!(
-            linux_release(vec![packaged("0.9.19")], "0.9.20").unwrap(),
+            linux_release(
+                vec![packaged("0.9.20")],
+                "0.9.21",
+                "x86_64",
+                &LinuxInstallKind::Rpm
+            )
+            .unwrap(),
             None
         );
         assert_eq!(
-            linux_release(vec![packaged("v0.9.20")], "0.9.20").unwrap(),
+            linux_release(
+                vec![packaged("v0.9.21")],
+                "0.9.21",
+                "x86_64",
+                &LinuxInstallKind::Rpm
+            )
+            .unwrap(),
             None
         );
-        assert!(linux_release(vec![release("v0.9.21", &["TDT-Setup.exe"])], "0.9.20").is_err());
+        assert!(linux_release(
+            vec![release("v0.9.22", vec![asset("TDT-Setup.exe", None)])],
+            "0.9.21",
+            "x86_64",
+            &LinuxInstallKind::Rpm
+        )
+        .is_err());
     }
 }
