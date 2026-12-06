@@ -50,18 +50,21 @@ jobs:
           fi
       - name: Format
         run: cargo fmt --all -- --check
+      - name: CPU-only tests including native kernel comparisons
+        run: cargo test --locked --release -p trit --no-default-features
       - name: Build
         run: cargo build --locked --release --workspace
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Without the GPU
-        # In a workspace build, trit-ffi turns the gpu feature of trit on.
-        # The default build of a Rust user and the phone build have it off.
+        # Both crates enable gpu by default; CPU-only and phone builds turn it off.
         run: |
-          cargo clippy --locked -p trit --all-targets -- -D warnings
+          cargo clippy --locked -p trit --no-default-features --all-targets -- -D warnings
           cargo check --locked -p trit-ffi --no-default-features
       - name: Skill
-        run: target/release/trit.exe skill --check skill/SKILL.md
+        # The skill and the site's catalog are generated; the model table of
+        # the reference is written by hand and checked against the catalog.
+        run: target/release/trit.exe skill --check skill/SKILL.md --check-docs docs/reference.md --check-catalog site/catalog.json
       - name: Python binding
         shell: bash
         run: |
@@ -110,6 +113,8 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Kernel paths
         run: target/release/trit
+      - name: CPU-only tests including native kernel comparisons
+        run: cargo test --locked --release -p trit --no-default-features
       - name: Clips
         run: |
           mkdir -p target/smoke

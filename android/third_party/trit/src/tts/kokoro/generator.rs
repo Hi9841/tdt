@@ -10,6 +10,7 @@ use super::Noise;
 use crate::audio::stft::Stft;
 use crate::config::Json;
 use crate::cpu::{activation, buf::Buf, team, tensors::Tensors};
+use crate::layers::{add_into, scale_all};
 use crate::tts::conv::{Conv1d, Upsample};
 
 /// The source: the harmonics of F0 (the fundamental and 8 overtones).
@@ -161,6 +162,23 @@ impl Generator {
         let initial = c.num("istftnet.upsample_initial_channel")?;
         let n_fft = c.num("istftnet.gen_istft_n_fft")?;
         let hop = c.num("istftnet.gen_istft_hop_size")?;
+        if rates.is_empty()
+            || rates.len() != kernels.len()
+            || rates.len() >= usize::BITS as usize
+            || block_kernels.is_empty()
+            || block_kernels.len() != dilations.len()
+            || initial == 0
+            || n_fft < 2
+            || hop == 0
+            || rates.contains(&0)
+        {
+            return Err("config.json: invalid istftnet generator dimensions".into());
+        }
+        let scale = rates
+            .iter()
+            .try_fold(1usize, |acc, &r| acc.checked_mul(r))
+            .and_then(|p| p.checked_mul(hop))
+            .ok_or("config.json: istftnet upsample scale overflows")?;
         let source = n_fft + 2;
         let name = "decoder.generator";
         let mut stages = Vec::new();
@@ -198,19 +216,16 @@ impl Generator {
                     )?,
                 )
             };
-            let blocks = block_kernels
-                .iter()
-                .zip(&dilations)
-                .enumerate()
-                .map(|(j, (k, d))| {
-                    SnakeBlock::load(
-                        t,
-                        &format!("{name}.resblocks.{}", i * block_kernels.len() + j),
-                        (outputs, style),
-                        (*k, d),
-                    )
-                })
-                .collect::<Result<Vec<_>, String>>()?;
+            let blocks = crate::cpu::team::map(block_kernels.len(), |j| {
+                SnakeBlock::load(
+                    t,
+                    &format!("{name}.resblocks.{}", i * block_kernels.len() + j),
+                    (outputs, style),
+                    (block_kernels[j], &dilations[j]),
+                )
+            })
+            .into_iter()
+            .collect::<Result<Vec<_>, String>>()?;
             stages.push(Stage {
                 up: Upsample::load(
                     t,
@@ -231,7 +246,7 @@ impl Generator {
             post: Conv1d::load(t, &format!("{name}.conv_post"), (last, source), (7, 1))?,
             merge: (weights, bias),
             stft: Stft::new(n_fft, hop),
-            scale: rates.iter().product::<usize>() * hop,
+            scale,
             sample_rate: sample_rate as f32,
         })
     }
@@ -244,6 +259,9 @@ impl Generator {
     /// noise does, scaled by `noise`.
     fn source(&self, f0: &[f32], noise: f32, rng: &mut Noise) -> Vec<f32> {
         let scale = self.scale;
+        if f0.is_empty() || scale == 0 {
+            return Vec::new();
+        }
         let samples = f0.len() * scale;
         // PyTorch's interpolation scales: 1 / scale_factor, in f64, then as f32.
         let step = (1.0f64 / scale as f64) as f32;
@@ -274,27 +292,49 @@ impl Generator {
         }
         let (weights, bias) = (&self.merge.0, self.merge.1);
         let mut out = vec![0.0f32; samples];
-        let mut draws = vec![0.0f32; samples * HARMONICS];
-        if noise > 0.0 {
-            draws.iter_mut().for_each(|v| *v = rng.normal() * noise);
-        }
+        let draws = if noise > 0.0 {
+            let mut d = vec![0.0f32; samples * HARMONICS];
+            d.iter_mut().for_each(|v| *v = rng.normal() * noise);
+            d
+        } else {
+            Vec::new()
+        };
+        let has_noise = !draws.is_empty();
         let draws = &draws;
-        team::chunks_mut(&mut out, 4096, |chunk, block| {
+        let chunk = team::balanced_chunk(samples, 4096);
+        team::chunks_mut(&mut out, chunk, |block_idx, block| {
+            let base = block_idx * chunk;
             for (j, o) in block.iter_mut().enumerate() {
-                let i = chunk * 4096 + j;
-                let real = (step * (i as f32 + 0.5) - 0.5).max(0.0);
-                let i0 = real as usize;
-                let i1 = if i0 < frames - 1 { i0 + 1 } else { i0 };
-                let l1 = real - i0 as f32;
-                let l0 = 1.0 - l1;
+                let i = base + j;
                 let voiced = at(i) > VOICED;
-                let amp = if voiced { NOISE_STD } else { SINE_AMP / 3.0 };
                 let mut mixed = bias;
-                for h in 0..HARMONICS {
-                    let p = l0 * phase[i0 * HARMONICS + h] + l1 * phase[i1 * HARMONICS + h];
-                    let sine = p.sin() * SINE_AMP;
-                    let value = if voiced { sine } else { 0.0 } + amp * draws[i * HARMONICS + h];
-                    mixed += weights[h] * value;
+                if voiced {
+                    let real = (step * (i as f32 + 0.5) - 0.5).max(0.0);
+                    let i0 = real as usize;
+                    let i1 = if i0 < frames - 1 { i0 + 1 } else { i0 };
+                    let l1 = real - i0 as f32;
+                    let l0 = 1.0 - l1;
+                    let p0 = &phase[i0 * HARMONICS..][..HARMONICS];
+                    let p1 = &phase[i1 * HARMONICS..][..HARMONICS];
+                    if has_noise {
+                        let dr = &draws[i * HARMONICS..][..HARMONICS];
+                        for h in 0..HARMONICS {
+                            let p = l0 * p0[h] + l1 * p1[h];
+                            let value = p.sin() * SINE_AMP + NOISE_STD * dr[h];
+                            mixed += weights[h] * value;
+                        }
+                    } else {
+                        for h in 0..HARMONICS {
+                            let p = l0 * p0[h] + l1 * p1[h];
+                            mixed += weights[h] * (p.sin() * SINE_AMP);
+                        }
+                    }
+                } else if has_noise {
+                    let amp = SINE_AMP / 3.0;
+                    let dr = &draws[i * HARMONICS..][..HARMONICS];
+                    for h in 0..HARMONICS {
+                        mixed += weights[h] * (amp * dr[h]);
+                    }
                 }
                 *o = mixed;
             }
@@ -312,6 +352,9 @@ impl Generator {
         noise: f32,
         rng: &mut Noise,
     ) -> Vec<f32> {
+        if self.stages.is_empty() || frames == 0 || f0.is_empty() {
+            return Vec::new();
+        }
         let source = self.source(f0, noise, rng);
         let spectrum = self.stft.forward(&source);
         let spectrum_frames = self.stft.frames(source.len());
@@ -329,26 +372,33 @@ impl Generator {
             let mut up = stage.up.forward(&x, length, SLOPE);
             length *= stage.up.stride;
             let channels = stage.up.outputs;
-            if i == last {
+            if i == last && length > 0 {
                 let mut padded = Buf::scratch((length + 1) * channels);
-                padded[..channels].copy_from_slice(&up[channels..2 * channels]);
+                let reflect = if length >= 2 {
+                    &up[channels..2 * channels]
+                } else {
+                    &up[..channels]
+                };
+                padded[..channels].copy_from_slice(reflect);
                 padded[channels..].copy_from_slice(&up);
                 up = padded;
                 length += 1;
             }
             debug_assert_eq!(length, harmonic_frames);
-            team::chunks_mut(&mut up, 8192, |index, part| {
-                for (v, h) in part.iter_mut().zip(&harmonic[index * 8192..]) {
-                    *v += h;
-                }
-            });
-            let mut sum = Buf::zeroed(up.len());
+            add_into(&mut up, &harmonic);
+            drop(harmonic);
+            let mut sum: Option<Buf> = None;
             for block in &stage.blocks {
                 let y = block.forward(&up, length, style);
-                sum.iter_mut().zip(y.iter()).for_each(|(s, v)| *s += v);
+                match &mut sum {
+                    None => sum = Some(y),
+                    Some(acc) => add_into(acc, &y),
+                }
             }
-            let inv = 1.0 / stage.blocks.len() as f32;
-            sum.iter_mut().for_each(|v| *v *= inv);
+            let mut sum = sum.unwrap_or_else(|| Buf::zeroed(up.len()));
+            if !stage.blocks.is_empty() {
+                scale_all(&mut sum, 1.0 / stage.blocks.len() as f32);
+            }
             x = sum;
         }
         let post = self.post.forward(&x, length, Some(FINAL_SLOPE));

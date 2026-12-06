@@ -29,8 +29,14 @@ pub struct PortalPressState {
 
 impl PortalPressState {
     pub fn on_activated(&mut self, now: Instant) -> Option<PortalEvent> {
-        if let Some(last) = self.last_activated {
-            let since_last = now.saturating_duration_since(last);
+        let since_last = self
+            .last_activated
+            .map(|last| now.saturating_duration_since(last));
+        // Every signal refreshes the stamp, including ignored repeats: a
+        // backend that repeats while held must not look stale between
+        // repeats merely because none of them was accepted.
+        self.last_activated = Some(now);
+        if let Some(since_last) = since_last {
             if self.press_started.is_some() {
                 if self.seen_deactivated && since_last < STALE_HOLD_TIMEOUT {
                     // Key repeat while held on a backend that emits Deactivated.
@@ -42,7 +48,6 @@ impl PortalPressState {
             }
         }
         self.press_started = Some(now);
-        self.last_activated = Some(now);
         Some(PortalEvent::Toggle)
     }
 
@@ -54,6 +59,8 @@ impl PortalPressState {
 
     pub fn reset(&mut self) {
         self.press_started = None;
+        self.last_activated = None;
+        self.seen_deactivated = false;
     }
 }
 
@@ -98,6 +105,26 @@ mod tests {
             state.on_activated(t0 + Duration::from_millis(500)),
             Some(PortalEvent::Toggle)
         );
+    }
+
+    #[test]
+    fn held_repeats_without_deactivated_never_toggle_again() {
+        let t0 = Instant::now();
+        let mut state = PortalPressState::default();
+
+        assert_eq!(state.on_activated(t0), Some(PortalEvent::Toggle));
+        // A second intentional press toggles.
+        assert_eq!(
+            state.on_activated(t0 + Duration::from_millis(500)),
+            Some(PortalEvent::Toggle)
+        );
+        // Repeats every 33 ms while held: each one refreshes the stamp, so
+        // none of them is 150 ms after the previous signal.
+        let mut at = t0 + Duration::from_millis(500);
+        for _ in 0..30 {
+            at += Duration::from_millis(33);
+            assert_eq!(state.on_activated(at), None);
+        }
     }
 
     #[test]

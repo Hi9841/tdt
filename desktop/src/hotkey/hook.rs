@@ -355,6 +355,7 @@ impl HotkeyListener {
             *guard = Some(sender);
         }
 
+        let generation = HOOK_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
         // SAFETY: this thread installs the hooks, runs their message loop, and removes them, as
         // WH_KEYBOARD_LL and WH_MOUSE_LL require. `msg` outlives the loop. The timer has no
         // window, so its messages come to this loop.
@@ -362,37 +363,72 @@ impl HotkeyListener {
             // Each key event of every app waits for this thread, and so does
             // each character TDT types.
             crate::priority::raise_thread();
-            HOOK_THREAD_ID.store(
-                windows::Win32::System::Threading::GetCurrentThreadId(),
-                Ordering::SeqCst,
-            );
-            match install_hooks() {
+            // A thread superseded before it ran must not claim the slot:
+            // shutdown posts WM_QUIT to the recorded thread.
+            if HOOK_GENERATION.load(Ordering::SeqCst) == generation {
+                HOOK_THREAD_ID.store(
+                    windows::Win32::System::Threading::GetCurrentThreadId(),
+                    Ordering::SeqCst,
+                );
+            }
+            let (keyboard_hook, mouse_hook) = match install_hooks() {
                 Err(error) => {
                     let _ = ready_tx.send(Err(format!(
                         "Could not install the keyboard hook. Restart TDT. {error}"
                     )));
                     return;
                 }
-                Ok(Some(mouse_error)) => voice_stt_desktop::log::note(&format!(
-                    "Could not install the mouse hook, so a mouse button cannot be the shortcut. {mouse_error}"
-                )),
-                Ok(None) => {}
+                Ok((Some(mouse_error), keyboard, mouse)) => {
+                    voice_stt_desktop::log::note(&format!(
+                        "Could not install the mouse hook, so a mouse button cannot be the shortcut. {mouse_error}"
+                    ));
+                    (keyboard, mouse)
+                }
+                Ok((None, keyboard, mouse)) => (keyboard, mouse),
+            };
+            // Installed after this start timed out and a retry began: take
+            // only these hooks back out and leave the retry's alone.
+            if HOOK_GENERATION.load(Ordering::SeqCst) != generation
+                || !running_thread.load(Ordering::Relaxed)
+            {
+                remove_own_hooks(keyboard_hook, mouse_hook);
+                return;
             }
+            HOOK_PTR.store(keyboard_hook, Ordering::SeqCst);
+            if !mouse_hook.is_null() {
+                MOUSE_HOOK_PTR.store(mouse_hook, Ordering::SeqCst);
+            }
+            let mut mine = (keyboard_hook, mouse_hook);
             let _ = ready_tx.send(Ok(()));
             let timer = SetTimer(HWND::default(), 0, HOOK_WATCH_MS, None);
-            let mut watch = HookWatch::default();
+            let mut watch = HookWatch {
+                generation,
+                ..HookWatch::default()
+            };
             let mut msg = MSG::default();
             while running_thread.load(Ordering::Relaxed)
                 && GetMessageW(&mut msg, HWND::default(), 0, 0).as_bool()
             {
                 if msg.message == WM_TIMER && msg.hwnd == HWND::default() {
                     watch.check();
+                    // The watch may have reinstalled the hooks. A stale
+                    // thread keeps its own handles, never the slots'.
+                    if HOOK_GENERATION.load(Ordering::SeqCst) == generation {
+                        mine = (
+                            HOOK_PTR.load(Ordering::SeqCst),
+                            MOUSE_HOOK_PTR.load(Ordering::SeqCst),
+                        );
+                    }
                 } else {
                     let _ = DispatchMessageW(&msg);
                 }
             }
             let _ = KillTimer(HWND::default(), timer);
-            remove_hooks();
+            if HOOK_GENERATION.load(Ordering::SeqCst) == generation {
+                remove_hooks();
+            } else {
+                remove_own_hooks(mine.0, mine.1);
+            }
             if running_thread.load(Ordering::Relaxed) {
                 voice_stt_desktop::log::note("The message loop of the hooks ended. The shortcut does not work until TDT starts again.");
             }
@@ -445,6 +481,11 @@ impl Drop for HotkeyListener {
 
 static HOOK_THREAD_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// Bumped by every `start`. A thread whose install finishes after a retry
+/// has begun is stale: it must not enter its loop or unhook the retry's
+/// hooks.
+static HOOK_GENERATION: AtomicU64 = AtomicU64::new(0);
+
 static HOOK_PTR: std::sync::atomic::AtomicPtr<core::ffi::c_void> =
     std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
 
@@ -476,8 +517,19 @@ fn note_hook_event(events: &AtomicU32) {
 
 /// Installs the keyboard hook and the mouse hook on the calling thread.
 /// Without the mouse hook only a mouse shortcut fails, so that is no error:
-/// the result then holds the cause.
-unsafe fn install_hooks() -> Result<Option<String>, String> {
+/// the result then holds the cause. The pointers are the hooks this call
+/// installed (null for a mouse hook that failed), so a stale thread can
+/// remove only its own. This function does not store into the global
+/// slots: the caller stores only while its generation is current, so a
+/// late thread never overwrites a live listener's handles.
+unsafe fn install_hooks() -> Result<
+    (
+        Option<String>,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ),
+    String,
+> {
     use windows::Win32::Foundation::HINSTANCE;
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::WindowsAndMessaging::{SetWindowsHookExW, WH_KEYBOARD_LL, WH_MOUSE_LL};
@@ -489,17 +541,13 @@ unsafe fn install_hooks() -> Result<Option<String>, String> {
         0,
     )
     .map_err(|error| error.to_string())?;
-    HOOK_PTR.store(keyboard.0, Ordering::SeqCst);
-    let mouse_error =
+    let (mouse_error, mouse_ptr) =
         match SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_hook_proc), HINSTANCE(module.0), 0) {
-            Ok(mouse) => {
-                MOUSE_HOOK_PTR.store(mouse.0, Ordering::SeqCst);
-                None
-            }
-            Err(error) => Some(error.to_string()),
+            Ok(mouse) => (None, mouse.0),
+            Err(error) => (Some(error.to_string()), std::ptr::null_mut()),
         };
     HOOK_SEEN_TICK.store(tick_count(), Ordering::Relaxed);
-    Ok(mouse_error)
+    Ok((mouse_error, keyboard.0, mouse_ptr))
 }
 
 /// What Windows said when TDT removed one hook.
@@ -518,6 +566,28 @@ impl std::fmt::Display for HookEnd {
             Self::NotInstalled => f.write_str("was not installed"),
             Self::Removed => f.write_str("was installed"),
             Self::Gone(error) => write!(f, "was gone ({error})"),
+        }
+    }
+}
+
+/// Removes only the given hooks, and only while they are still the ones in
+/// the slots. A stale thread leaves a newer listener's hooks alone.
+unsafe fn remove_own_hooks(keyboard: *mut core::ffi::c_void, mouse: *mut core::ffi::c_void) {
+    use windows::Win32::UI::WindowsAndMessaging::{UnhookWindowsHookEx, HHOOK};
+    for (slot, mine) in [(&MOUSE_HOOK_PTR, mouse), (&HOOK_PTR, keyboard)] {
+        if mine.is_null() {
+            continue;
+        }
+        if slot
+            .compare_exchange(
+                mine,
+                std::ptr::null_mut(),
+                Ordering::SeqCst,
+                Ordering::SeqCst,
+            )
+            .is_ok()
+        {
+            let _ = UnhookWindowsHookEx(HHOOK(mine));
         }
     }
 }
@@ -549,6 +619,9 @@ unsafe fn remove_hooks() -> [HookEnd; 2] {
 /// about one each minute, until a hook sees an event again.
 #[derive(Default)]
 struct HookWatch {
+    /// The listener generation that owns the hook slots. A stale watch
+    /// neither reinstalls nor touches the slots.
+    generation: u64,
     /// Installs in sequence that no hook event followed.
     failed: u32,
     /// Checks to skip before the next install.
@@ -563,6 +636,9 @@ struct HookWatch {
 impl HookWatch {
     /// Runs on the hook thread.
     unsafe fn check(&mut self) {
+        if HOOK_GENERATION.load(Ordering::SeqCst) != self.generation {
+            return;
+        }
         use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
         let mut last = LASTINPUTINFO {
             cbSize: std::mem::size_of::<LASTINPUTINFO>() as u32,
@@ -598,6 +674,20 @@ impl HookWatch {
         }
         let [mouse_end, keyboard_end] = remove_hooks();
         let installed = install_hooks();
+        // Publish the new handles only while this generation still owns
+        // the slots; a superseded watch takes its own back out at once.
+        match &installed {
+            Ok((_, keyboard, mouse))
+                if HOOK_GENERATION.load(Ordering::SeqCst) == self.generation =>
+            {
+                HOOK_PTR.store(*keyboard, Ordering::SeqCst);
+                if !mouse.is_null() {
+                    MOUSE_HOOK_PTR.store(*mouse, Ordering::SeqCst);
+                }
+            }
+            Ok((_, keyboard, mouse)) => remove_own_hooks(*keyboard, *mouse),
+            Err(_) => {}
+        }
         // A hook that Windows removed is the case that this watch is for. A
         // hook that was still installed means input that no hook can get.
         // The line holds the data that tells the two apart.
@@ -611,8 +701,8 @@ impl HookWatch {
             self.logged = Some(Instant::now());
             let app = front_app.map_or_else(|| "no window".to_string(), |app| app.to_string());
             let result = match installed {
-                Ok(None) => "TDT installed the hooks again.".to_string(),
-                Ok(Some(error)) => {
+                Ok((None, _, _)) => "TDT installed the hooks again.".to_string(),
+                Ok((Some(error), _, _)) => {
                     format!(
                         "TDT installed the keyboard hook again, but not the mouse hook: {error}"
                     )

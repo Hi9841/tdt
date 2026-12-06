@@ -52,6 +52,53 @@ fn load_json<T: serde::de::DeserializeOwned>(
     }
 }
 
+/// One field of a JSON object, or `None` when it is missing or has the
+/// wrong type. The caller substitutes the default, so one mistyped field
+/// does not discard the rest of the file.
+fn json_field<T: serde::de::DeserializeOwned>(
+    object: &serde_json::Map<String, serde_json::Value>,
+    name: &str,
+) -> Option<T> {
+    serde_json::from_value(object.get(name)?.clone()).ok()
+}
+
+/// The settings in `content`, each field on its own. `None` only when the
+/// content is not a JSON object.
+fn salvage_config(content: &str) -> Option<AppConfig> {
+    let value: serde_json::Value = serde_json::from_str(content).ok()?;
+    let object = value.as_object()?;
+    let defaults = AppConfig::default();
+    Some(AppConfig {
+        auto_paste: json_field(object, "auto_paste").unwrap_or(defaults.auto_paste),
+        remove_fillers: json_field(object, "remove_fillers").unwrap_or(defaults.remove_fillers),
+        check_updates: json_field(object, "check_updates").unwrap_or(defaults.check_updates),
+        hotkey: json_field(object, "hotkey").unwrap_or(defaults.hotkey),
+        #[cfg(target_os = "linux")]
+        desktop_shortcut_enabled: json_field(object, "desktop_shortcut_enabled")
+            .unwrap_or(defaults.desktop_shortcut_enabled),
+        model_dir: json_field(object, "model_dir").unwrap_or(defaults.model_dir),
+        model_id: json_field(object, "model_id").unwrap_or(defaults.model_id),
+        use_gpu: json_field(object, "use_gpu").unwrap_or(defaults.use_gpu),
+        save_takes: json_field(object, "save_takes").unwrap_or(defaults.save_takes),
+    })
+}
+
+/// The stats in `content`, each field on its own. `None` only when the
+/// content is not a JSON object.
+fn salvage_stats(content: &str) -> Option<AppStats> {
+    let value: serde_json::Value = serde_json::from_str(content).ok()?;
+    let object = value.as_object()?;
+    let defaults = AppStats::default();
+    Some(AppStats {
+        total_words: json_field(object, "total_words").unwrap_or(defaults.total_words),
+        total_seconds: json_field(object, "total_seconds").unwrap_or(defaults.total_seconds),
+        total_transcriptions: json_field(object, "total_transcriptions")
+            .unwrap_or(defaults.total_transcriptions),
+        last_latency_ms: json_field(object, "last_latency_ms").unwrap_or(defaults.last_latency_ms),
+        history: json_field(object, "history").unwrap_or(defaults.history),
+    })
+}
+
 /// Set when `config.json` was damaged and the settings went back to the
 /// defaults. The pill shows it one time.
 static RESET_NOTICE: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
@@ -131,6 +178,18 @@ impl AppConfig {
             }
             Ok(None) => Self::default(),
             Err(backup) => {
+                // A file that parses as JSON but has a field of the wrong
+                // type keeps its other settings: each field falls back on
+                // its own. Only broken JSON resets everything.
+                if let Ok(content) = fs::read_to_string(&path) {
+                    if let Some(mut config) = salvage_config(&content) {
+                        voice_stt_desktop::log::note(
+                            "Some settings had the wrong type and use their defaults.",
+                        );
+                        config.sanitize();
+                        return config;
+                    }
+                }
                 *RESET_NOTICE.lock() = Some(format!(
                     "TDT could not read its settings file and uses the default settings. \
                      A copy of the old file is at {}.",
@@ -238,6 +297,10 @@ impl AppStats {
         let path = Self::stats_path();
         match load_json(&path) {
             Ok(Some(stats)) => stats,
+            Err(_) => fs::read_to_string(&path)
+                .ok()
+                .and_then(|content| salvage_stats(&content))
+                .unwrap_or_default(),
             _ => Self::default(),
         }
     }
@@ -305,6 +368,31 @@ mod tests {
         assert!(!parsed.use_gpu);
         assert!(!parsed.auto_paste);
         assert_eq!(parsed.model_id, "parakeet-redux");
+    }
+
+    #[test]
+    fn one_mistyped_field_keeps_the_other_settings() {
+        let json = r#"{"auto_paste": false, "hotkey": "Ctrl+Space", "use_gpu": "yes"}"#;
+        let config = super::salvage_config(json).expect("salvage config");
+        assert!(!config.auto_paste);
+        assert_eq!(config.hotkey, "Ctrl+Space");
+        assert!(!config.use_gpu);
+        assert!(config.remove_fillers);
+    }
+
+    #[test]
+    fn broken_json_salvages_nothing() {
+        assert!(super::salvage_config("{not json").is_none());
+        assert!(super::salvage_stats("[1, 2]").is_none());
+    }
+
+    #[test]
+    fn one_mistyped_field_keeps_the_other_stats() {
+        let json = r#"{"total_words": 42, "total_seconds": "long", "last_latency_ms": 7}"#;
+        let stats = super::salvage_stats(json).expect("salvage stats");
+        assert_eq!(stats.total_words, 42);
+        assert_eq!(stats.total_seconds, 0.0);
+        assert_eq!(stats.last_latency_ms, 7);
     }
 
     #[test]

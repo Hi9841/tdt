@@ -25,7 +25,6 @@ struct EncoderLayer {
 pub struct Encoder {
     d: usize,
     heads: usize,
-    ffn: usize,
     mels: usize,
     positions: usize,
     conv1: Dense,
@@ -33,6 +32,8 @@ pub struct Encoder {
     embed_positions: Vec<f32>,
     layers: Vec<EncoderLayer>,
     norm: Norm,
+    #[cfg(feature = "gpu")]
+    gpu_encoder: Option<crate::gpu::audio_encoder::AudioEncoder>,
 }
 
 /// mel bins, and positions.
@@ -71,6 +72,8 @@ impl Encoder {
             mels,
             positions,
         } = shape;
+        let conv1 = linear(t, &format!("{prefix}.conv1"), d, 3 * mels)?;
+        let conv2 = linear(t, &format!("{prefix}.conv2"), d, 3 * d)?;
         let layers = team::map(layers, |i| -> Result<EncoderLayer, String> {
             let p = format!("{prefix}.layers.{i}");
             let attn = |n: &str| format!("{p}.self_attn.{n}");
@@ -90,50 +93,189 @@ impl Encoder {
         })
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?;
+        let embed_positions =
+            t.f32_len(&format!("{prefix}.embed_positions.weight"), positions * d)?;
+        let norm = Norm::load(t, &format!("{prefix}.layer_norm"), d)?;
+        #[cfg(feature = "gpu")]
+        let gpu_encoder = if t.device() == crate::Device::Gpu {
+            match gpu_encoder(&shape, &conv1, &conv2, &embed_positions, &layers, &norm) {
+                Ok(encoder) => Some(encoder),
+                Err(error) => {
+                    crate::gpu::log_fallback(&error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
         Ok(Self {
-            conv1: linear(t, &format!("{prefix}.conv1"), d, 3 * mels)?,
-            conv2: linear(t, &format!("{prefix}.conv2"), d, 3 * d)?,
-            embed_positions: t
-                .f32_len(&format!("{prefix}.embed_positions.weight"), positions * d)?,
+            conv1,
+            conv2,
+            embed_positions,
             layers,
-            norm: Norm::load(t, &format!("{prefix}.layer_norm"), d)?,
+            norm,
             d,
             heads,
-            ffn,
             mels,
             positions,
+            #[cfg(feature = "gpu")]
+            gpu_encoder,
         })
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn has_gpu(&self) -> bool {
+        self.gpu_encoder.is_some()
+    }
+
+    #[cfg(feature = "gpu")]
+    pub(crate) fn attach_cross_kv(
+        &self,
+        mats: Vec<crate::gpu::encoder::Mat>,
+    ) -> Result<(), String> {
+        let Some(encoder) = &self.gpu_encoder else {
+            return Err("audio encoder has no GPU instance".into());
+        };
+        encoder.attach_cross_kv(mats)
+    }
+
+    /// Runs the encoder and all attached decoder `cross_kv` projections in one GPU submit.
+    #[cfg(feature = "gpu")]
+    pub(crate) fn encode_cross_kv(&self, mel: &[f32]) -> Option<Buf> {
+        self.gpu_encoder.as_ref()?.try_encode_cross_kv(mel)
     }
 
     /// Encoder output `positions x d` for one window of `2 * positions x mels`
     /// features. Always the full 30 s: encoding only the positions the audio
     /// covers raised whisper-base.en from 3.42 % to 49 % WER on LibriSpeech.
     pub fn encode(&self, mel: &[f32]) -> Buf {
-        let (d, frames, positions) = (self.d, 2 * self.positions, self.positions);
-        let cols = conv_columns(mel, (frames, self.mels), (3, 1, 1), frames);
-        let mut h = self.conv1.forward(&cols, frames);
-        GELU.apply(&mut h, d);
-        let cols = conv_columns(&h, (frames, d), (3, 2, 1), positions);
-        let mut x = self.conv2.forward(&cols, positions);
-        GELU.apply(&mut x, d);
-        add_into(&mut x, &self.embed_positions);
-        for layer in &self.layers {
-            let normed = layer.norm_attn.apply(&x, d);
-            let qkv = layer.qkv.forward(&normed, positions);
-            let att = attention(
-                (&qkv, 3 * d),
-                (&qkv[d..], 3 * d),
-                (&qkv[2 * d..], 3 * d),
-                (positions, positions),
-                (d, self.heads, self.heads),
-                false,
-            );
-            add_into(&mut x, &layer.out.forward(&att, positions));
-            let normed = layer.norm_ffn.apply(&x, d);
-            let mut hidden = layer.fc1.forward(&normed, positions);
-            GELU.apply(&mut hidden, self.ffn);
-            add_into(&mut x, &layer.fc2.forward(&hidden, positions));
+        #[cfg(feature = "gpu")]
+        if let Some(encoder) = &self.gpu_encoder {
+            if let Some(out) = crate::gpu::try_run(|| encoder.encode(mel)) {
+                return out;
+            }
         }
-        self.norm.apply(&x, d)
+        #[cfg(feature = "gpu")]
+        let _host = self.gpu_encoder.is_some().then(HostProducts::new);
+        let (d, frames, positions) = (self.d, 2 * self.positions, self.positions);
+        let mut x = {
+            let mut h = {
+                let cols = conv_columns(mel, (frames, self.mels), (3, 1, 1), frames);
+                self.conv1.forward(&cols, frames)
+            };
+            GELU.apply(&mut h, d);
+            let cols = conv_columns(&h, (frames, d), (3, 2, 1), positions);
+            drop(h);
+            self.conv2.forward(&cols, positions)
+        };
+        GELU.apply(&mut x, d);
+        if self.layers.is_empty() {
+            add_into(&mut x, &self.embed_positions);
+            return self.norm.apply(&x, d);
+        }
+        let mut normed = self.layers[0]
+            .norm_attn
+            .residual(&mut x, &self.embed_positions, 1.0);
+        for (i, layer) in self.layers.iter().enumerate() {
+            let att_out = {
+                let att = {
+                    let qkv = layer.qkv.forward(&normed, positions);
+                    drop(normed);
+                    attention(
+                        (&qkv, 3 * d),
+                        (&qkv[d..], 3 * d),
+                        (&qkv[2 * d..], 3 * d),
+                        (positions, positions),
+                        (d, self.heads, self.heads),
+                        false,
+                    )
+                };
+                layer.out.forward(&att, positions)
+            };
+            let normed_ffn = layer.norm_ffn.residual(&mut x, &att_out, 1.0);
+            drop(att_out);
+            let ffn_out = layer
+                .fc1
+                .forward_gelu_pair(&layer.fc2, normed_ffn, positions, GELU);
+            normed = match self.layers.get(i + 1) {
+                Some(next) => next.norm_attn.residual(&mut x, &ffn_out, 1.0),
+                None => self.norm.residual(&mut x, &ffn_out, 1.0),
+            };
+        }
+        normed
     }
+}
+
+/// Keeps products on the CPU until dropped.
+#[cfg(feature = "gpu")]
+struct HostProducts;
+
+#[cfg(feature = "gpu")]
+impl HostProducts {
+    fn new() -> Self {
+        crate::gpu::use_host_products(true);
+        Self
+    }
+}
+
+#[cfg(feature = "gpu")]
+impl Drop for HostProducts {
+    fn drop(&mut self) {
+        crate::gpu::use_host_products(false);
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_mat(linear: &Dense) -> Result<crate::gpu::encoder::Mat, String> {
+    linear
+        .gpu_layer()
+        .map(crate::gpu::encoder::Mat::from_layer)
+        .ok_or_else(|| "audio encoder layer has no GPU weights".to_string())
+}
+
+#[cfg(feature = "gpu")]
+fn gpu_encoder(
+    shape: &EncoderShape,
+    conv1: &Dense,
+    conv2: &Dense,
+    embed_positions: &[f32],
+    layers: &[EncoderLayer],
+    norm: &Norm,
+) -> Result<crate::gpu::audio_encoder::AudioEncoder, String> {
+    let mut uploads = Vec::with_capacity(layers.len());
+    for layer in layers {
+        uploads.push(crate::gpu::audio_encoder::LayerUpload {
+            norm_attn: (
+                layer.norm_attn.weight(),
+                layer.norm_attn.bias(),
+                layer.norm_attn.eps(),
+            ),
+            norm_ffn: (
+                layer.norm_ffn.weight(),
+                layer.norm_ffn.bias(),
+                layer.norm_ffn.eps(),
+            ),
+            qkv: gpu_mat(&layer.qkv)?,
+            out: gpu_mat(&layer.out)?,
+            fc1: gpu_mat(&layer.fc1)?,
+            fc2: gpu_mat(&layer.fc2)?,
+        });
+    }
+    let dim = |value: usize, name: &str| {
+        u32::try_from(value).map_err(|_| format!("audio encoder {name} does not fit in u32"))
+    };
+    crate::gpu::audio_encoder::AudioEncoder::build(
+        crate::gpu::audio_encoder::Cfg {
+            mels: dim(shape.mels, "mels")?,
+            d: dim(shape.d, "d")?,
+            heads: dim(shape.heads, "heads")?,
+            ffn: dim(shape.ffn, "ffn")?,
+            positions: dim(shape.positions, "positions")?,
+        },
+        gpu_mat(conv1)?,
+        gpu_mat(conv2)?,
+        embed_positions,
+        uploads,
+        (norm.weight(), norm.bias(), norm.eps()),
+    )
 }

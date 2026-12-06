@@ -493,13 +493,18 @@ fn download_verified(
     let mut chunk = vec![0u8; 256 * 1024];
     let mut done = 0u64;
     let mut head = [0u8; 2];
+    let mut head_filled = 0usize;
     loop {
         let read = reader.read(&mut chunk).map_err(|e| failed(&e))?;
         if read == 0 {
             break;
         }
-        if done == 0 && read >= 2 {
-            head.copy_from_slice(&chunk[..2]);
+        // The first bytes can arrive split across reads; fill the head
+        // until it holds two bytes or the stream ends.
+        if head_filled < head.len() {
+            let take = (head.len() - head_filled).min(read);
+            head[head_filled..head_filled + take].copy_from_slice(&chunk[..take]);
+            head_filled += take;
         }
         hasher.update(&chunk[..read]);
         file.write_all(&chunk[..read]).map_err(|e| failed(&e))?;

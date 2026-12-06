@@ -16,7 +16,7 @@ const INPUT_READY_STEP: Duration = Duration::from_millis(4);
 /// UTF-16 units in one `SendInput` call. A short pause follows each call but
 /// the last, so the app can read its input before more comes.
 #[cfg(windows)]
-const TYPED_AT_ONCE: usize = 256;
+const TYPED_AT_ONCE: usize = 512;
 #[cfg(windows)]
 const PAUSE_BETWEEN_CALLS: Duration = Duration::from_millis(1);
 
@@ -252,14 +252,20 @@ impl PasteInjector {
             let _ = BringWindowToTop(hwnd);
             allowed
         };
-        for _ in 0..8 {
+        // The 120 ms bound at a 4 ms step, so a window that comes forward
+        // late is typed into at once instead of up to 15 ms later.
+        let started = Instant::now();
+        loop {
             // SAFETY: GetForegroundWindow takes no arguments.
             if unsafe { GetForegroundWindow() } == hwnd {
                 // The `focus` time of the delivery line in the log holds this wait.
                 let focus_control = wait_for_input_focus(hwnd);
                 return Ok((hwnd, focus_control));
             }
-            thread::sleep(Duration::from_millis(15));
+            if started.elapsed() >= Duration::from_millis(120) {
+                break;
+            }
+            thread::sleep(Duration::from_millis(4));
         }
         Err(NotTyped::NoFocus(if foreground_allowed {
             "the window did not come to the front"

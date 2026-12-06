@@ -9,13 +9,13 @@
 
 use crate::audio::mel::MelFrontend;
 use crate::config::Json;
-use crate::cpu::{buf::Buf, gemm::Dense, team};
+use crate::cpu::{buf::Buf, gemm::Dense};
 use crate::layers::{
-    add_into, argmax, attention, attention_with, linear, stacked, HeadMajor, Norm,
+    add_into, argmax, attention, attention_with, linear, relu, sinusoids, stacked, HeadMajor, Norm,
 };
 use crate::models::files::Files;
 use crate::models::parts::fastconformer::{
-    Config as EncoderConfig, Parakeet as Encoder, MIN_FRAMES,
+    Config as EncoderConfig, HeadKind, Parakeet as Encoder, MIN_FRAMES,
 };
 use crate::models::parts::logit_bias::{self as bias, Bias, BiasWeights};
 use crate::models::{windowed, Family};
@@ -48,20 +48,30 @@ struct Config {
 impl Config {
     fn parse(json: &Json) -> Result<Self, String> {
         let num = |key: &str| json.num(&format!("decoder_config.{key}"));
+        let d = num("hidden_size")?;
         let heads = num("num_attention_heads")?;
-        if num("num_key_value_heads")? != heads
+        let vocab = num("vocab_size")?;
+        let max_tokens = num("max_position_embeddings")?;
+        let eos = num("eos_token_id")?;
+        if d == 0
+            || heads == 0
+            || vocab == 0
+            || max_tokens == 0
+            || eos >= vocab
+            || !d.is_multiple_of(heads)
+            || num("num_key_value_heads")? != heads
             || json.str("decoder_config.hidden_act") != Some("relu")
         {
             return Err("config.json describes a Canary decoder this engine does not run".into());
         }
         Ok(Self {
-            d: num("hidden_size")?,
+            d,
             ffn: num("intermediate_size")?,
             heads,
             layers: num("num_hidden_layers")?,
-            vocab: num("vocab_size")?,
-            max_tokens: num("max_position_embeddings")?,
-            eos: num("eos_token_id")?,
+            vocab,
+            max_tokens,
+            eos,
             languages: match json.get("languages").as_array() {
                 Some(list) => list
                     .iter()
@@ -108,6 +118,9 @@ pub struct Canary {
 
 const WINDOW_SAMPLES: usize = 40 * crate::SAMPLE_RATE as usize;
 
+/// Beams unless the caller sets `Options::beam`: greedy.
+const BEAMS: usize = 1;
+
 /// Self-attention keys and values per layer: the state of one beam.
 type Caches = (Vec<Vec<f32>>, Vec<Vec<f32>>);
 
@@ -122,11 +135,7 @@ impl Canary {
             Some(projection) => projection.forward(&encoded, t),
             None => encoded,
         };
-        let language = options
-            .language
-            .as_deref()
-            .filter(|code| self.config.languages.iter().any(|known| known == code))
-            .unwrap_or("en");
+        let language = options.language.as_deref().unwrap_or("en");
         let lang = format!("<|{language}|>");
         // The second language token is the language to write.
         let target = match options.task {
@@ -166,7 +175,7 @@ impl Canary {
             &encoded,
             t,
             &prompt,
-            options.beams(1),
+            options.beams(BEAMS),
             self.dictionary.read().as_ref(),
         );
         self.tokenizer.decode(&ids).trim().to_string()
@@ -202,14 +211,16 @@ impl Canary {
         if beam > 1 && dictionary.is_none() {
             // A beam's state: its caches; their length is its position.
             let step = |states: &mut [Caches], tokens: &[usize]| {
-                states
-                    .iter_mut()
-                    .zip(tokens)
-                    .map(|((keys, values), &token)| {
-                        let position = keys[0].len() / d;
-                        self.forward(&[token], position, &cross, (keys, values))
-                    })
-                    .collect()
+                let mut packed = Buf::scratch(tokens.len() * c.vocab);
+                for (row, ((keys, values), &token)) in packed
+                    .chunks_exact_mut(c.vocab)
+                    .zip(states.iter_mut().zip(tokens))
+                {
+                    let position = keys[0].len() / d;
+                    let logits = self.forward(&[token], position, &cross, (keys, values));
+                    row.copy_from_slice(&logits);
+                }
+                packed
             };
             let limit = c.max_tokens.saturating_sub(prompt.len());
             return crate::models::parts::beam::search(
@@ -279,9 +290,7 @@ impl Canary {
             add_into(&mut x, &layer.cross_out.forward(&att, m));
             let normed = layer.norm_mlp.apply(&x, d);
             let mut hidden = layer.fc1.forward(&normed, m);
-            team::chunks_mut(&mut hidden, c.ffn, |_, row| {
-                row.iter_mut().for_each(|v| *v = v.max(0.0))
-            });
+            relu(&mut hidden);
             add_into(&mut x, &layer.fc2.forward(&hidden, m));
         }
         let last = self.norm.apply(&x[(m - 1) * d..], d);
@@ -297,7 +306,7 @@ impl Family for Canary {
         device: Device,
     ) -> Result<Self, String> {
         let c = Config::parse(config)?;
-        let encoder_config = EncoderConfig::parse(config)?;
+        let encoder_config = EncoderConfig::parse(config, HeadKind::Encoder)?;
         let t = files.tensors(precision, device)?;
         let frontend = MelFrontend::new(encoder_config.mels);
         let width = encoder_config.hidden;
@@ -349,7 +358,7 @@ impl Family for Canary {
             // file interleaves sine and cosine); else the Transformers table.
             positions: match t.has("model.decoder.pos_enc") {
                 true => t.f32_len("model.decoder.pos_enc", c.max_tokens * d)?,
-                false => sinusoids(c.max_tokens, d),
+                false => nemo_sinusoids(c.max_tokens, d),
             },
             tokenizer: Tokenizer::parse(&files.read("tokenizer.json")?)?,
             dictionary: RwLock::new(None),
@@ -357,13 +366,13 @@ impl Family for Canary {
         })
     }
 
-    /// Terms to favor while decoding; with terms set, decoding is greedy (the
-    /// bonuses follow one sequence). See `parakeet::bias`.
     /// The languages of the prompt. Another code decodes as English.
     fn languages(&self) -> Option<Vec<String>> {
         Some(self.config.languages.clone())
     }
 
+    /// Terms to favor while decoding; with terms set, decoding is greedy (the
+    /// bonuses follow one sequence). See `parakeet::bias`.
     fn set_dictionary(&self, terms: &[String], weights: BiasWeights) -> Vec<String> {
         let (bias, skipped) = bias::build(&self.tokenizer, terms, weights);
         *self.dictionary.write() = bias;
@@ -384,18 +393,7 @@ impl Family for Canary {
 
 /// NeMo's `FixedPositionalEncoding`: `[sin | cos]` of position times
 /// `exp(-i * ln(10000^((d-2)/d)) / (d/2 - 1))`, divided by `sqrt(d)`.
-fn sinusoids(length: usize, d: usize) -> Vec<f32> {
-    let half = d / 2;
+fn nemo_sinusoids(length: usize, d: usize) -> Vec<f32> {
     let max_timescale = 10_000f64.powf((d as f64 - 2.0) / d as f64);
-    let increment = max_timescale.ln() / (half as f64 - 1.0);
-    let scale = 1.0 / (d as f64).sqrt();
-    let mut table = vec![0.0f32; length * d];
-    for pos in 0..length {
-        for i in 0..half {
-            let angle = pos as f64 * (-increment * i as f64).exp();
-            table[pos * d + i] = (angle.sin() * scale) as f32;
-            table[pos * d + half + i] = (angle.cos() * scale) as f32;
-        }
-    }
-    table
+    sinusoids(length, d, 0, max_timescale.ln(), 1.0 / (d as f64).sqrt())
 }

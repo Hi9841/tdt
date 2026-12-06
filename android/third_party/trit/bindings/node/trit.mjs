@@ -50,6 +50,8 @@ const c = {
   releaseMemory: lib.func("void trit_release_memory(void)"),
   kind: lib.func("const char *trit_kind(void *engine)"),
   free: lib.func("void trit_free(void *engine)"),
+  transcribeWith: lib.func("void *trit_transcribe_with(void *engine, const float *samples, size_t count, const char *language, int beam)"),
+  transcribeWavPlain: lib.func("void *trit_transcribe_wav(void *engine, const char *path, const char *language)"),
   transcribe: lib.func("void *trit_transcribe_json(void *engine, const float *samples, size_t count, const char *options)"),
   transcribeWav: lib.func("void *trit_transcribe_wav_json(void *engine, const char *path, const char *options)"),
   freeText: lib.func("void trit_free_text(void *text)"),
@@ -120,16 +122,16 @@ export class Trit {
 
   /**
    * @param {string | null} model a folder, a `trit models` name, or null for the default.
-   * @param {{precision?: string, device?: string}} options precision: "auto" (default; int8 for layers 384 wide and
+   * @param {{precision?: string, device?: string, cache?: boolean}} options precision: "auto" (default; int8 for layers 384 wide and
    *   more, f16 below; a GGUF file keeps its stored types), "int8" (least memory), "f16", "f32" (as the reference),
    *   or "q8_0" (ggml's Q8_0).
-   *   device: "cpu" (default), "gpu", or "auto" (the GPU for the Parakeet models when the computer has an adapter;
-   *   the CPU for the other families, which are slower on the GPU).
-   *   TRIT_DEVICE overrides device.
-   *   cache: true keeps the converted weights in `<model>/.trit/` and maps that file, so they are file memory and
-   *   not private memory (the first load writes it; the model must be on a local disk).
+   *   device: "cpu" (default: every product runs on the CPU), "gpu" (use the GPU; fails if there is no hardware GPU
+   *   adapter or built without gpu), or "auto" (GPU for Parakeet models when a hardware adapter is present; CPU
+   *   otherwise). TRIT_DEVICE overrides device.
+   *   cache: true (default) keeps converted weights in `<model>/.trit/` and maps that file directly on later
+   *   loads (TRIT_CACHE=0 disables it).
    */
-  constructor(model = null, { precision = null, device = "cpu", cache = false } = {}) {
+  constructor(model = null, { precision = null, device = "cpu", cache = true } = {}) {
     const json = { device, cache };
 
     if (precision !== null) json.precision = precision;
@@ -159,6 +161,11 @@ export class Trit {
    * @returns {string}
    */
   transcribe(samples, language = null, settings = {}) {
+    const { beam = 0, task = null, fallback = null, sampleRate = null } = settings;
+    if (task === null && fallback === null && sampleRate === null) {
+      const floats = samples instanceof Float32Array ? samples : Float32Array.from(samples);
+      return text(c.transcribeWith(this.#live(), floats, floats.length, language, beam));
+    }
     return this.#samples(samples, options(language, settings)).text;
   }
 
@@ -167,6 +174,10 @@ export class Trit {
    *   resampled); the rest as for `transcribe`, without `sampleRate`.
    */
   transcribeWav(file, language = null, settings = {}) {
+    const { beam = 0, task = null, fallback = null } = settings;
+    if (beam === 0 && task === null && fallback === null) {
+      return text(c.transcribeWavPlain(this.#live(), file, language));
+    }
     return this.#wav(file, options(language, settings)).text;
   }
 
@@ -190,16 +201,21 @@ export class Trit {
    */
   async transcribeAsync(samples, language = null, settings = {}) {
     const floats = samples instanceof Float32Array ? samples : Float32Array.from(samples);
-    const pointer = await background(c.transcribe, this.#live(), floats, floats.length, options(language, settings));
-
-    return JSON.parse(text(pointer, "the call failed or was cancelled")).text;
+    const handle = this.#live();
+    const pointer = await background(c.transcribe, handle, floats, floats.length, options(language, settings));
+    // Keep `this` reachable across await so FinalizationRegistry cannot free `handle` mid-call.
+    void this.#handle;
+    if (!pointer) throw new TritError("the call failed or was cancelled");
+    return JSON.parse(text(pointer)).text;
   }
 
   /** `transcribeWav` on a worker thread of Node. @returns {Promise<string>} */
   async transcribeWavAsync(file, language = null, settings = {}) {
-    const pointer = await background(c.transcribeWav, this.#live(), file, options(language, settings));
-
-    return JSON.parse(text(pointer, "the call failed or was cancelled")).text;
+    const handle = this.#live();
+    const pointer = await background(c.transcribeWav, handle, file, options(language, settings));
+    void this.#handle;
+    if (!pointer) throw new TritError("the call failed or was cancelled");
+    return JSON.parse(text(pointer)).text;
   }
 
   /**
@@ -208,7 +224,9 @@ export class Trit {
    * @returns {number} the calls it stopped.
    */
   cancel() {
-    return c.cancel(this.#live());
+    const stopped = c.cancel(this.#live());
+    if (stopped < 0) throw new TritError(c.lastError());
+    return stopped;
   }
 
   #samples(samples, json) {
@@ -251,7 +269,7 @@ export class Trit {
 export class Cleaner {
   #handle;
 
-  /** @param {{precision?: string, device?: string}} options as for `Trit`. */
+  /** @param {{precision?: string, device?: string}} options as for `Trit` (`device` defaults to `"cpu"`). */
   constructor(model = null, { precision = null, device = "cpu" } = {}) {
     this.#handle = c.cleanerLoad(model, precision, device);
 
@@ -312,7 +330,9 @@ export class Voice {
 
   /** @returns {number} the rate of the samples of `speak` (24000 Kokoro, 16000 MMS-TTS). */
   get sampleRate() {
-    return c.voiceSampleRate(this.#live());
+    const rate = c.voiceSampleRate(this.#live());
+    if (rate < 0) throw new TritError(c.lastError());
+    return rate;
   }
 
   /** @returns {string} "kokoro" or "vits". */
@@ -363,13 +383,23 @@ export class Voice {
    * 510-phoneme pass for Kokoro) as soon as it is made; return false to stop.
    */
   speakStream(input, onPart, settings = {}) {
+    let caught = null;
     const callback = koffi.register(
-      (samples, count) => (onPart(Float32Array.from(koffi.decode(samples, "float", Number(count)))) === false ? 0 : 1),
+      (samples, count) => {
+        try {
+          return onPart(Float32Array.from(koffi.decode(samples, "float", Number(count)))) === false ? 0 : 1;
+        } catch (err) {
+          caught = err;
+          return 0;
+        }
+      },
       koffi.pointer(SamplesFn),
     );
 
     try {
-      if (c.speakStream(this.#live(), input, voicing(settings), callback, null) < 0) throw new TritError(c.lastError());
+      const status = c.speakStream(this.#live(), input, voicing(settings), callback, null);
+      if (caught !== null) throw caught;
+      if (status < 0) throw new TritError(c.lastError());
     } finally {
       koffi.unregister(callback);
     }

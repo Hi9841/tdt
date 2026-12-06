@@ -29,8 +29,22 @@ struct LiveTake {
     stop: Arc<Mutex<Option<StopTimes>>>,
     done: Arc<AtomicBool>,
     discard: Arc<AtomicBool>,
+    /// The engine thread finished (its result was sent or discarded).
+    engine_done: Arc<AtomicBool>,
+    /// When the take was discarded (Unix ms), or 0. Bounds how long a hung
+    /// engine thread can hold a silent restart pending.
+    discarded_at_ms: Arc<AtomicU64>,
     typing_generation: Arc<AtomicU64>,
     handle: CaptureHandle,
+}
+
+/// Marks the engine thread done on drop, including a panic unwind.
+struct EngineDone(Arc<AtomicBool>);
+
+impl Drop for EngineDone {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 impl LiveTake {
@@ -47,14 +61,18 @@ impl LiveTake {
             stop: Arc::new(Mutex::new(None)),
             done: Arc::new(AtomicBool::new(false)),
             discard: Arc::new(AtomicBool::new(false)),
+            engine_done: Arc::new(AtomicBool::new(engine.is_none())),
+            discarded_at_ms: Arc::new(AtomicU64::new(0)),
             typing_generation: Arc::new(AtomicU64::new(typing_generation)),
             handle,
         };
         let (tx, rx) = crossbeam_channel::unbounded();
         if let Some(engine) = engine {
             let discard = Arc::clone(&take.discard);
+            let engine_done = Arc::clone(&take.engine_done);
             let typing_generation = Arc::clone(&take.typing_generation);
             std::thread::spawn(move || {
+                let _done = EngineDone(engine_done);
                 priority::raise_thread();
                 let result = engine.transcribe_live_reporting(&rx);
                 if !discard.load(Ordering::SeqCst) {
@@ -106,9 +124,25 @@ impl LiveTake {
         }
     }
 
-    fn discard(self) {
+    fn discard_and_stop(&self) {
+        self.discarded_at_ms
+            .store(voice_stt_desktop::now_ms().max(1), Ordering::SeqCst);
         self.discard.store(true, Ordering::SeqCst);
         self.stop(Instant::now());
+    }
+
+    /// How long ago the take was discarded, if it was.
+    fn discarded_for(&self) -> Option<Duration> {
+        let at = self.discarded_at_ms.load(Ordering::SeqCst);
+        (at > 0).then(|| Duration::from_millis(voice_stt_desktop::now_ms().saturating_sub(at)))
+    }
+
+    fn discard(self) {
+        self.discard_and_stop();
+    }
+
+    fn engine_done(&self) -> bool {
+        self.engine_done.load(Ordering::SeqCst)
     }
 
     fn is_held(&self) -> bool {
@@ -179,12 +213,10 @@ enum Restart {
 /// The press of a shortcut, a click on the pill, or the release.
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
+    #[cfg(windows)]
     Press(u64),
     #[cfg(windows)]
-    HoldReleased {
-        asked: Instant,
-        generation: u64,
-    },
+    HoldReleased { asked: Instant, generation: u64 },
     #[cfg(windows)]
     Toggled(Instant),
     #[cfg(target_os = "linux")]
@@ -219,6 +251,8 @@ pub struct Dictation {
     /// A microphone that failed during the take, for the notice after its text.
     microphone_lost: Option<String>,
     restart: Restart,
+    /// The typing generation a pending restart presses with.
+    restart_generation: u64,
     engine: EngineSlot,
     injector: Arc<PasteInjector>,
     settings: Settings,
@@ -236,6 +270,7 @@ impl Dictation {
         engine: EngineSlot,
         settings: Settings,
         frozen: bool,
+        injector: Arc<PasteInjector>,
     ) -> Self {
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
         Self {
@@ -248,8 +283,9 @@ impl Dictation {
             limit_notice: false,
             microphone_lost: None,
             restart: Restart::None,
+            restart_generation: 0,
             engine,
-            injector: Arc::new(PasteInjector::new()),
+            injector,
             settings,
             target: Arc::new(Mutex::new(None)),
             events_tx,
@@ -336,9 +372,64 @@ impl Dictation {
             self.limit_notice = at_limit;
             stop_now = true;
         }
+        // A silent restart whose discarded take has fully ended presses
+        // again now; until then the press below returns at its busy guard
+        // and the retry happens on the next step. A discarded take whose
+        // engine thread has not exited for 30 s (a hung decode) is dropped
+        // instead, so the shortcut cannot wedge quietly.
+        if self.restart == Restart::Pending {
+            let wedged = self.take.as_ref().is_some_and(|take| {
+                !take.engine_done()
+                    && take
+                        .discarded_for()
+                        .is_some_and(|for_how_long| for_how_long >= Duration::from_secs(30))
+            });
+            if wedged {
+                self.take = None;
+                self.restart = Restart::None;
+                changes.push(ViewChange::Error(
+                    "The previous speech job did not finish. Press the shortcut to dictate again."
+                        .into(),
+                    ErrorKind::Other,
+                ));
+            } else if self.take.as_ref().is_none_or(LiveTake::engine_done) {
+                self.take = None;
+                // A press the user already made consumes the restart
+                // itself; jumping ahead of it would stop the restarted
+                // take at birth. A release means the user let go, so the
+                // restart has no purpose.
+                #[cfg(windows)]
+                {
+                    let user_pressed = input.iter().any(|i| matches!(i, Input::Press(_)));
+                    let user_released = input
+                        .iter()
+                        .any(|i| matches!(i, Input::HoldReleased { .. } | Input::Toggled(_)));
+                    if user_pressed {
+                    } else if user_released {
+                        self.restart = Restart::None;
+                    } else {
+                        input.insert(0, Input::Press(self.restart_generation));
+                    }
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    let user_pressed = input
+                        .iter()
+                        .any(|i| matches!(i, Input::Start | Input::Toggle));
+                    let user_released = input.iter().any(|i| matches!(i, Input::Stop));
+                    if user_pressed {
+                    } else if user_released {
+                        self.restart = Restart::None;
+                    } else {
+                        input.insert(0, Input::Start);
+                    }
+                }
+            }
+        }
         if !self.frozen {
             for input in input {
                 match input {
+                    #[cfg(windows)]
                     Input::Press(generation) => self.press(generation, &mut changes, &mut stop_now),
                     #[cfg(windows)]
                     Input::HoldReleased { asked, generation } => {
@@ -389,7 +480,7 @@ impl Dictation {
 
     /// A stream error, or a stream that stopped during the take. Returns
     /// true when the take must stop.
-    fn check_stream(&mut self, input: &mut Vec<Input>, changes: &mut Vec<ViewChange>) -> bool {
+    fn check_stream(&mut self, _input: &mut Vec<Input>, changes: &mut Vec<ViewChange>) -> bool {
         let recording = self.recording();
         let Some(error) = self.recorder.as_ref().and_then(|recorder| {
             recorder.take_error().or_else(|| {
@@ -414,14 +505,17 @@ impl Dictation {
             log::note(&format!(
                 "The microphone gave no audio. TDT opens it again in the same take. {error}"
             ));
-            let generation = self.take.take().map_or_else(typed_generation, |take| {
+            // Keep the discarded take until its engine thread exits: the
+            // restarted press retries each step instead of starting a
+            // second decode next to it.
+            let generation = self.take.as_ref().map_or_else(typed_generation, |take| {
                 let generation = take.typing_generation.load(Ordering::SeqCst);
-                take.discard();
+                take.discard_and_stop();
                 generation
             });
+            self.restart_generation = generation;
             self.phase = Phase::Idle;
             self.restart = Restart::Pending;
-            input.insert(0, Input::Press(generation));
             false
         } else if self.is_busy() {
             // The audio before the failure is already with the engine:
@@ -446,7 +540,11 @@ impl Dictation {
             *stop_now = true;
         }
         // One take at a time: the recorder and the engine have one session.
-        let pump_busy = self.take.as_ref().is_some_and(|take| !take.is_done());
+        // A discarded take counts until its engine thread has exited.
+        let pump_busy = self
+            .take
+            .as_ref()
+            .is_some_and(|take| !take.is_done() || !take.engine_done());
         if self.is_busy() || pump_busy {
             return;
         }

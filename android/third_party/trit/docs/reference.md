@@ -1,20 +1,24 @@
 # Trit reference
 
-Trit is a speech-to-text and text-to-speech engine for the CPU. It runs
+Trit is an offline speech-to-text and text-to-speech engine. It runs
 Parakeet, Canary, Whisper, and Moonshine checkpoints as published on Hugging
-Face, with its own kernels: no Python, no PyTorch, no ONNX Runtime. The
-products run on the CPU. Speech to text can also run them on the GPU: see
-[GPU](#gpu). Audio in, text out. It can also clean a raw transcript with
-Superwhisper S1-mini, and speak text with Kokoro-82M (28 English voices)
-or a VITS voice (Meta MMS-TTS).
+Face, with its own kernels: no Python, no PyTorch, no ONNX Runtime.
+Trit runs on the **CPU by default** (`Device::Cpu`, `--device cpu`,
+`device="cpu"`). GPU acceleration (Vulkan, DirectX 12, Metal) is compiled in
+by default (`default = ["gpu"]`) so callers can opt in at runtime with
+`--device gpu`, `Device::Gpu`, `device="gpu"`, or `TRIT_DEVICE=gpu`, or choose
+`auto` (GPU for Parakeet when a hardware GPU is present, CPU fallback
+otherwise); see [GPU](#gpu). Pass `--no-default-features` for a smaller
+CPU-only build with no GPU dependencies.
+Trit can also clean a raw transcript with Superwhisper S1-mini, and speak text
+with Kokoro-82M (28 English voices) or a VITS voice (Meta MMS-TTS).
 
 [TDT](https://github.com/Hi9841/tdt), an offline dictation app for Windows,
 uses Trit for all of its speech.
 Trit is free under the AGPL-3.0; commercial use needs a commercial licence (see [License](#license)).
 The website, with benchmarks and a comparison: <https://hi9841.github.io/trit/>.
 
-**Agents:** read [AGENTS.md](../AGENTS.md) first. It gives the steps to put Trit
-into a program, and the rules to change Trit.
+**Coding agents, scripts, and developers:** read [AGENTS.md](../AGENTS.md) first for integration steps and repository rules.
 
 ## Start here
 
@@ -70,17 +74,17 @@ Every integration, in every language, follows these rules.
 ## Select a model
 
 Measured on 456 English clips (LibriSpeech test-clean and test-other,
-developer terms, everyday dictation), AMD Ryzen 9 7950X3D, Trit's default
+developer terms, everyday dictation), AMD Ryzen 9 7950X3D, Trit's default CPU
 settings. Full results: [docs/engine-comparison.md](engine-comparison.md).
 
 | Model | Size | Word error rate | Time per clip | Memory | Use it for |
 |---|---:|---:|---:|---:|---|
-| `parakeet-redux` | 178 MB | 3.37 % | 36 ms | 627 MB | The default: small, fast, accurate. TDT uses it. |
-| `parakeet-tdt-0.6b-v3` | 2.5 GB | **2.38 %** | 39 ms | 1187 MB | The fewest errors. 25 European languages. |
-| `moonshine-tiny` | 108 MB | 6.41 % | 37 ms | 239 MB | The smallest English model. |
-| `moonshine-base` | 246 MB | 4.78 % | 62 ms | 271 MB | Small English model, fewer errors than tiny. |
-| `whisper-tiny` | 151 MB | 8.75 % | 67 ms | 229 MB | 99 languages in a small model. |
-| `whisper-base.en` | 290 MB | 5.39 % | 117 ms | 293 MB | Whisper for English. |
+| `parakeet-redux` | 178 MB | 3.37 % | 34 ms | 534 MB | The default: small, fast, accurate. TDT uses it. |
+| `parakeet-tdt-0.6b-v3` | 2.5 GB | **2.38 %** | 38 ms | 1010 MB | The fewest errors. 25 European languages. |
+| `moonshine-tiny` | 108 MB | 6.41 % | 21 ms | 209 MB | The smallest English model. |
+| `moonshine-base` | 246 MB | 4.78 % | 44 ms | 327 MB | Small English model, fewer errors than tiny. |
+| `whisper-tiny` | 151 MB | 8.75 % | 44 ms | 219 MB | 99 languages in a small model. |
+| `whisper-base.en` | 290 MB | 5.39 % | 71 ms | 279 MB | Whisper for English. |
 
 Time per clip is the median on LibriSpeech test-clean (clips of 2 to 35 s).
 Memory is the working set after all clips.
@@ -116,6 +120,7 @@ Flags of `transcribe`:
 | `--timestamps` | off | Timed segments too: sentences for Parakeet, windows for the others |
 | `--precision auto\|int8\|f16\|f32\|q8_0` | `auto` | How the weights are held; see [Precision](#precision) |
 | `--device cpu\|gpu\|auto` | `cpu` | Where the products run; see [GPU](#gpu). `TRIT_DEVICE` overrides this |
+| `--no-cache` | off (cache on) | Do not read or write `<model>/.trit/` mapped weight caches. `TRIT_CACHE=0` overrides |
 | `--beam <n>` | 5 for Whisper and Moonshine, 1 for Canary | Beams; 1 is greedy, at most 16 |
 | `--cleanup` | off | Clean each transcript with S1-mini; `--cleanup-model`, `--styling`, `--structure`, `--context` as for `clean` |
 | `--format toon\|json\|text` | `toon` | `json` for programs; `text` gives one transcript per line |
@@ -126,7 +131,7 @@ trit transcribe clips/ --model whisper-large-v3-turbo --format json
 trit transcribe interview.wav --model parakeet-tdt-0.6b-v3 --language de
 trit transcribe take.wav --dictionary terms.txt --cleanup --format text
 trit transcribe meeting.wav --timestamps --precision f32
-trit transcribe meeting.wav --device auto
+trit transcribe meeting.wav --device gpu
 trit clean "so um send the report by friday no wait thursday"
 trit speak "The build passed. Ship it." --out done.wav
 ```
@@ -161,8 +166,8 @@ trit::release_memory();                                  // when the app goes id
 
 | Item | Meaning |
 |---|---|
-| `Trit::load(dir) -> Result<Trit, String>` | Loads a model folder; the family comes from `config.json` |
-| `Trit::load_with(dir, &LoadOptions { precision, device, cache })` | The same with a `Precision` (`Auto`, `Int8`, `F16`, `F32`, `Q8_0`), a `Device` (`Cpu` default, `Gpu`, `Auto`), and `cache` (see "Weight cache") |
+| `Trit::load(dir) -> Result<Trit, String>` | Loads a model folder with `LoadOptions::default()` (`Device::Cpu`, `Precision::Auto`, `cache: true`); the family comes from `config.json` |
+| `Trit::load_with(dir, &LoadOptions { precision, device, cache })` | The same with a `Precision` (`Auto`, `Int8`, `F16`, `F32`, `Q8_0`), a `Device` (`Cpu` default, `Gpu`, `Auto`), and `cache` (`true` default; see "Weight cache") |
 | `Trit::load_reporting(dir, &LoadOptions, Option<Arc<dyn Fn(f32) + Send + Sync>>)` | `load_with`; the function gets the fraction loaded, 0 to 1, for a progress bar. The value never goes back. The calls come from the loading thread and from worker threads |
 | `Trit::transcribe(&self, &[f32]) -> String` | Text; the model detects the language |
 | `Trit::transcribe_with(&self, &[f32], &Options) -> String` | Text with `Options { language, task, beam, fallback, cancel }` |
@@ -214,9 +219,9 @@ trit_free(engine);
 | Function | Returns |
 |---|---|
 | `trit_load(const char *model)` | An engine, or NULL. A folder, a name, or NULL for the default |
-| `trit_load_with(const char *model, const char *precision)` | The same with `"auto"` (or NULL), `"int8"`, `"f16"`, `"f32"`, `"q8_0"`. The device stays `"cpu"` |
-| `trit_load_ex(const char *model, const char *precision, const char *device)` | `trit_load_with` plus `"cpu"` (or NULL), `"gpu"`, or `"auto"` |
-| `trit_load_json(const char *model, const char *options)` | `trit_load` with options. `options` is NULL or a JSON object with any of `precision`, `device`, `cache` (`true`: see "Weight cache"). An unknown key fails |
+| `trit_load_with(const char *model, const char *precision)` | The same with `"auto"` (or NULL), `"int8"`, `"f16"`, `"f32"`, `"q8_0"`. Uses default device (`"cpu"`) and weight cache |
+| `trit_load_ex(const char *model, const char *precision, const char *device)` | `trit_load_with` plus `"cpu"` (default, or NULL), `"gpu"`, or `"auto"` |
+| `trit_load_json(const char *model, const char *options)` | `trit_load` with options. `options` is NULL or a JSON object with any of `precision`, `device`, `cache` (`true` by default; see "Weight cache"). An unknown key fails |
 | `trit_gpu_info(void)` | The adapter text, or NULL. Free with `trit_free_text`. `trit_last_error` gives the reason |
 | `trit_kind(engine)` | The `model_type`, static |
 | `trit_transcribe(engine, const float *samples, size_t count, const char *language)` | Text, or NULL |
@@ -259,7 +264,7 @@ dependencies (ctypes). Copy it next to your code. It finds the library at
 ```python
 import trit
 
-engine = trit.Trit("parakeet-redux")              # folder, name, or None; precision="f16", device="auto", cache=True
+engine = trit.Trit("parakeet-redux")              # folder, name, or None; precision="f16", device="cpu", cache=True (use "gpu" or "auto" for GPU)
 print(trit.gpu_info())                            # the adapter, or TritError
 print(engine.kind)                                # "parakeet_tdt"
 print(engine.transcribe_wav("take.wav", language="en"))
@@ -298,7 +303,7 @@ to the program. .NET 7 or later.
 ```csharp
 using TritSpeech;
 
-using var engine = new Trit("parakeet-redux");           // precision, device ("cpu", "gpu", "auto"), cache: true
+using var engine = new Trit("parakeet-redux");           // precision, device ("cpu" default, "gpu", "auto"), cache: true
 Console.WriteLine(Trit.GpuInfo());                       // the adapter, or TritException
 Console.WriteLine(engine.TranscribeWav("take.wav", "en"));
 Console.WriteLine(engine.Transcribe(samples, "en"));     // float[] or Span<float>, 16 kHz mono
@@ -330,7 +335,7 @@ Errors throw `TritException`. The options of each call are `language`,
 ```js
 import { Trit, Cleaner, Voice, gpuInfo, releaseMemory } from "./trit.mjs";
 
-const engine = new Trit("parakeet-redux");             // second argument: { precision: "f16", device: "auto", cache: true }
+const engine = new Trit("parakeet-redux");             // second argument: { precision: "f16", device: "cpu", cache: true } ("gpu" or "auto" for GPU)
 console.log(gpuInfo());                                // the adapter, or TritError
 console.log(engine.transcribeWav("take.wav", "en"));
 console.log(engine.transcribe(samples, "en"));         // Float32Array, 16 kHz mono
@@ -487,7 +492,8 @@ The text of an F32 GGUF file is the same as from the model's own files; see
 | whisper-tiny-q8_0 | handy-computer/whisper-tiny-gguf | Whisper (GGUF, Q8_0) | 99 | 46 |
 | s1-mini | superwhisper/s1-mini | Qwen3 text model (cleanup) | English | 1503 |
 | kokoro-82m | hexgrad/Kokoro-82M | Kokoro voice (text to speech), 28 English voices | English (US, GB) | 327 |
-| graphemes_to_phonemes_en_us, _en_gb | PeterReid/graphemes_to_phonemes_en_us, _gb | The phonemizer's fallback for unknown words | English | 3 |
+| graphemes_to_phonemes_en_us | PeterReid/graphemes_to_phonemes_en_us | The phonemizer's fallback for unknown words (American) | English | 3 |
+| graphemes_to_phonemes_en_gb | PeterReid/graphemes_to_phonemes_en_gb | The phonemizer's fallback for unknown words (British) | English | 3 |
 | mms-tts-eng | facebook/mms-tts-eng | VITS voice (text to speech) | English | 145 |
 
 Download only the files Trit reads:
@@ -665,34 +671,29 @@ Both runtimes speak; Parakeet Redux transcribes both.
 
 ## Weight cache
 
-`LoadOptions { cache: true, .. }` (Rust; `"cache": true` of
-`trit_load_json`; `cache` in the three bindings) keeps the converted weights
-of a model in `<model>/.trit/weights-<version>-<precision>-<kernels>.bin` and
-maps that file. The files of the model stay as published. `Trit` and
-`Cleaner` take it; a voice does not.
+`LoadOptions::cache` is on by default (`--no-cache` on the CLI, `"cache": false`
+in `trit_load_json`, `cache=False` / `cache: false` in the bindings, or
+`TRIT_CACHE=0` in the environment to turn it off). It stores converted weights
+in `<model>/.trit/weights-<version>-<precision>-<kernels>.bin` and maps that
+file directly on later loads. Model files on disk stay untouched. `Trit` and
+`Cleaner` use it; voices do not.
 
-- Memory: the weights count as file memory, shared and not private, and the
-  system can drop their pages under memory pressure and read them back from
-  the file, not from the page file. Parakeet Ultra: private memory 828 MB
-  without the cache, 21 MB with it; Parakeet Redux: 425 MB and 24 MB. The
-  working set falls by 10 to 50 MB too: the weights are not in the heap.
-- Disk: the file is the size of the weights in memory (Ultra 725 MB,
-  Redux 293 MB).
-- Time: the first load writes the file and loads again (Ultra 2.0 s, Redux
-  0.75 s). A later load takes about 100 ms more than one without the cache
-  (Ultra 0.46 s against 0.35 s), because it compares the file with the
-  fresh conversion.
-- Text: every load converts the weights and maps a buffer only when the file
-  holds the same bytes. A stale or damaged file only costs a rewrite; it
-  cannot change a transcript.
-- Files: a load removes the cache files of other Trit versions and kernel
-  paths. The files of the other precisions stay.
-- Keep the model folder on a local disk when you use the cache. If the file
-  goes away while the engine runs (a network folder that disconnects, a
-  removable disk, a tool that truncates the file), the next read of the
-  weights is an access fault that stops the process. No program can catch it.
-  On Windows, a load from a network, removable, or optical disk uses no
-  cache for this reason: it loads as without `cache`.
+- Memory: mapped weights count as shared file memory rather than private heap
+  memory, so the OS can drop and reload pages under memory pressure instead of
+  paging them out. Parakeet Ultra: private memory drops from 828 MB to 21 MB;
+  Parakeet Redux: 425 MB to 24 MB.
+- Speed: after the first load builds the cache, later loads verify the source
+  directory fingerprint and payload/index checksums and map named buffers directly
+  without re-reading or reconverting source tensors (on Parakeet TDT 0.6B v3,
+  warm loads drop from >1 s to under 100 ms).
+- Disk: the cache file matches the in-memory converted weight size (Redux
+  ~293 MB, Ultra ~725 MB). Old Trit versions and stale kernel-path caches are
+  cleaned up automatically; caches for other precisions stay.
+- Integrity and safety: any source change or byte corruption invalidates the
+  fingerprint or checksum and triggers a clean rebuild. On read-only folders,
+  or on network, removable, or optical disks (Windows), Trit skips the cache
+  silently and loads into private memory. Keep cached model folders on a local
+  disk.
 
 ## Precision
 
@@ -748,10 +749,10 @@ Threads:
   others wait, and a parked thread gets its cores back when it wakes. The
   team reads the set from the calling thread: a caller that pins itself to
   fewer cores gets fewer threads.
-- macOS: one thread per performance core (`hw.perflevel0.physicalcpu`).
-  macOS has no affinity masks, so each team thread runs at the
-  user-interactive QoS class, and macOS keeps it on a performance core. A
-  team with a thread on an efficiency core runs at the speed of that core.
+- macOS: one thread per core in the fastest tier and in each additional
+  tier that macOS identifies by a name other than `Efficiency`. Trit
+  requests user-interactive QoS for team threads. On Intel Macs without
+  performance tiers, Trit uses the physical core count.
 
 macOS: build on the Mac with `cargo build --release --workspace` (Apple
 Silicon or Intel); Trit needs no other tool. The GPU path uses Metal (see
@@ -759,39 +760,63 @@ Silicon or Intel); Trit needs no other tool. The GPU path uses Metal (see
 
 ## GPU
 
-Speech to text can run on the GPU through wgpu: DirectX 12, Vulkan, or Metal.
-The Parakeet encoder (all of it, for a take of 48 frames or more) and the
-dense and ternary products of the other models run there. Text to speech
-and the decoder heads stay on the CPU.
-Build Trit with the `gpu` feature:
+Speech to text runs on the **CPU by default** (`Device::Cpu`, `--device cpu`,
+`device="cpu"`). GPU acceleration through wgpu (DirectX 12, Vulkan, or Metal)
+is compiled in by default (`default = ["gpu"]`) so callers can opt in at runtime
+with `--device gpu`, `Device::Gpu`, `device="gpu"`, or `TRIT_DEVICE=gpu`, or
+choose `auto` (GPU for Parakeet when a hardware GPU is present, CPU fallback
+otherwise).
+When enabled at runtime, the Parakeet encoder (all of it, for a take of 48
+frames or more), the dense, int8 (`tiled_int8_f16.wgsl` with `tiled_int8.wgsl`
+fallback), and ternary products of the models, and the resident `AudioEncoder`
+(on supported adapters) run on the GPU. Text to speech and the decoder heads
+stay on the CPU.
+To build without GPU dependencies (for phone or CPU-only targets):
 
 ```powershell
-cargo build --release --features gpu
+cargo build --release --no-default-features
 ```
 
-`trit-ffi` turns this feature on. The `trit` crate leaves it off until you
-ask for it. Without the feature the build has no GPU code, and the text is
-the same as in the last release.
+Without the `gpu` feature the build has no GPU code: `Device::Cpu` and
+`Device::Auto` run on the CPU, and `Device::Gpu` fails.
 
 | Device | Effect |
 |---|---|
 | `cpu` (default) | Every product runs on the CPU |
-| `gpu` | Dense and ternary products run on the GPU. The load fails when the computer has no adapter, or when the build has no `gpu` feature |
-| `auto` | The faster device for the model: the GPU for the Parakeet families when an adapter is present, the CPU for all other families and when the adapter is missing |
+| `gpu` | Dense, int8, and ternary products run on the GPU. The load fails when the computer has no hardware GPU adapter (software adapters such as Microsoft Basic Render Driver are rejected), or when built with `--no-default-features` |
+| `auto` | GPU for the Parakeet families when a hardware GPU adapter is present, CPU for all other families and when no hardware GPU adapter is available |
 
 `TRIT_DEVICE` (`cpu`, `gpu`, or `auto`) overrides the device of a load.
-`trit doctor` prints the adapter, or the reason there is none.
+Set `WGPU_BACKEND` to `dx12`, `vulkan`, or `metal` to require that GPU backend.
+`trit doctor` prints the hardware adapter, or the reason there is none.
 `trit_gpu_info` returns the adapter text. It returns NULL, and
-`trit_last_error` gives the reason, when the computer has no adapter.
+`trit_last_error` gives the reason, when the computer has no hardware adapter.
 A GPU error does not stop a call: Trit runs that call on the CPU and writes
 one line to stderr, or to the function of `set_log`. After 3 failures in
 sequence, all later calls of the process use the CPU.
 
-`auto` does not select the GPU for the other families, because each of
-their dense products goes to the GPU and back. On an RTX 4090 (Vulkan)
-against a Ryzen 7950X3D, 3 clips of 5 s (2026-11-09): Whisper tiny 89 ms
-on the GPU and 51 ms on the CPU, base.en 176 and 90 ms, large-v3-turbo
-2030 and 795 ms. `gpu` still puts these families on the GPU.
+`auto` keeps the other families on the CPU until GPU execution is qualified
+across adapters and operating systems. Before the resident audio encoder,
+per-product transfers on an RTX 4090 (Vulkan) against a Ryzen 7950X3D over 3
+clips of 5 s (2026-11-09) ran slower than the CPU (Whisper tiny 89 ms versus
+51 ms, base.en 176 versus 90 ms, large-v3-turbo 2030 versus 795 ms). When
+`--device gpu` (or `Device::Gpu`) is selected on adapters with the verified
+exact-GELU pipeline (Vulkan, Metal, and DX12 on the GeForce RTX 4090, PCI
+`10de:2684`), Whisper, Voxtral, and MOSS run a single-submit resident GPU audio
+encoder, and Whisper fuses its decoder `cross_kv` projections into that same
+submission. Whisper's remaining decoder projections upload only if a token batch
+is large enough to run on the GPU, such as a long dictionary prompt.
+
+On other DX12 adapters, exact GELU is disabled, so the resident audio encoder
+stays off and dense exact-GELU pairs keep the two-product path when
+`--device gpu` is forced. On Metal and the RTX 4090 DX12 adapter, Trit compiles
+the exact-GELU pipeline at first use so models without exact GELU pay no
+compile cost at load. When the exact-GELU pipeline is unavailable on an adapter,
+such as when compiling it fails, the resident audio encoder is skipped and
+eligible dense matrix products can still run unfused on the GPU with CPU GELU
+and CPU attention between layers. If three fused `cross_kv` calls fail in a row,
+Whisper disables fused `cross_kv` and runs decoder `cross_kv` projections
+separately after encoding. This does not change `auto`.
 
 The GPU sums in another order than the CPU, so some takes differ from the
 CPU text. Parakeet Redux on an RTX 4090 (Vulkan), 46 takes of 0.8 to 39 s, median
@@ -811,6 +836,9 @@ Parakeet Redux. Other models run on the GPU and gain little; a decoder step
 
 ## Behavior and limits
 
+- **Centered mel features:** Granite Speech and Voxtral Realtime reject a
+  transform length (`n_fft`) outside 1 to 4096 at load. Their direct DFT
+  stores a basis whose size grows quadratically with the transform length.
 - **Long audio:** Trit cuts long audio at the quietest 100 ms near the end of
   each window: 30 s for Whisper and Moonshine, 40 s for Canary, 60 s for
   Parakeet.
@@ -836,12 +864,13 @@ Parakeet Redux. Other models run on the GPU and gain little; a decoder step
   and one segment per window for the others.
 - **Silence:** Parakeet returns an empty string under 80 ms of audio, and
   Redux when its speech head finds no 0.1 s of speech. Whisper and Moonshine
-  skip a window under -60 dBFS, and Whisper drops a window that the model
-  rates as no speech.
-- **Threads:** Parakeet and S1-mini use one pinned worker per physical core
-  of the largest L3 domain; Whisper and the voice use every physical core. Workers spin
-  for 3 ms after a step, then sleep, so an idle engine uses no CPU. `TRIT_THREADS` sets the
-  count.
+  skip a window under -60 dBFS RMS unless a 20 ms frame reaches -60 dBFS RMS
+  and has at least four times the window's mean power. Whisper also drops
+  a window that the model rates as no speech.
+- **Threads:** Parakeet uses one pinned worker per physical core of the
+  largest L3 domain where the OS provides L3 affinity. Whisper, S1-mini,
+  and the voice use the full team for the OS. Workers spin for 3 ms after
+  a step, then sleep. `TRIT_THREADS` sets the count.
 - **CPU:** x86-64 with AVX-512 or AVX2 (with F16C) is fast; int8 also uses
   AVX-VNNI. arm64 runs NEON, and uses `sdot` and `smmla` when the CPU has
   them. The scalar path gives the same text and is much slower. x86-64
@@ -858,7 +887,9 @@ Parakeet Redux. Other models run on the GPU and gain little; a decoder step
 | `TRIT_VOICE` | The voice folder, when the caller names none (else Kokoro, then MMS-TTS) |
 | `TRIT_THREADS` | The worker count; turns pinning off |
 | `TRIT_FAST_CORES` | `1`: on a Windows hybrid CPU, the team uses only the cores of the highest efficiency class (4 or more) |
-| `TRIT_DEVICE` | `cpu`, `gpu`, or `auto`. Overrides the device of a load |
+| `TRIT_DEVICE` | `cpu` (default), `gpu`, or `auto`. Overrides the device of a load |
+| `TRIT_CACHE` | `0`/`false`/`off` disables `<model>/.trit/` weight caching; `1`/`true`/`on` enables it |
+| `WGPU_BACKEND` | Restricts GPU selection to a backend compiled into the build. Verify it with `trit doctor` |
 | `TRIT_ISA` | Forces another kernel path, for tests: `scalar`, `avx2`, or `avxvnni` on x86-64; `scalar`, `neon`, or `dotprod` on arm64 |
 | `TRIT_LIB` | The library path, for the Python and Node bindings |
 
@@ -872,8 +903,8 @@ Parakeet Redux. Other models run on the GPU and gain little; a decoder step
 | `src/catalog.rs` | The model catalog |
 | `src/cleanup.rs` | `Cleaner`: S1-mini prompt and styles |
 | `src/tts/` | Text to speech: `Voice` and `Voicing` (`mod.rs`), Kokoro (`kokoro/`), VITS (`vits.rs`), their layers (`conv.rs`, `lstm.rs`, `noise.rs`), the English phonemizer (`english/`: tokenizer, tagger, lexicon, numbers, BART fallback, data) |
-| `src/cpu/` | Kernels and threads: f32/f16 GEMM (`fgemm.rs`), dense layers and `Precision` (`gemm.rs`), int8 (`int8.rs`), ternary (`kernels.rs`), f16 matvec (`half.rs`), worker teams (`team.rs`), safetensors reader (`tensors.rs`), PyTorch checkpoint reader (`torch_file.rs`), ggml block types (`ggml_quants.rs`), Fermion records (`fermion.rs`) |
-| `src/gpu/` | GPU matrix products and the Parakeet encoder through wgpu (DX12, Vulkan, Metal), behind the `gpu` feature |
+| `src/cpu/` | Kernels and threads: f32/f16 GEMM (`fgemm.rs`), dense layers and `Precision` (`gemm.rs`), int8 (`int8.rs`), ternary (`kernels.rs`), f16 matvec (`half.rs`), isolated microbenchmarks (`bench.rs`), worker teams (`team.rs`), safetensors reader (`tensors.rs`), PyTorch checkpoint reader (`torch_file.rs`), ggml block types (`ggml_quants.rs`), Fermion records (`fermion.rs`) |
+| `src/gpu/` | GPU matrix products and the Parakeet encoder through wgpu (DX12, Vulkan, Metal), behind the `gpu` feature (on by default) |
 | `src/audio/` | WAV reader and writer, STFT and its inverse (`stft.rs`), power spectrum (`dft.rs`), NeMo log-mel (`mel.rs`), Whisper log-mel (`whisper_mel.rs`), log-mel from a file's filterbank (`table_mel.rs`), Kaldi filterbank (`kaldi_fbank.rs`), windows for long audio |
 | `src/text/` | SentencePiece tokenizer (Parakeet, Moonshine), BPE: byte-level (Whisper, Qwen, Granite) and SentencePiece BPE |
 | `src/models/mod.rs` | `FAMILIES`: one row per `model_type` (its loader and thread spread), and the `Family` trait |

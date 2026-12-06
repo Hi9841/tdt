@@ -13,7 +13,7 @@ use crate::cpu::kernels::Ternary;
 use crate::cpu::store::Store;
 use crate::cpu::team;
 use crate::cpu::tensors::Tensors;
-use crate::layers::{conv_columns, folded_batch_norm, Norm, Rotary};
+use crate::layers::{conv_columns, folded_batch_norm, relu, scale_all, softmax_rows, Norm, Rotary};
 use crate::Cancel;
 use parking_lot::{Mutex, RwLock};
 use std::sync::{Arc, Weak};
@@ -25,9 +25,9 @@ thread_local! {
     static SCRATCH: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// Queries per attention task: a short take still makes several tasks per
-/// head, and a block reads t+31 positions instead of 2t-1 per query.
-const ATTENTION_ROWS: usize = 32;
+/// Queries per attention task: aligns cleanly with AVX-512 6-row tiles (4x6 = 24),
+/// trims the relative-position band to `t + 23`, and keeps task scratch L2-resident.
+const ATTENTION_ROWS: usize = 24;
 
 #[derive(Debug, Clone)]
 pub struct Config {
@@ -201,16 +201,24 @@ impl Attention {
         if left < 0 || right < 0 {
             return Err("config.json: an attention context with one open side".into());
         }
-        let (left, right) = (left as usize, right as usize);
+        let (left, right) = (
+            usize::try_from(left).map_err(|_| "config.json: bad attention context")?,
+            usize::try_from(right).map_err(|_| "config.json: bad attention context")?,
+        );
         match json
             .str("encoder_config.attention_style")
             .unwrap_or("regular")
         {
             "regular" => Ok(Self::Band { left, right }),
-            "chunked_limited" => Ok(Self::Chunked {
-                chunk: right + 1,
-                left_chunks: left / (right + 1),
-            }),
+            "chunked_limited" => {
+                let chunk = right
+                    .checked_add(1)
+                    .ok_or("config.json: attention context overflows")?;
+                Ok(Self::Chunked {
+                    chunk,
+                    left_chunks: left / chunk,
+                })
+            }
             other => Err(format!("config.json: attention style `{other}` is not run")),
         }
     }
@@ -219,10 +227,13 @@ impl Attention {
     fn keys(self, i: usize, t: usize) -> std::ops::Range<usize> {
         match self {
             Self::Full => 0..t,
-            Self::Band { left, right } => i.saturating_sub(left)..(i + right + 1).min(t),
+            Self::Band { left, right } => {
+                i.saturating_sub(left)..i.saturating_add(right).saturating_add(1).min(t)
+            }
             Self::Chunked { chunk, left_chunks } => {
                 let own = i / chunk;
-                own.saturating_sub(left_chunks) * chunk..((own + 1) * chunk).min(t)
+                own.saturating_sub(left_chunks).saturating_mul(chunk)
+                    ..own.saturating_add(1).saturating_mul(chunk).min(t)
             }
         }
     }
@@ -246,14 +257,8 @@ pub enum HeadKind {
 }
 
 impl Config {
-    pub fn parse(json: &Json) -> Result<Self, String> {
-        let head = match json.str("model_type") {
-            Some("parakeet_tdt") => HeadKind::Transducer,
-            Some("parakeet_rnnt" | "gigaam_rnnt") => HeadKind::Rnnt,
-            Some("parakeet_ctc" | "gigaam_ctc" | "medasr") => HeadKind::Ctc,
-            Some("canary" | "canary_qwen") => HeadKind::Encoder,
-            other => return Err(format!("config.json: no encoder for `{other:?}`")),
-        };
+    /// The encoder of `json` with the head that the family names.
+    pub fn parse(json: &Json, head: HeadKind) -> Result<Self, String> {
         let enc = |key: &str| json.num(&format!("encoder_config.{key}"));
         // Only the shapes this engine implements are accepted.
         let (factor, kernel, stride) = (
@@ -366,7 +371,11 @@ impl Config {
                     sides.get(1).and_then(|v| v.as_u64()).unwrap_or(0) as usize,
                 ),
                 None => {
-                    let half = (enc("conv_kernel_size")? - 1) / 2;
+                    let k = enc("conv_kernel_size")?;
+                    if k == 0 {
+                        return Err("config.json: conv_kernel_size cannot be 0".into());
+                    }
+                    let half = (k - 1) / 2;
                     (half, half)
                 }
             },
@@ -374,12 +383,18 @@ impl Config {
         if config.heads == 0
             || config.hidden == 0
             || !config.hidden.is_multiple_of(config.heads)
-            || (config.subsampler == SubsamplerKind::Conv2d && !config.mels.is_multiple_of(8))
+            || (config.subsampler == SubsamplerKind::Conv2d
+                && (config.sub_channels == 0 || !config.mels.is_multiple_of(8)))
             || (config.position != Position::Relative && config.attention != Attention::Full)
             || (head == HeadKind::Transducer && config.durations.is_empty())
             || (transducer && config.max_symbols == 0)
             || config.blank >= config.vocab
-            || config.conv_context.0 + config.conv_context.1 + 1 != config.conv_kernel
+            || config
+                .conv_context
+                .0
+                .checked_add(config.conv_context.1)
+                .and_then(|s| s.checked_add(1))
+                != Some(config.conv_kernel)
         {
             return Err("config.json has inconsistent sizes".into());
         }
@@ -456,13 +471,29 @@ fn stacked(
         if group == 0 {
             return Err("config.json has no ternary_group_size for the ternary layers".into());
         }
+        let total_out = names
+            .len()
+            .checked_mul(out)
+            .ok_or("ternary row count overflows")?;
+        let scale_count = out
+            .checked_mul(inp / group)
+            .ok_or("ternary scale count overflows")?;
+        let tag = format!("ternary:{total_out}x{inp}:{group}:{}", names.join("+"));
+        let all_present = names
+            .iter()
+            .all(|name| t.has(&format!("{name}.qweight")) && t.has(&format!("{name}.scales")));
+        if all_present {
+            if let Some(layer) = Ternary::load_cached(&tag, total_out, inp, group) {
+                return layer.on_gpu(t.device()).map(Linear::Ternary);
+            }
+        }
         let mut packed = Vec::new();
         let mut scales = Vec::new();
         for name in names {
             packed.extend_from_slice(&t.u8(&format!("{name}.qweight"))?);
-            scales.extend(t.f32_len(&format!("{name}.scales"), out * (inp / group))?);
+            scales.extend(t.f32_len(&format!("{name}.scales"), scale_count)?);
         }
-        return Ternary::from_base3(&packed, &scales, names.len() * out, inp, group)
+        return Ternary::from_base3_named(Some(&tag), &packed, &scales, total_out, inp, group)
             .and_then(|layer| layer.on_gpu(t.device()))
             .map(Linear::Ternary);
     }
@@ -489,9 +520,19 @@ fn dense_in(t: &Tensors, name: &str, out: usize, inp: usize, gpu: bool) -> Resul
             Dense::load_cpu(t, &[(name, out)], inp)
         };
     }
-    let weight = t.f32_len(&format!("{name}.weight"), out * inp)?;
     let bias = t.f32_len(&format!("{name}.bias"), out)?;
-    let layer = Dense::new(weight, Some(bias), out, inp)?;
+    let tag = format!("dense_f32:{out}x{inp}:{name}");
+    if t.has(&format!("{name}.weight")) {
+        if let Some(layer) = Dense::load_f32_cached(&tag, Some(bias.clone()), out, inp) {
+            return if gpu {
+                layer.on_gpu(t.device())
+            } else {
+                Ok(layer)
+            };
+        }
+    }
+    let weight = t.f32_len(&format!("{name}.weight"), out * inp)?;
+    let layer = Dense::new_named(Some(&tag), weight, Some(bias), out, inp)?;
     if gpu {
         layer.on_gpu(t.device())
     } else {
@@ -606,8 +647,18 @@ impl Conv1dSubsampling {
 
     fn forward(&self, features: &[f32], frames: usize, mels: usize) -> (Buf, usize) {
         let (k, pad) = (self.kernel, self.kernel / 2);
-        let out = |n: usize| (n + 2 * pad - k) / 2 + 1;
+        let out = |n: usize| {
+            let p = n.saturating_add(2 * pad);
+            if p < k {
+                0
+            } else {
+                (p - k) / 2 + 1
+            }
+        };
         let (t1, t2) = (out(frames), out(out(frames)));
+        if t1 == 0 || t2 == 0 {
+            return (Buf::zeroed(0), 0);
+        }
         let cols = conv_columns(features, (frames, mels), (k, 2, pad), t1);
         let x = self.convs[0].forward_relu(&cols, t1);
         let cols = conv_columns(&x, (t1, self.hidden), (k, 2, pad), t2);
@@ -683,11 +734,14 @@ impl Subsampling {
     /// `features` is `frames x mels`; returns `(out_frames x hidden, out_frames)`.
     fn forward(&self, features: &[f32], frames: usize, mels: usize) -> (Buf, usize) {
         let ch = self.channels;
+        if self.pw1.can_forward_into() && self.pw2.can_forward_into() {
+            let (flat, h3) = self.fused_convs(features, frames, mels);
+            return (self.linear.forward(&flat, h3), h3);
+        }
         let (x, h2, w2) = self.first_two_convs(features, frames, mels);
         let x = self.pw1.forward_relu(&x, h2 * w2);
         let (x, h3, w3) = depthwise(&x, (h2, w2, ch), self.pad, &self.dw2);
         let x = self.pw2.forward_relu(&x, h3 * w3);
-        // Flatten per frame as channel-major: index = c * w3 + w.
         let mut flat = Buf::scratch(h3 * ch * w3);
         team::chunks_mut(&mut flat, ch * w3, |h, row| {
             for w in 0..w3 {
@@ -701,6 +755,100 @@ impl Subsampling {
 }
 
 impl Subsampling {
+    /// Streams `conv0 -> dw1 -> pw1 -> dw2 -> pw2 -> transpose` in strips of
+    /// `h3` output rows with 3-row rolling rings per worker (352 KiB at
+    /// `pad = 1` and 361 KiB at `pad = 2` for 128 mels and 256 channels),
+    /// avoiding two `h2 * w2 * ch` buffers (98 MB for a 60 s window) and two
+    /// `h3 * w3 * ch` intermediates.
+    fn fused_convs(&self, features: &[f32], frames: usize, mels: usize) -> (Buf, usize) {
+        let (ch, pad) = (self.channels, self.pad);
+        let (h1, w1) = (out_len(frames, pad), out_len(mels, pad));
+        let (h2, w2) = (out_len(h1, pad), out_len(w1, pad));
+        let (h3, w3) = (out_len(h2, pad), out_len(w2, pad));
+        if h3 == 0 {
+            return (Buf::scratch(0), 0);
+        }
+        if h1 == 0 || h2 == 0 || w1 == 0 || w2 == 0 || w3 == 0 || ch == 0 {
+            return (Buf::scratch(0), h3);
+        }
+        let mut flat = Buf::scratch(h3 * ch * w3);
+        let threads = team::threads().max(1);
+        let target_strips = if team::is_heterogeneous() {
+            4 * threads
+        } else {
+            2 * threads
+        };
+        let strip_rows = h3.div_ceil(target_strips).clamp(1, MAX_FUSED_STRIP_ROWS);
+        team::chunks_mut(&mut flat, strip_rows * ch * w3, |strip, out_rows| {
+            let first_h3 = strip * strip_rows;
+            let count_h3 = out_rows.len() / (ch * w3);
+            let conv0_row_len = w1 * ch;
+            let dw1_row_len = w2 * ch;
+            let dw2_row_len = w3 * ch;
+            let need = 3 * conv0_row_len + 4 * dw1_row_len + 2 * dw2_row_len;
+            let mut scratch = CONV0.take();
+            if scratch.len() < need {
+                scratch.resize(need, 0.0);
+            }
+            let (conv0_ring, rest) = scratch.split_at_mut(3 * conv0_row_len);
+            let (dw1_row, rest) = rest.split_at_mut(dw1_row_len);
+            let (pw1_ring, rest) = rest.split_at_mut(3 * dw1_row_len);
+            let (dw2_row, rest) = rest.split_at_mut(dw2_row_len);
+            let pw2_row = &mut rest[..dw2_row_len];
+
+            let mut pw1_ready = (2 * first_h3).saturating_sub(pad);
+            let mut conv0_ready = (2 * pw1_ready).saturating_sub(pad);
+
+            for local_h3 in 0..count_h3 {
+                let oh3 = first_h3 + local_h3;
+                if let Some(last) = (2 * oh3 + 2).checked_sub(pad) {
+                    let last_h2 = last.min(h2 - 1);
+                    while pw1_ready <= last_h2 {
+                        let oh2 = pw1_ready;
+                        if let Some(last1) = (2 * oh2 + 2).checked_sub(pad) {
+                            let last_h1 = last1.min(h1 - 1);
+                            while conv0_ready <= last_h1 {
+                                let dst = &mut conv0_ring[(conv0_ready % 3) * conv0_row_len..]
+                                    [..conv0_row_len];
+                                conv0_row_simd(self, features, (frames, mels), conv0_ready, dst);
+                                conv0_ready += 1;
+                            }
+                        }
+                        depthwise_ring_row(
+                            conv0_ring,
+                            (h1, w1, ch, pad),
+                            &self.dw1.0,
+                            &self.dw1.1,
+                            oh2,
+                            dw1_row,
+                        );
+                        let pw1_dst = &mut pw1_ring[(oh2 % 3) * dw1_row_len..][..dw1_row_len];
+                        self.pw1.forward_relu_into(dw1_row, w2, pw1_dst);
+                        pw1_ready += 1;
+                    }
+                }
+                depthwise_ring_row(
+                    pw1_ring,
+                    (h2, w2, ch, pad),
+                    &self.dw2.0,
+                    &self.dw2.1,
+                    oh3,
+                    dw2_row,
+                );
+                self.pw2.forward_relu_into(dw2_row, w3, pw2_row);
+                let dst = &mut out_rows[local_h3 * ch * w3..][..ch * w3];
+                for c in 0..ch {
+                    let out_c = &mut dst[c * w3..(c + 1) * w3];
+                    for (w, slot) in out_c.iter_mut().enumerate() {
+                        *slot = pw2_row[w * ch + c];
+                    }
+                }
+            }
+            CONV0.set(scratch);
+        });
+        (flat, h3)
+    }
+
     /// conv0 (one input channel) and the first depthwise conv, in strips of
     /// output rows. The full conv0 output is 73 MB for a 22 s take; a strip
     /// only computes the conv0 rows it needs, so that buffer never exists.
@@ -743,8 +891,6 @@ impl Subsampling {
 }
 
 multiversion! {
-    /// Output rows `strip * strip_rows ..` of the first depthwise conv, from
-    /// the conv0 rows they read. `rows` holds those output rows.
     fn conv_strip(
         sub: &Subsampling,
         features: &[f32],
@@ -759,12 +905,14 @@ multiversion! {
         let w2 = out_len(w1, pad);
         let first_out = strip * strip_rows;
         let out_rows = rows.len() / (w2 * ch);
-        // Output row oh reads conv0 rows 2oh-pad ..= 2oh+2-pad.
+        if out_rows == 0 || h1 == 0 {
+            return;
+        }
         let first_in = (2 * first_out).saturating_sub(pad);
-        let last_in = (2 * (first_out + out_rows - 1) + 2 - pad).min(h1 - 1);
+        let last_in = (2 * (first_out + out_rows - 1) + 2)
+            .saturating_sub(pad)
+            .min(h1 - 1);
         let len = (last_in - first_in + 1) * w1 * ch;
-        // This thread's buffer, so a task allocates nothing; `conv0_row`
-        // writes every value it reads.
         let mut conv0 = CONV0.take();
         if conv0.len() < len {
             conv0.resize(len, 0.0);
@@ -772,41 +920,20 @@ multiversion! {
         for (offset, row) in conv0[..len].chunks_exact_mut(w1 * ch).enumerate() {
             sub.conv0_row(features, frames, mels, first_in + offset, row);
         }
-        let (weight, bias) = &sub.dw1;
-        for local in 0..out_rows {
-            let oh = first_out + local;
-            for ow in 0..w2 {
-                let cell = &mut rows[(local * w2 + ow) * ch..][..ch];
-                cell.copy_from_slice(bias);
-                for i in 0..3 {
-                    for j in 0..3 {
-                        let (ih, iw) = (2 * oh + i, 2 * ow + j);
-                        if ih < pad || iw < pad || ih - pad >= h1 || iw - pad >= w1 {
-                            continue;
-                        }
-                        let input = &conv0[((ih - pad - first_in) * w1 + (iw - pad)) * ch..][..ch];
-                        let taps = &weight[(i * 3 + j) * ch..][..ch];
-                        for ((o, wt), v) in cell.iter_mut().zip(taps).zip(input) {
-                            *o += wt * v;
-                        }
-                    }
-                }
-            }
+        for (local, row) in rows.chunks_exact_mut(w2 * ch).enumerate() {
+            depthwise_row_inner(&conv0, (h1, w1, ch, pad), &sub.dw1.0, &sub.dw1.1, first_out + local, row, |src_h| src_h - first_in);
         }
         CONV0.set(conv0);
     }
 }
 
 thread_local! {
-    /// The conv0 rows of one `conv_strip` task, up to 1 MB. It grows once
-    /// per thread and is then reused.
     static CONV0: std::cell::Cell<Vec<f32>> = const { std::cell::Cell::new(Vec::new()) };
 }
 
-/// Most output rows of the first depthwise conv in one parallel task.
 const MAX_STRIP_ROWS: usize = 8;
+const MAX_FUSED_STRIP_ROWS: usize = 16;
 
-/// `[channel][tap]` depthwise weights as `[tap][channel]`, so a tap is one contiguous row.
 fn tap_major((weight, bias): (Vec<f32>, Vec<f32>), ch: usize) -> (Vec<f32>, Vec<f32>) {
     (
         (0..9 * ch).map(|i| weight[(i % ch) * 9 + i / ch]).collect(),
@@ -814,13 +941,15 @@ fn tap_major((weight, bias): (Vec<f32>, Vec<f32>), ch: usize) -> (Vec<f32>, Vec<
     )
 }
 
-/// Output length of a kernel-3, stride-2 convolution with `pad` zeros
-/// before the input and one after.
 fn out_len(n: usize, pad: usize) -> usize {
-    (n + pad - 2) / 2 + 1
+    let padded = n.saturating_add(pad);
+    if padded < 2 {
+        0
+    } else {
+        (padded - 2) / 2 + 1
+    }
 }
 
-/// Input value at padded position (row, col), or None in the zero padding.
 #[inline(always)]
 fn sample(
     x: &[f32],
@@ -832,7 +961,34 @@ fn sample(
     (r < rows && c < cols).then(|| x[r * cols + c])
 }
 
-/// Depthwise 3x3 stride-2 convolution on channels-last data.
+#[inline(always)]
+fn depthwise_row_inner(
+    src: &[f32],
+    (h, w, ch, pad): (usize, usize, usize, usize),
+    weight: &[f32],
+    bias: &[f32],
+    oh: usize,
+    row: &mut [f32],
+    row_idx: impl Fn(usize) -> usize,
+) {
+    for (ow, cell) in row.chunks_exact_mut(ch).enumerate() {
+        cell.copy_from_slice(bias);
+        for i in 0..3 {
+            for j in 0..3 {
+                let (ih, iw) = (2 * oh + i, 2 * ow + j);
+                if ih < pad || iw < pad || ih - pad >= h || iw - pad >= w {
+                    continue;
+                }
+                let input = &src[(row_idx(ih - pad) * w + (iw - pad)) * ch..][..ch];
+                let taps = &weight[(i * 3 + j) * ch..][..ch];
+                for ((o, wt), v) in cell.iter_mut().zip(taps).zip(input) {
+                    *o += wt * v;
+                }
+            }
+        }
+    }
+}
+
 fn depthwise(
     x: &[f32],
     (h, w, ch): (usize, usize, usize),
@@ -848,31 +1004,20 @@ fn depthwise(
 }
 
 multiversion! {
-    fn depthwise_row(
-        x: &[f32],
-        shape: (usize, usize, usize, usize),
-        weight: &[f32],
-        bias: &[f32],
-        oh: usize,
-        row: &mut [f32],
-    ) {
-        let (h, w, ch, pad) = shape;
-        for (ow, cell) in row.chunks_exact_mut(ch).enumerate() {
-            cell.copy_from_slice(bias);
-            for i in 0..3 {
-                for j in 0..3 {
-                    let (ih, iw) = (2 * oh + i, 2 * ow + j);
-                    if ih < pad || iw < pad || ih - pad >= h || iw - pad >= w {
-                        continue;
-                    }
-                    let input = &x[((ih - pad) * w + (iw - pad)) * ch..][..ch];
-                    let taps = &weight[(i * 3 + j) * ch..][..ch];
-                    for ((o, wt), v) in cell.iter_mut().zip(taps).zip(input) {
-                        *o += wt * v;
-                    }
-                }
-            }
-        }
+    fn conv0_row_simd(sub: &Subsampling, features: &[f32], frames_mels: (usize, usize), h: usize, row: &mut [f32]) {
+        sub.conv0_row(features, frames_mels.0, frames_mels.1, h, row);
+    }
+}
+
+multiversion! {
+    fn depthwise_ring_row(ring: &[f32], shape: (usize, usize, usize, usize), weight: &[f32], bias: &[f32], oh: usize, row: &mut [f32]) {
+        depthwise_row_inner(ring, shape, weight, bias, oh, row, |src_h| src_h % 3);
+    }
+}
+
+multiversion! {
+    fn depthwise_row(x: &[f32], shape: (usize, usize, usize, usize), weight: &[f32], bias: &[f32], oh: usize, row: &mut [f32]) {
+        depthwise_row_inner(x, shape, weight, bias, oh, row, |src_h| src_h);
     }
 }
 
@@ -980,7 +1125,8 @@ impl Block {
 
     fn feed_forward((up, down): &(Linear, Linear), x: &[f32], frames: usize) -> Buf {
         let mut hidden = up.forward(x, frames);
-        team::chunks_mut(&mut hidden, 4096, |_, values| activation::silu(values));
+        let chunk = team::balanced_chunk(hidden.len(), 4096);
+        team::chunks_mut(&mut hidden, chunk, |_, values| activation::silu(values));
         down.forward(&hidden, frames)
     }
 
@@ -988,16 +1134,28 @@ impl Block {
     fn forward(&self, x: &mut Buf, frames: usize, c: &Config) {
         let (ff_w0, ff_w1) = c.ff_residual;
         let (conv_w0, conv_w1) = c.conv_residual;
-        let ff = Self::feed_forward(&self.ff1, &self.norm_ff1.apply(x, c.hidden), frames);
-        scale(x, ff_w0);
-        let normed = self.norm_att.residual(x, &ff, ff_w1);
-        let att = self.attention(&normed, frames, c);
-        let normed = self.norm_conv.residual(x, &att, 1.0);
-        let conv = self.convolution(&normed, frames, c);
-        scale(x, conv_w0);
-        let normed = self.norm_ff2.residual(x, &conv, conv_w1);
+        let normed = {
+            let ff = {
+                let normed = self.norm_ff1.apply(x, c.hidden);
+                Self::feed_forward(&self.ff1, &normed, frames)
+            };
+            scale_all(x, ff_w0);
+            self.norm_att.residual(x, &ff, ff_w1)
+        };
+        let normed = {
+            let att = self.attention(&normed, frames, c);
+            drop(normed);
+            self.norm_conv.residual(x, &att, 1.0)
+        };
+        let normed = {
+            let conv = self.convolution(&normed, frames, c);
+            drop(normed);
+            scale_all(x, conv_w0);
+            self.norm_ff2.residual(x, &conv, conv_w1)
+        };
         let ff = Self::feed_forward(&self.ff2, &normed, frames);
-        scale(x, ff_w0);
+        drop(normed);
+        scale_all(x, ff_w0);
         *x = self.norm_out.residual(x, &ff, ff_w1);
     }
 
@@ -1026,10 +1184,39 @@ impl Block {
         let mut keys = Buf::scratch(heads * 2 * t * hd);
         team::chunks_mut(&mut keys, 2 * t * hd, |h, head| {
             let (k, v_t) = head.split_at_mut(t * hd);
-            for j in 0..t {
-                let row = &qkv[j * 3 * d + h * hd..];
-                k[j * hd..(j + 1) * hd].copy_from_slice(&row[d..][..hd]);
-                for (e, value) in row[2 * d..][..hd].iter().enumerate() {
+            let stride = 3 * d;
+            let k_off = h * hd + d;
+            let v_off = h * hd + 2 * d;
+            let mut j0 = 0;
+            while j0 + 8 <= t {
+                for dj in 0..8 {
+                    let j = j0 + dj;
+                    k[j * hd..(j + 1) * hd].copy_from_slice(&qkv[j * stride + k_off..][..hd]);
+                }
+                let r0 = &qkv[j0 * stride + v_off..][..hd];
+                let r1 = &qkv[(j0 + 1) * stride + v_off..][..hd];
+                let r2 = &qkv[(j0 + 2) * stride + v_off..][..hd];
+                let r3 = &qkv[(j0 + 3) * stride + v_off..][..hd];
+                let r4 = &qkv[(j0 + 4) * stride + v_off..][..hd];
+                let r5 = &qkv[(j0 + 5) * stride + v_off..][..hd];
+                let r6 = &qkv[(j0 + 6) * stride + v_off..][..hd];
+                let r7 = &qkv[(j0 + 7) * stride + v_off..][..hd];
+                for e in 0..hd {
+                    let dst = &mut v_t[e * t + j0..][..8];
+                    dst[0] = r0[e];
+                    dst[1] = r1[e];
+                    dst[2] = r2[e];
+                    dst[3] = r3[e];
+                    dst[4] = r4[e];
+                    dst[5] = r5[e];
+                    dst[6] = r6[e];
+                    dst[7] = r7[e];
+                }
+                j0 += 8;
+            }
+            for j in j0..t {
+                k[j * hd..(j + 1) * hd].copy_from_slice(&qkv[j * stride + k_off..][..hd]);
+                for (e, value) in qkv[j * stride + v_off..][..hd].iter().enumerate() {
                     v_t[e * t + j] = *value;
                 }
             }
@@ -1071,36 +1258,19 @@ impl Block {
                     .zip(rows.clone())
                 {
                     let q = &qkv[i * 3 * d + h * hd..][..hd];
-                    for e in 0..hd {
-                        u[e] = q[e] + bias_u[e];
-                        v[e] = q[e] + bias_v[e];
-                    }
+                    add_bias_uv(q, bias_u, bias_v, u, v);
                 }
                 fgemm::matmul_into(qu, m, hd, k, t, scores);
                 fgemm::matmul_into(qv, m, hd, band, width, shifted);
                 for (row, i) in scores.chunks_exact_mut(t).zip(rows.clone()) {
                     let local = i - rows.start;
                     let position = &shifted[local * width + (rows.end - 1 - i)..][..t];
-                    let mut max = f32::NEG_INFINITY;
-                    for (value, p) in row.iter_mut().zip(position) {
-                        *value = (*value + p) * scale;
-                        max = max.max(*value);
-                    }
+                    add_pos_scale(row, position, scale);
                     let keys = c.attention.keys(i, t);
-                    if keys != (0..t) {
-                        // Keys outside the context get no weight; the
-                        // largest score is the largest of the ones kept.
-                        row[..keys.start].fill(f32::NEG_INFINITY);
-                        row[keys.end..].fill(f32::NEG_INFINITY);
-                        max = row[keys.clone()]
-                            .iter()
-                            .fold(f32::NEG_INFINITY, |m, v| m.max(*v));
-                    }
-                    row.iter_mut().for_each(|value| *value -= max);
-                    activation::exp(row);
-                    let inv = 1.0 / row.iter().sum::<f32>();
-                    row.iter_mut().for_each(|value| *value *= inv);
+                    row[..keys.start].fill(f32::NEG_INFINITY);
+                    row[keys.end..].fill(f32::NEG_INFINITY);
                 }
+                softmax_rows(scores, t, |_| t);
                 fgemm::matmul_into(scores, m, t, v_t, hd, head_out);
                 for (part, i) in head_out.chunks_exact(hd).zip(rows.clone()) {
                     // SAFETY: row i, head h belongs to this task only; `context` outlives the step.
@@ -1108,6 +1278,8 @@ impl Block {
                 }
             });
         });
+        drop(qkv);
+        drop(keys);
         self.o.forward(&context, t)
     }
 
@@ -1163,22 +1335,62 @@ impl Block {
         let d = c.hidden;
         let kernel = c.conv_kernel;
         let wide = self.pw1.forward(x, t);
+        let rows_per_task = team::balanced_rows(t, d);
         let mut gated = Buf::scratch(t * d);
-        team::chunks_mut(&mut gated, d, |index, out| {
-            let row = &wide[index * 2 * d..(index + 1) * 2 * d];
-            out.copy_from_slice(&row[d..]);
-            activation::sigmoid(out);
-            for (o, value) in out.iter_mut().zip(&row[..d]) {
-                *o *= value;
+        team::chunks_mut(&mut gated, rows_per_task * d, |block, chunk| {
+            let first = block * rows_per_task;
+            for (r, out) in chunk.chunks_exact_mut(d).enumerate() {
+                let row = &wide[(first + r) * 2 * d..(first + r + 1) * 2 * d];
+                out.copy_from_slice(&row[d..]);
+                activation::sigmoid(out);
+                mul_slice(out, &row[..d]);
             }
         });
-        // Accumulated with +=: the one buffer here that must start at zero.
-        let mut mixed = Buf::zeroed(t * d);
-        team::chunks_mut(&mut mixed, d, |i, out| {
-            time_conv_row(self, &gated, (t, kernel, c.conv_context.0), i, out);
-            activation::silu(out);
+        drop(wide);
+        // Zero each row inside its worker task (L1d hot) instead of a single-threaded
+        // full-buffer `Buf::zeroed`, while keeping adjacent `gated` frames and `dw_by_tap` warm.
+        let mut mixed = Buf::scratch(t * d);
+        team::chunks_mut(&mut mixed, rows_per_task * d, |block, chunk| {
+            let first = block * rows_per_task;
+            for (r, out) in chunk.chunks_exact_mut(d).enumerate() {
+                out.fill(0.0);
+                time_conv_row(self, &gated, (t, kernel, c.conv_context.0), first + r, out);
+                activation::silu(out);
+            }
         });
+        drop(gated);
         self.pw2.forward(&mixed, t)
+    }
+}
+
+multiversion! {
+    fn add_bias_uv(q: &[f32], bias_u: &[f32], bias_v: &[f32], u: &mut [f32], v: &mut [f32]) {
+        for ((((u, v), q), bu), bv) in u
+            .iter_mut()
+            .zip(v.iter_mut())
+            .zip(q)
+            .zip(bias_u)
+            .zip(bias_v)
+        {
+            *u = q + bu;
+            *v = q + bv;
+        }
+    }
+}
+
+multiversion! {
+    fn add_pos_scale(row: &mut [f32], position: &[f32], scale: f32) {
+        for (value, p) in row.iter_mut().zip(position) {
+            *value = (*value + p) * scale;
+        }
+    }
+}
+
+multiversion! {
+    fn mul_slice(out: &mut [f32], rhs: &[f32]) {
+        for (o, value) in out.iter_mut().zip(rhs) {
+            *o *= value;
+        }
     }
 }
 
@@ -1231,13 +1443,6 @@ enum Positions {
     Rotary { rotary: Rotary },
 }
 
-/// Nothing for 1, so a Conformer's sums keep their order.
-fn scale(x: &mut [f32], w: f32) {
-    if w != 1.0 {
-        team::chunks_mut(x, 4096, |_, values| values.iter_mut().for_each(|v| *v *= w));
-    }
-}
-
 /// The conv module's norm after the depthwise conv.
 enum ConvNorm {
     /// Batch norm with its statistics (and the conv bias) folded in.
@@ -1284,9 +1489,7 @@ impl SpeakerKernel {
 
     fn apply(&self, x: &mut Buf, t: usize) {
         let mut hidden = self.up.forward(x, t);
-        team::chunks_mut(&mut hidden, 4096, |_, values| {
-            values.iter_mut().for_each(|v| *v = v.max(0.0))
-        });
+        relu(&mut hidden);
         let kernel = self.down.forward(&hidden, t);
         let d = self.background.len();
         team::chunks_mut(x, d, |i, row| {
@@ -1331,9 +1534,7 @@ impl Prompt {
             row[d + index] = 1.0;
         });
         let mut hidden = self.first.forward(&joined, t);
-        team::chunks_mut(&mut hidden, 4096, |_, values| {
-            values.iter_mut().for_each(|v| *v = v.max(0.0))
-        });
+        relu(&mut hidden);
         self.second.forward(&hidden, t)
     }
 }
@@ -1420,18 +1621,9 @@ impl RelCache {
             .or(table.as_ref())
             .map_or(0, |r| r.reach);
         let reach = (t - 1).max(POSITION_REACH).max(2 * largest);
-        let count = 2 * reach + 1;
-        let projected = project(&sines(reach, d), count);
-        let hd = d / heads;
-        let mut by_head = Buf::scratch(count * d);
-        team::chunks_mut(&mut by_head, count * hd, |h, head| {
-            for (row, out) in projected.chunks_exact(d).zip(head.chunks_exact_mut(hd)) {
-                out.copy_from_slice(&row[h * hd..][..hd]);
-            }
-        });
         let rows = Arc::new(RelRows {
             reach,
-            rows: keep(by_head.into_vec()),
+            rows: keep(project_by_head(reach, (d, heads), project)),
         });
         if table.is_none() {
             *table = Some(Arc::clone(&rows));
@@ -1441,6 +1633,36 @@ impl RelCache {
         }
         rows
     }
+    /// Maps a precomputed position table for `POSITION_REACH` directly from the
+    /// active read cache, or projects and stores it under `tag`.
+    fn warm_cached(
+        &self,
+        tag: &str,
+        (d, heads): (usize, usize),
+        project: impl Fn(&[f32], usize) -> Buf,
+    ) {
+        let reach = POSITION_REACH;
+        let rows = Store::<f32>::mapped(tag, (2 * reach + 1) * d)
+            .unwrap_or_else(|| Store::named(tag, project_by_head(reach, (d, heads), project)));
+        *self.table.write() = Some(Arc::new(RelRows { reach, rows }));
+    }
+}
+
+fn project_by_head(
+    reach: usize,
+    (d, heads): (usize, usize),
+    project: impl Fn(&[f32], usize) -> Buf,
+) -> Vec<f32> {
+    let count = 2 * reach + 1;
+    let projected = project(&sines(reach, d), count);
+    let hd = d / heads;
+    let mut by_head = Buf::scratch(count * d);
+    team::chunks_mut(&mut by_head, count * hd, |h, head| {
+        for (row, out) in projected.chunks_exact(d).zip(head.chunks_exact_mut(hd)) {
+            out.copy_from_slice(&row[h * hd..][..hd]);
+        }
+    });
+    by_head.into_vec()
 }
 
 /// The sinusoid table of the last reach and width that a position table
@@ -1606,7 +1828,7 @@ impl Parakeet {
             );
             None
         } else if t.device() == crate::Device::Gpu {
-            match gpu_encoder(t, &blocks, c) {
+            match gpu_encoder(&blocks, c) {
                 Ok(encoder) => Some(encoder),
                 Err(error) => {
                     crate::gpu::log_fallback(&error);
@@ -1637,9 +1859,9 @@ impl Parakeet {
     }
 }
 
-/// Frames the first GPU position table fits. About 41 s of audio.
+/// Frames the first GPU position table fits. About 20.4 s of audio.
 #[cfg(feature = "gpu")]
-const GPU_REACH: usize = 511;
+const GPU_REACH: usize = 255;
 
 /// Shorter takes stay on the CPU. The GPU tile does not fill the device.
 #[cfg(feature = "gpu")]
@@ -1647,20 +1869,19 @@ const GPU_MIN_FRAMES: usize = 48;
 
 /// Keeps products on the CPU until dropped.
 #[cfg(feature = "gpu")]
-struct HostProducts;
+struct HostProducts(bool);
 
 #[cfg(feature = "gpu")]
 impl HostProducts {
     fn new() -> Self {
-        crate::gpu::use_host_products(true);
-        Self
+        Self(crate::gpu::use_host_products(true))
     }
 }
 
 #[cfg(feature = "gpu")]
 impl Drop for HostProducts {
     fn drop(&mut self) {
-        crate::gpu::use_host_products(false);
+        crate::gpu::use_host_products(self.0);
     }
 }
 
@@ -1676,32 +1897,31 @@ fn gpu_mat(linear: &Linear) -> Result<crate::gpu::encoder::Mat, String> {
 }
 
 #[cfg(feature = "gpu")]
-fn gpu_encoder(
-    t: &Tensors,
-    blocks: &[Block],
-    c: &Config,
-) -> Result<crate::gpu::encoder::Encoder, String> {
+fn gpu_encoder(blocks: &[Block], c: &Config) -> Result<crate::gpu::encoder::Encoder, String> {
     let mut layers = Vec::with_capacity(blocks.len());
-    for (index, block) in blocks.iter().enumerate() {
-        let p = format!("{}encoder.layers.{index}", c.prefix);
-        let mut norms = Vec::with_capacity(5);
-        for name in [
-            "norm_feed_forward1",
-            "norm_self_att",
-            "norm_conv",
-            "norm_feed_forward2",
-            "norm_out",
-        ] {
-            let full = format!("{p}.{name}");
-            let weight = t.f32_len(&format!("{full}.weight"), c.hidden)?;
-            let bias_name = format!("{full}.bias");
-            let bias = if t.has(&bias_name) {
-                t.f32_len(&bias_name, c.hidden)?
-            } else {
-                vec![0.0; c.hidden]
-            };
-            norms.push((weight, bias));
-        }
+    for block in blocks {
+        let norms = [
+            (block.norm_ff1.weight(), block.norm_ff1.bias()),
+            (block.norm_att.weight(), block.norm_att.bias()),
+            (block.norm_conv.weight(), block.norm_conv.bias()),
+            (block.norm_ff2.weight(), block.norm_ff2.bias()),
+            (block.norm_out.weight(), block.norm_out.bias()),
+        ];
+        let (rel_k, bias_u, bias_v) = match &block.positions {
+            Positions::Relative {
+                rel_k,
+                bias_u,
+                bias_v,
+                ..
+            } => (gpu_mat(rel_k)?, bias_u.as_slice(), bias_v.as_slice()),
+            Positions::RotaryInput { .. } | Positions::Rotary { .. } => {
+                return Err("rotary attention runs on the CPU".into())
+            }
+        };
+        let (bn_scale, bn_shift) = match &block.conv_norm {
+            ConvNorm::Batch { scale, shift } => (scale.as_slice(), shift.as_slice()),
+            ConvNorm::Layer { .. } => return Err("a layer-norm conv runs on the CPU".into()),
+        };
         layers.push(crate::gpu::encoder::LayerUpload {
             norms,
             mats: vec![
@@ -1714,33 +1934,12 @@ fn gpu_encoder(
                 gpu_mat(&block.ff2.0)?,
                 gpu_mat(&block.ff2.1)?,
             ],
-            rel_k: match &block.positions {
-                Positions::Relative { rel_k, .. } => gpu_mat(rel_k)?,
-                Positions::RotaryInput { .. } | Positions::Rotary { .. } => {
-                    return Err("rotary attention runs on the CPU".into())
-                }
-            },
-            bias_u: match &block.positions {
-                Positions::Relative { bias_u, .. } => bias_u.clone(),
-                Positions::RotaryInput { .. } | Positions::Rotary { .. } => {
-                    return Err("rotary attention runs on the CPU".into())
-                }
-            },
-            bias_v: match &block.positions {
-                Positions::Relative { bias_v, .. } => bias_v.clone(),
-                Positions::RotaryInput { .. } | Positions::Rotary { .. } => {
-                    return Err("rotary attention runs on the CPU".into())
-                }
-            },
-            dw: block.dw_by_tap.clone(),
-            bn_scale: match &block.conv_norm {
-                ConvNorm::Batch { scale, .. } => scale.clone(),
-                ConvNorm::Layer { .. } => return Err("a layer-norm conv runs on the CPU".into()),
-            },
-            bn_shift: match &block.conv_norm {
-                ConvNorm::Batch { shift, .. } => shift.clone(),
-                ConvNorm::Layer { .. } => return Err("a layer-norm conv runs on the CPU".into()),
-            },
+            rel_k,
+            bias_u,
+            bias_v,
+            dw: &block.dw_by_tap,
+            bn_scale,
+            bn_shift,
         });
     }
     let sine = relative_positions(GPU_REACH + 1, c.hidden);
@@ -1764,6 +1963,18 @@ fn gpu_encoder(
 }
 
 impl Parakeet {
+    /// True when this model loaded a resident GPU conformer encoder.
+    pub fn has_gpu_encoder(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        {
+            self.gpu_encoder.is_some()
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            false
+        }
+    }
+
     /// Encoder output after the 24 blocks: `frames x hidden`.
     pub fn encode(&self, features: &[f32], frames: usize) -> (Buf, usize) {
         let (x, t) = self.subsampling.forward(features, frames, self.config.mels);
@@ -1779,9 +1990,15 @@ impl Parakeet {
         frames: usize,
         cancel: Option<&Cancel>,
     ) -> Option<(Buf, usize)> {
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return None;
+        }
         let (x, t) = self.subsampling.forward(features, frames, self.config.mels);
         // A take too short for one frame of this subsampler holds no speech.
-        if t == 0 || self.vad.as_ref().is_some_and(|vad| !vad.speech(&x, t)) {
+        if t == 0
+            || cancel.is_some_and(Cancel::is_cancelled)
+            || self.vad.as_ref().is_some_and(|vad| !vad.speech(&x, t))
+        {
             return None;
         }
         Some(self.encode_subsampled(x, t, cancel))
@@ -1795,16 +2012,11 @@ impl Parakeet {
         // A GPU result returns before the speaker kernel, cancel, and out_norm below.
         // `Encoder::record` does not run those steps. `gpu_shape` keeps them off.
         #[cfg(feature = "gpu")]
-        if let Some(encoder) = &self.gpu_encoder {
-            if t >= GPU_MIN_FRAMES && crate::gpu::usable() {
-                let d = self.config.hidden;
-                match encoder.encode(&x, t, |reach| relative_positions(reach + 1, d)) {
-                    Ok(encoded) => {
-                        crate::gpu::worked();
-                        return (encoded, t);
-                    }
-                    Err(error) => crate::gpu::failed(&error),
-                }
+        if let Some(encoder) = self.gpu_encoder.as_ref().filter(|_| t >= GPU_MIN_FRAMES) {
+            let d = self.config.hidden;
+            let positions = |reach| relative_positions(reach + 1, d);
+            if let Some(encoded) = crate::gpu::try_run(|| encoder.encode(&x, t, positions)) {
+                return (encoded, t);
             }
         }
         // A short take, or a GPU failure, uses the CPU products.
@@ -1850,14 +2062,16 @@ impl Parakeet {
         #[cfg(feature = "gpu")]
         let _host = HostProducts::new();
         let shape = (self.config.hidden, self.config.heads);
-        for block in &self.blocks {
+        for (index, block) in self.blocks.iter().enumerate() {
             if let Positions::Relative {
                 rel_k, rel_cache, ..
             } = &block.positions
             {
-                rel_cache.rows(POSITION_REACH + 1, shape, Store::weights, |table, rows| {
-                    rel_k.forward(table, rows)
-                });
+                let tag = format!(
+                    "rel_pos:{index}:{POSITION_REACH}:{}x{}",
+                    self.config.hidden, self.config.heads
+                );
+                rel_cache.warm_cached(&tag, shape, |table, rows| rel_k.forward(table, rows));
             }
         }
         // The layers are done with the sinusoid table of the load.
@@ -1876,10 +2090,16 @@ impl Parakeet {
         banned: &[usize],
         cancel: Option<&Cancel>,
     ) -> (Vec<usize>, Vec<usize>) {
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return (Vec::new(), Vec::new());
+        }
         let c = &self.config;
         match &self.head {
             Head::Transducer(tdt) => {
                 let projected = tdt.encoder_projector.forward(encoded, t);
+                if cancel.is_some_and(Cancel::is_cancelled) {
+                    return (Vec::new(), Vec::new());
+                }
                 tdt.decode(c, &projected, t, dictionary, banned, cancel)
             }
             Head::Ctc(head) => crate::models::parts::ctc::greedy(

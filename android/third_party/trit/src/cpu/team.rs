@@ -42,11 +42,6 @@ const MOVE_AT_BUSY_GAP: f64 = 0.25;
 /// this much busier than the one it is on. Far from `MOVE_AT_BUSY_GAP`, so
 /// the two rules cannot take turns.
 const RETURN_AT_BUSY_GAP: f64 = 0.05;
-/// A team thread takes much less than this to start a task, even under load.
-/// A longer wait means that the workers do not exist: a forked child keeps
-/// only the thread that called `fork`.
-const ALL_THREADS_WAIT: Duration = Duration::from_secs(1);
-
 struct Job {
     run: *const (dyn Fn(usize) + Sync),
 }
@@ -61,15 +56,27 @@ fn claim_word(job: u32, tasks: usize, next: usize) -> u64 {
     (u64::from(job) << 32) | ((tasks as u64) << 16) | next as u64
 }
 
+/// Isolates hot atomics on their own cache line (128 bytes covers both
+/// 64-byte x86 lines and 128-byte Apple Silicon lines) to prevent false
+/// sharing between task claiming, completion counting, and job dispatch.
+#[repr(align(128))]
+struct CachePadded<T>(T);
+
+impl<T> std::ops::Deref for CachePadded<T> {
+    type Target = T;
+    #[inline(always)]
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
 struct Shared {
-    /// Changes with each job; parked workers wait for it.
+    /// Read-mostly dispatch state (changes once per step or call).
     generation: AtomicUsize,
     job: AtomicPtr<Job>,
-    /// See `claim_word`.
-    claim: AtomicU64,
-    done: AtomicUsize,
-    panicked: AtomicBool,
-    parked: AtomicUsize,
+    /// Bumped by `request_collect`; each worker calls `mi_collect(true)` on
+    /// its own thread when idle instead of blocking `submit` on a spin barrier.
+    collect_gen: AtomicU64,
     /// The generation when the last call ended (`Entered` stores it). A
     /// worker with no job after it parks at once: the 3 ms of spin after the
     /// last step of a call were 21 ms of CPU for each Parakeet call.
@@ -82,8 +89,35 @@ struct Shared {
     /// the step's last task, and each step waits for a time slice. The
     /// others sit out (`fit_to`).
     active: AtomicUsize,
+    /// See `claim_word`. Own cache line: contended CAS on every task claim.
+    claim: CachePadded<AtomicU64>,
+    /// Own cache line: contended fetch_add on every task completion.
+    done: CachePadded<AtomicUsize>,
+    /// Cold / sleep-path fields, separated from `done`.
+    parked: CachePadded<AtomicUsize>,
+    panicked: AtomicBool,
     lock: Mutex<()>,
     wake: Condvar,
+}
+
+pub(super) struct Config {
+    pub threads: usize,
+    pub domain: usize,
+    pub domains: Vec<usize>,
+    /// True when the team spans cores of different speed tiers (e.g. Intel
+    /// P+E+LP-E, Apple M5 Pro/Max Super+Performance, Snapdragon big.LITTLE).
+    pub heterogeneous: bool,
+    /// One logical processor per physical core (fast cores first), so Windows
+    /// ideal-processor hints never place two workers on SMT siblings of one core.
+    pub core_cpus: Vec<u32>,
+    /// Linux/Android multi-word affinity CPU list when pinning CPUs >= 64
+    /// (empty when `domain` covers all pinned CPUs or no pinning is needed).
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    pub pin_cpus: Vec<usize>,
+    /// Windows multi-group affinity `(group, mask)` for `Spread::OneCache` on
+    /// hosts with more than 64 logical processors.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub pin_group: Option<(u16, usize)>,
 }
 
 pub struct Team {
@@ -99,6 +133,16 @@ pub struct Team {
     home: usize,
     /// Domains of the same size that the team can move to, its own included.
     domains: Vec<usize>,
+    /// True when the team mixes fast and slow cores (triggers finer dynamic work stealing).
+    heterogeneous: bool,
+    /// One logical processor per physical core, fast cores first.
+    core_cpus: Vec<u32>,
+    /// Multi-word Linux affinity CPU list for >64-CPU L3 pinning.
+    #[cfg_attr(not(any(target_os = "linux", target_os = "android")), allow(dead_code))]
+    pin_cpus: Vec<usize>,
+    /// Windows multi-group affinity `(group, mask)` for >64-CPU `OneCache` pinning.
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pin_group: Option<(u16, usize)>,
     /// The last look at the processors.
     load: Mutex<Option<Look>>,
     /// One caller at a time; a nested call from inside a task runs inline.
@@ -112,19 +156,22 @@ thread_local! {
 }
 
 impl Team {
-    /// `threads` includes the calling thread, which works on every job too.
+    /// `config.threads` includes the calling thread, which works on every job too.
     /// `slot` names the threads: a process can have both teams.
-    fn new(slot: usize, threads: usize, domain: usize, domains: Vec<usize>) -> Self {
+    fn new(slot: usize, config: Config) -> Self {
+        let threads = config.threads.max(1);
+        let domain = config.domain;
         let shared = Arc::new(Shared {
             generation: AtomicUsize::new(0),
             job: AtomicPtr::new(std::ptr::null_mut()),
-            claim: AtomicU64::new(0),
-            done: AtomicUsize::new(0),
-            panicked: AtomicBool::new(false),
-            parked: AtomicUsize::new(0),
+            collect_gen: AtomicU64::new(0),
             // No generation has this value, so no worker rests before a call ends.
             rest: AtomicUsize::new(usize::MAX),
-            active: AtomicUsize::new(threads.max(1)),
+            active: AtomicUsize::new(threads),
+            claim: CachePadded(AtomicU64::new(0)),
+            done: CachePadded(AtomicUsize::new(0)),
+            parked: CachePadded(AtomicUsize::new(0)),
+            panicked: AtomicBool::new(false),
             lock: Mutex::new(()),
             wake: Condvar::new(),
         });
@@ -132,13 +179,22 @@ impl Team {
         let mut handles = Vec::with_capacity(workers);
         for index in 0..workers {
             let for_worker = Arc::clone(&shared);
+            let ideal = ideal_cpu(domain, &config.core_cpus, index + 1, threads);
+            let pin_cpus = config.pin_cpus.clone();
+            let pin_group = config.pin_group;
             let spawned = std::thread::Builder::new()
                 .name(format!("trit-speech-{slot}-{index}"))
                 .spawn(move || {
-                    set_affinity(domain);
+                    if let Some((group, mask)) = pin_group {
+                        set_group_affinity(group, mask);
+                    } else if !pin_cpus.is_empty() {
+                        set_affinity_cpus(&pin_cpus);
+                    } else {
+                        set_affinity(domain);
+                    }
                     set_priority(ABOVE_NORMAL);
                     keep_full_speed();
-                    set_ideal(ideal_cpu(domain, index + 1, threads));
+                    set_ideal(ideal);
                     work(&for_worker, index, domain);
                 });
             match spawned {
@@ -153,7 +209,11 @@ impl Team {
             threads: handles,
             domain: AtomicUsize::new(domain),
             home: domain,
-            domains,
+            domains: config.domains,
+            heterogeneous: config.heterogeneous,
+            core_cpus: config.core_cpus,
+            pin_cpus: config.pin_cpus,
+            pin_group: config.pin_group,
             load: Mutex::new(None),
             submit: Mutex::new(()),
         }
@@ -193,7 +253,7 @@ impl Team {
         // With it in the count, the domain of a team that works looked half
         // busy next to an idle one, the team moved after each window, and
         // the calls after a move were 25 % slower (cores that slept).
-        let own = after.own - before.own;
+        let own = after.own.saturating_sub(before.own);
         let busy = |domain: usize| {
             let own = if domain == current { own } else { 0 };
             busy_fraction(&before.processors, &after.processors, domain, own)
@@ -257,7 +317,11 @@ impl Team {
         self.domain.store(domain, Ordering::Relaxed);
         let threads = self.workers + 1;
         for (index, handle) in self.threads.iter().enumerate() {
-            pin_thread(handle, domain, ideal_cpu(domain, index + 1, threads));
+            pin_thread(
+                handle,
+                domain,
+                ideal_cpu(domain, &self.core_cpus, index + 1, threads),
+            );
         }
     }
 
@@ -349,21 +413,36 @@ fn work(s: &Shared, index: usize, domain: usize) {
     INSIDE.set(true);
     // A fixed start, so a worker that starts late still sees the first job.
     let mut seen = 0;
+    let mut seen_collect = 0u64;
     loop {
+        let wanted = s.collect_gen.load(Ordering::Acquire);
+        if wanted != seen_collect {
+            seen_collect = wanted;
+            // SAFETY: mi_collect only walks mimalloc's own free lists on this thread.
+            unsafe { libmimalloc_sys::mi_collect(true) };
+        }
         if index + 1 >= s.active.load(Ordering::Acquire) {
             let mut lock = s.lock.lock();
-            while index + 1 >= s.active.load(Ordering::Acquire) {
+            while index + 1 >= s.active.load(Ordering::Acquire)
+                && s.collect_gen.load(Ordering::SeqCst) == seen_collect
+            {
                 s.wake.wait(&mut lock);
             }
-            // `seen` stays old, so this worker joins the job that runs now:
-            // `on_every_thread` needs each thread in its job.
+            if index + 1 >= s.active.load(Ordering::Acquire) {
+                continue;
+            }
         }
         let mut idle_since = Instant::now();
         let mut spins = 0u32;
+        let mut has_job = false;
         loop {
             let generation = s.generation.load(Ordering::Acquire);
             if generation != seen {
                 seen = generation;
+                has_job = true;
+                break;
+            }
+            if s.collect_gen.load(Ordering::Acquire) != seen_collect {
                 break;
             }
             spins = spins.wrapping_add(1);
@@ -372,7 +451,9 @@ fn work(s: &Shared, index: usize, domain: usize) {
             {
                 let mut lock = s.lock.lock();
                 s.parked.fetch_add(1, Ordering::SeqCst);
-                while s.generation.load(Ordering::SeqCst) == seen {
+                while s.generation.load(Ordering::SeqCst) == seen
+                    && s.collect_gen.load(Ordering::SeqCst) == seen_collect
+                {
                     s.wake.wait(&mut lock);
                 }
                 s.parked.fetch_sub(1, Ordering::SeqCst);
@@ -386,9 +467,11 @@ fn work(s: &Shared, index: usize, domain: usize) {
                 std::hint::spin_loop();
             }
         }
-        // A late worker finds a later job or no task left: both are safe.
-        // Its panics are in `panicked` for the caller.
-        let _ = run_tasks(s);
+        if has_job {
+            // A late worker finds a later job or no task left: both are safe.
+            // Its panics are in `panicked` for the caller.
+            let _ = run_tasks(s);
+        }
     }
 }
 
@@ -397,19 +480,20 @@ fn work(s: &Shared, index: usize, domain: usize) {
 pub const TEAMS: usize = super::Spread::TEAMS;
 static TEAM: [OnceLock<Team>; TEAMS] = [const { OnceLock::new() }; TEAMS];
 
-/// Starts team `slot` with the threads (the caller included), the affinity
-/// mask (0: none), and the masks it can move to that `size` gives. Later
-/// calls do nothing.
-pub fn start(slot: usize, size: impl FnOnce() -> (usize, usize, Vec<usize>)) {
-    TEAM[slot].get_or_init(|| {
-        let (threads, domain, domains) = size();
-        Team::new(slot, threads.max(1), domain, domains)
-    });
+/// Starts team `slot` with the configuration that `config` gives. Later calls
+/// do nothing.
+pub(super) fn start(slot: usize, config: impl FnOnce() -> Config) {
+    TEAM[slot].get_or_init(|| Team::new(slot, config()));
+}
+
+thread_local! {
+    static ENTER_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Runs the calling thread's steps on team `slot`, pinned to its L3 domain,
 /// until the guard drops.
 pub fn enter(slot: usize) -> Entered {
+    ENTER_DEPTH.set(ENTER_DEPTH.get() + 1);
     let previous = CURRENT.replace(slot);
     let team = team();
     team.steer();
@@ -418,39 +502,66 @@ pub fn enter(slot: usize) -> Entered {
     #[cfg(target_os = "android")]
     team.fit_to(thread_mask());
     let domain = team.domain.load(Ordering::Relaxed);
+    // On multi-group Windows (`pin_group = Some`), workers are pinned to the
+    // selected L3 domain via `SetThreadGroupAffinity`, while the host's calling
+    // thread keeps its default Windows 11 multi-group affinity (calling
+    // `SetThreadGroupAffinity` on it would irreversibly restrict it to one group).
+    // On Linux and Android, always save/restore the full 16-word CPU list so a
+    // caller whose prior affinity included CPUs >= 64 is restored completely.
+    let (affinity, affinity_cpus) = if team.pin_group.is_some() {
+        (0, Vec::new())
+    } else if !team.pin_cpus.is_empty() {
+        (0, set_affinity_cpus(&team.pin_cpus))
+    } else if cfg!(any(target_os = "linux", target_os = "android")) && domain != 0 {
+        let cpus: Vec<usize> = (0..usize::BITS as usize)
+            .filter(|&bit| (domain >> bit) & 1 == 1)
+            .collect();
+        (0, set_affinity_cpus(&cpus))
+    } else {
+        (set_affinity(domain), Vec::new())
+    };
     Entered {
         previous,
         throttle: keep_full_speed(),
-        affinity: set_affinity(domain),
+        affinity,
+        affinity_cpus,
         priority: set_priority(ABOVE_NORMAL),
-        ideal: set_ideal(ideal_cpu(domain, 0, team.workers + 1)),
+        ideal: set_ideal(ideal_cpu(domain, &team.core_cpus, 0, team.workers + 1)),
     }
 }
 
 /// The caller's previous team, power throttling (`None`: nothing to
-/// restore), affinity mask (0: nothing to restore), priority, and ideal
-/// processor (`None`: nothing to restore).
+/// restore), affinity mask (0: nothing to restore), multi-word affinity list,
+/// priority, and ideal processor (`None`: nothing to restore).
 pub struct Entered {
     previous: usize,
     throttle: Option<Throttle>,
     affinity: usize,
-    priority: Option<i32>,
+    affinity_cpus: Vec<usize>,
+    priority: Option<Priority>,
     ideal: Option<u32>,
 }
 
 impl Drop for Entered {
     fn drop(&mut self) {
-        // The call is over: its workers park now, not after `SPIN_FOR`. A
-        // call of another thread that still runs wakes them with its next step.
-        if let Some(team) = TEAM[CURRENT.get()].get() {
-            let ended = team.shared.generation.load(Ordering::Relaxed);
-            team.shared.rest.store(ended, Ordering::Relaxed);
+        let depth = ENTER_DEPTH.get().saturating_sub(1);
+        ENTER_DEPTH.set(depth);
+        // Only park workers when the outermost `enter` on this thread ends.
+        if depth == 0 {
+            if let Some(team) = TEAM[CURRENT.get()].get() {
+                let ended = team.shared.generation.load(Ordering::Relaxed);
+                team.shared.rest.store(ended, Ordering::Relaxed);
+            }
         }
         set_ideal(self.ideal);
         if let Some(priority) = self.priority {
             set_priority(priority);
         }
-        set_affinity(self.affinity);
+        if !self.affinity_cpus.is_empty() {
+            set_affinity_cpus(&self.affinity_cpus);
+        } else {
+            set_affinity(self.affinity);
+        }
         if let Some(throttle) = self.throttle {
             set_throttle(throttle);
         }
@@ -465,7 +576,21 @@ impl Drop for Entered {
 /// Windows assigns ideal processors round-robin per process: two team
 /// threads with one ideal processor made some processes wait a time slice
 /// per step.
-fn ideal_cpu(domain: usize, index: usize, threads: usize) -> Option<u32> {
+fn ideal_cpu(domain: usize, core_cpus: &[u32], index: usize, threads: usize) -> Option<u32> {
+    if !core_cpus.is_empty() {
+        let filtered: Vec<u32> = if domain != 0 {
+            core_cpus
+                .iter()
+                .copied()
+                .filter(|&cpu| cpu < usize::BITS && (domain >> cpu) & 1 == 1)
+                .collect()
+        } else {
+            core_cpus.to_vec()
+        };
+        if !filtered.is_empty() {
+            return Some(filtered[index % filtered.len()]);
+        }
+    }
     let mask = if domain != 0 { domain } else { process_mask() };
     let cpus: Vec<u32> = (0..usize::BITS)
         .filter(|bit| mask >> bit & 1 == 1)
@@ -635,7 +760,45 @@ pub(super) fn process_mask() -> usize {
     }
 }
 
-#[cfg(not(windows))]
+/// Linux and Android: allowed CPU ids of this process/thread (up to 1024 CPUs),
+/// or `None` when the kernel call fails.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn process_cpus() -> Option<Vec<usize>> {
+    extern "C" {
+        fn sched_getaffinity(pid: i32, size: usize, mask: *mut usize) -> i32;
+    }
+    const WORDS: usize = 16;
+    let mut words = [0usize; WORDS];
+    let bytes = WORDS * std::mem::size_of::<usize>();
+    // SAFETY: pid 0 names the calling thread and `words` holds `bytes` bytes.
+    if unsafe { sched_getaffinity(0, bytes, words.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let mut cpus = Vec::new();
+    for (w, &word) in words.iter().enumerate() {
+        let mut bits = word;
+        while bits != 0 {
+            let bit = bits.trailing_zeros() as usize;
+            cpus.push(w * usize::BITS as usize + bit);
+            bits &= bits - 1;
+        }
+    }
+    (!cpus.is_empty()).then_some(cpus)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(super) fn process_mask() -> usize {
+    let Some(cpus) = process_cpus() else {
+        return 0;
+    };
+    if cpus.iter().any(|&cpu| cpu >= usize::BITS as usize) {
+        return 0;
+    }
+    cpus.into_iter()
+        .fold(0usize, |mask, cpu| mask | (1usize << cpu))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
 pub(super) fn process_mask() -> usize {
     0
 }
@@ -655,18 +818,23 @@ fn set_ideal(_cpu: Option<u32>) -> Option<u32> {
     None
 }
 
+#[cfg(not(target_os = "macos"))]
+type Priority = i32;
+#[cfg(target_os = "macos")]
+type Priority = (u32, i32);
+
 /// THREAD_PRIORITY_ABOVE_NORMAL. A thread that holds a task delays its step
 /// until it runs again; at normal priority, a build on every core paused
 /// team threads for hundreds of ms per take. The team parks when idle, so
 /// the priority costs other programs nothing then.
 #[cfg(not(target_os = "macos"))]
-const ABOVE_NORMAL: i32 = 1;
+const ABOVE_NORMAL: Priority = 1;
 
-/// macOS: QOS_CLASS_USER_INTERACTIVE, the class macOS keeps on the
-/// performance cores. At the default class a team thread can run on an
-/// efficiency core, and every step then waits for it.
+/// macOS: QOS_CLASS_USER_INTERACTIVE (relative priority 0), the class macOS
+/// keeps on the performance cores. At the default class a team thread can run
+/// on an efficiency core, and every step then waits for it.
 #[cfg(target_os = "macos")]
-const ABOVE_NORMAL: i32 = 0x21;
+const ABOVE_NORMAL: Priority = (0x21, 0);
 
 /// The power throttling of a thread: the control mask and the state mask
 /// of `THREAD_POWER_THROTTLING_STATE`.
@@ -757,35 +925,42 @@ fn set_priority(priority: i32) -> Option<i32> {
     }
 }
 
-/// macOS: the same with the thread's QoS class (`priority` is a
-/// `qos_class_t`). A thread may set its own class without privileges.
+/// macOS: the same with the thread's QoS class (`(qos_class_t, relative)`).
+/// A thread may set its own class without privileges, and restoring keeps
+/// the caller's original relative priority.
 #[cfg(target_os = "macos")]
-fn set_priority(priority: i32) -> Option<i32> {
+fn set_priority((class, relative): Priority) -> Option<Priority> {
     extern "C" {
-        fn pthread_self() -> usize;
-        fn pthread_get_qos_class_np(thread: usize, class: *mut u32, relative: *mut i32) -> i32;
+        fn pthread_get_qos_class_np(
+            thread: libc::pthread_t,
+            class: *mut u32,
+            relative: *mut i32,
+        ) -> i32;
         fn pthread_set_qos_class_self_np(class: u32, relative: i32) -> i32;
     }
     // QOS_CLASS_DEFAULT: what an unspecified class (0) restores to; macOS
     // refuses to set 0.
     const DEFAULT: u32 = 0x15;
-    let (mut previous, mut relative) = (0u32, 0i32);
+    let (mut previous, mut prev_relative) = (0u32, 0i32);
     // SAFETY: `pthread_self` names the calling thread; both pointers name
     // locals that live through the call.
     unsafe {
-        if pthread_get_qos_class_np(pthread_self(), &mut previous, &mut relative) != 0 {
+        if pthread_get_qos_class_np(libc::pthread_self(), &mut previous, &mut prev_relative) != 0 {
             return None;
         }
-        if previous == priority as u32 || pthread_set_qos_class_self_np(priority as u32, 0) != 0 {
+        if (previous == class && prev_relative == relative)
+            || pthread_set_qos_class_self_np(class, relative) != 0
+        {
             return None;
         }
     }
-    Some(if previous == 0 { DEFAULT } else { previous } as i32)
+    let restored = if previous == 0 { DEFAULT } else { previous };
+    Some((restored, prev_relative))
 }
 
 /// Raising a thread's priority needs privileges on Linux and Android.
 #[cfg(not(any(windows, target_os = "macos")))]
-fn set_priority(_priority: i32) -> Option<i32> {
+fn set_priority(_priority: Priority) -> Option<Priority> {
     None
 }
 
@@ -802,29 +977,45 @@ fn set_affinity(mask: usize) -> usize {
     unsafe { SetThreadAffinityMask(GetCurrentThread(), mask) }
 }
 
-/// Linux and Android: the same, with `sched_setaffinity` on the calling thread.
+/// Windows: pins a worker thread to processor group `group` and mask `mask`.
+#[cfg(windows)]
+fn set_group_affinity(group: u16, mask: usize) {
+    use windows::Win32::System::SystemInformation::GROUP_AFFINITY;
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadGroupAffinity};
+    if mask == 0 {
+        return;
+    }
+    let next = GROUP_AFFINITY {
+        Mask: mask,
+        Group: group,
+        Reserved: [0; 3],
+    };
+    // SAFETY: the pseudo handle names the calling worker thread and `next` is local.
+    let _ = unsafe { SetThreadGroupAffinity(GetCurrentThread(), &next, None) };
+}
+
+#[cfg(not(windows))]
+fn set_group_affinity(_group: u16, _mask: usize) {}
+
+/// Linux and Android: pins a worker thread to `mask` with a 16-word
+/// `sched_setaffinity` buffer (up to 1024 CPUs) so hosts with >64 CPUs never
+/// reject a 1-word buffer with `EINVAL`. Callers use `set_affinity_cpus` so
+/// their full prior CPU set (including CPUs >= 64) is saved and restored.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 fn set_affinity(mask: usize) -> usize {
     extern "C" {
-        fn sched_getaffinity(pid: i32, size: usize, mask: *mut usize) -> i32;
         fn sched_setaffinity(pid: i32, size: usize, mask: *const usize) -> i32;
     }
+    const WORDS: usize = 16;
     if mask == 0 {
         return 0;
     }
-    let size = std::mem::size_of::<usize>();
-    let mut previous = 0usize;
-    // SAFETY: pid 0 is the calling thread; both masks are `size` bytes. A
-    // mask outside the allowed processors fails and changes nothing. A
-    // previous mask with processors past the first 64 reads as 0: nothing
-    // to restore.
-    unsafe {
-        if sched_getaffinity(0, size, &mut previous) != 0 || sched_setaffinity(0, size, &mask) != 0
-        {
-            return 0;
-        }
-    }
-    previous
+    let bytes = WORDS * std::mem::size_of::<usize>();
+    let mut next = [0usize; WORDS];
+    next[0] = mask;
+    // SAFETY: pid 0 is the calling thread and `next` holds `bytes` bytes.
+    let _ = unsafe { sched_setaffinity(0, bytes, next.as_ptr()) };
+    0
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
@@ -832,66 +1023,67 @@ fn set_affinity(_mask: usize) -> usize {
     0
 }
 
+/// Linux and Android: pins the calling thread to an arbitrary CPU id list (up
+/// to 1024 CPUs) and returns its previous allowed CPUs.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn set_affinity_cpus(cpus: &[usize]) -> Vec<usize> {
+    extern "C" {
+        fn sched_setaffinity(pid: i32, size: usize, mask: *const usize) -> i32;
+    }
+    const WORDS: usize = 16;
+    if cpus.is_empty() {
+        return Vec::new();
+    }
+    let Some(previous) = process_cpus() else {
+        return Vec::new();
+    };
+    let mut words = [0usize; WORDS];
+    let mut set = false;
+    for &cpu in cpus {
+        let (word, bit) = (cpu / usize::BITS as usize, cpu % usize::BITS as usize);
+        if word < WORDS {
+            words[word] |= 1usize << bit;
+            set = true;
+        }
+    }
+    if !set {
+        return Vec::new();
+    }
+    let bytes = WORDS * std::mem::size_of::<usize>();
+    // SAFETY: pid 0 names the calling thread and `words` holds `bytes` bytes.
+    if unsafe { sched_setaffinity(0, bytes, words.as_ptr()) } != 0 {
+        return Vec::new();
+    }
+    previous
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn set_affinity_cpus(_cpus: &[usize]) -> Vec<usize> {
+    Vec::new()
+}
+
 /// Android: the processors the calling thread may run on, 0 when unknown.
 /// For a thread that did not set its own, that is the app's cpuset now.
 #[cfg(target_os = "android")]
 pub(super) fn thread_mask() -> usize {
-    extern "C" {
-        fn sched_getaffinity(pid: i32, size: usize, mask: *mut usize) -> i32;
-    }
-    let mut mask = 0usize;
-    // SAFETY: pid 0 is the calling thread; the mask is `size` bytes.
-    match unsafe { sched_getaffinity(0, std::mem::size_of::<usize>(), &mut mask) } {
-        0 => mask,
-        _ => 0,
-    }
+    process_mask()
 }
 
-/// Runs `run` once on every thread of every started team, the workers
-/// included: work that must happen on each thread, such as returning the
-/// memory a thread's allocator keeps. Each task waits until every thread of
-/// its team holds one, so no thread takes two. When the threads do not all
-/// come within `ALL_THREADS_WAIT`, `run` runs on the caller only, so it must
-/// be safe to repeat there.
-pub fn on_every_thread(run: impl Fn() + Sync) {
-    // Inside a task the team runs inline on this one thread, and the tasks
-    // below would wait for each other forever.
-    if INSIDE.get() {
-        run();
-        return;
-    }
+/// Asks the calling thread and every started team's workers to return freed
+/// mimalloc pages to the OS without acquiring `submit` or blocking on a spin
+/// barrier. Running workers collect when they next become idle; parked workers
+/// wake briefly, collect, and return to sleep.
+pub fn request_collect() {
+    // SAFETY: mi_collect only walks mimalloc's own free lists on this thread.
+    unsafe { libmimalloc_sys::mi_collect(true) };
     for team in TEAM.iter().filter_map(OnceLock::get) {
-        let threads = team.workers + 1;
-        // Every thread takes a task, also those that sit out.
-        let active = team.shared.active.load(Ordering::Acquire);
-        team.set_active(threads);
-        let started = AtomicUsize::new(0);
-        let gave_up = AtomicBool::new(false);
-        team.for_each(threads, &|_| {
-            started.fetch_add(1, Ordering::AcqRel);
-            let since = Instant::now();
-            while started.load(Ordering::Acquire) < threads {
-                if gave_up.load(Ordering::Relaxed) || since.elapsed() > ALL_THREADS_WAIT {
-                    gave_up.store(true, Ordering::Relaxed);
-                    return;
-                }
-                std::hint::spin_loop();
-            }
-            run();
-        });
-        // A caller that changed the count meanwhile keeps its own.
-        let _ = team.shared.active.compare_exchange(
-            threads,
-            active,
-            Ordering::AcqRel,
-            Ordering::Relaxed,
-        );
-        if gave_up.load(Ordering::Relaxed) {
-            run();
-        }
-    }
-    if TEAM.iter().all(|team| team.get().is_none()) {
-        run();
+        let s = &*team.shared;
+        s.collect_gen.fetch_add(1, Ordering::SeqCst);
+        // Always notify under `s.lock` so both active parked workers and
+        // inactive sleeping workers wake, run `mi_collect(true)`, and return
+        // to sleep. `request_collect` is only called on idle or after load.
+        let _lock = s.lock.lock();
+        s.wake.notify_all();
     }
 }
 
@@ -901,15 +1093,67 @@ fn team() -> &'static Team {
     TEAM[CURRENT.get()].get_or_init(|| {
         Team::new(
             CURRENT.get(),
-            std::thread::available_parallelism().map_or(4, |n| n.get()),
-            0,
-            Vec::new(),
+            Config {
+                threads: std::thread::available_parallelism().map_or(4, |n| n.get()),
+                domain: 0,
+                domains: Vec::new(),
+                heterogeneous: false,
+                core_cpus: Vec::new(),
+                pin_cpus: Vec::new(),
+                pin_group: None,
+            },
         )
     })
 }
 
+/// Floats per task for element-wise and row-norm passes: keeps small decoder
+/// batches (e.g. 5 x 384) inline while capping task counts on large encoders.
+pub(crate) const ELEMENTWISE_CHUNK: usize = 4096;
+
+/// Rows per parallel task: keeps small batches (`<= ELEMENTWISE_CHUNK` floats)
+/// inline while capping large encoders to `2 * threads` (`4 * threads` on
+/// heterogeneous CPUs) instead of hundreds of fine-grained tasks.
+pub(crate) fn balanced_rows(rows: usize, row_len: usize) -> usize {
+    let total = rows.saturating_mul(row_len);
+    if total <= ELEMENTWISE_CHUNK {
+        return rows.max(1);
+    }
+    let threads = threads().max(1);
+    let target = if is_heterogeneous() {
+        4 * threads
+    } else {
+        2 * threads
+    };
+    let min_rows = (ELEMENTWISE_CHUNK / row_len.max(1)).max(1);
+    rows.div_ceil(target).max(min_rows)
+}
+
+/// Chunk size (a multiple of `align`) that caps elementwise passes to `2 * threads`
+/// (`4 * threads` on heterogeneous CPUs) while keeping small buffers inline.
+pub(crate) fn balanced_chunk(len: usize, align: usize) -> usize {
+    let align = align.max(1);
+    if len <= ELEMENTWISE_CHUNK.max(align) {
+        return len.max(align);
+    }
+    let threads = threads().max(1);
+    let target = if is_heterogeneous() {
+        4 * threads
+    } else {
+        2 * threads
+    };
+    let blocks = len.div_ceil(align);
+    blocks.div_ceil(target).max(1) * align
+}
+
+/// Active threads on the current team (respects Android cpuset reductions).
 pub fn threads() -> usize {
-    team().workers + 1
+    team().shared.active.load(Ordering::Relaxed).max(1)
+}
+
+/// True when the current team spans cores with meaningfully different speeds
+/// (e.g. Intel hybrid P+E, Apple M5 Pro/Max Super+Performance, ARM big.LITTLE).
+pub fn is_heterogeneous() -> bool {
+    team().heterogeneous
 }
 
 /// True on a thread that runs a task of a job: a step there runs inline.
@@ -973,4 +1217,34 @@ pub fn map<T: Send>(tasks: usize, run: impl Fn(usize) -> T + Sync) -> Vec<T> {
         .into_iter()
         .map(|slot| slot.expect("every task ran"))
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn request_collect_does_not_block_parallel_jobs() {
+        let sum = Arc::new(AtomicUsize::new(0));
+        let start = Instant::now();
+        let collector = std::thread::spawn(|| {
+            for _ in 0..8 {
+                request_collect();
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        });
+        for _ in 0..64 {
+            let sum = Arc::clone(&sum);
+            for_each(32, move |i| {
+                sum.fetch_add(i, Ordering::Relaxed);
+            });
+        }
+        collector.join().expect("collector thread finished");
+        assert_eq!(sum.load(Ordering::Relaxed), 64 * (31 * 32 / 2));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "request_collect must not stall parallel jobs: {:?}",
+            start.elapsed()
+        );
+    }
 }

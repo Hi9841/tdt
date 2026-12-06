@@ -39,6 +39,8 @@ use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
 #[cfg(windows)]
+use std::time::Instant;
+#[cfg(windows)]
 use tray_icon::menu::MenuEvent;
 #[cfg(windows)]
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
@@ -199,13 +201,18 @@ fn main() {
 
     // Ely's components read fonts and colors registered by init.
     let app = gpui_platform::application().with_assets(Assets);
+    // One injector for delivery and for history Copy, so their clipboard
+    // writes serialize on the same handle instead of racing.
+    let injector = Arc::new(paste::PasteInjector::new());
     let mut dictation = Some(Dictation::new(
         recorder,
         stt_engine.clone(),
         settings.clone(),
         is_preview,
+        Arc::clone(&injector),
     ));
     let stt_for_view = stt_engine.clone();
+    let injector_for_view = injector;
 
     app.run(move |cx: &mut App| {
         ely_gpui_component::init(cx);
@@ -367,6 +374,12 @@ fn main() {
                 cx.spawn(async move |this, cx| {
                     // The view has nothing that changes with time.
                     let mut at_rest = false;
+                    // The overlay chrome/topmost check walks the window list;
+                    // a quarter second is often enough for it.
+                    #[cfg(windows)]
+                    let mut overlay_checked = Instant::now()
+                        .checked_sub(Duration::from_millis(250))
+                        .unwrap_or_else(Instant::now);
                     loop {
                         let poll_interval = if dictation.is_busy() {
                             Duration::from_millis(25)
@@ -394,8 +407,11 @@ fn main() {
                         };
                         #[cfg(windows)]
                         {
-                            lock_overlay_chrome();
-                            ensure_overlay_topmost();
+                            if overlay_checked.elapsed() >= Duration::from_millis(250) {
+                                overlay_checked = Instant::now();
+                                lock_overlay_chrome();
+                                ensure_overlay_topmost();
+                            }
                             poll_capture_timeout();
                             poll_missed_release();
                             if take_show_request() {
@@ -625,6 +641,7 @@ fn main() {
                     update_for_view,
                     open_panel,
                     is_preview,
+                    injector_for_view,
                     cx,
                 );
                 #[cfg(target_os = "linux")]
@@ -686,31 +703,21 @@ impl Live {
         // Task Scheduler calls are slow enough to delay the first window.
         #[cfg(windows)]
         std::thread::spawn(autostart::refresh_if_enabled);
-        update::remove_downloaded_setups();
 
         // Open the microphone before the window. Doing it on the GPUI executor
         // blocks the first frame, and the popup then stays without WS_VISIBLE.
-        std::thread::spawn(prewarm);
+        // The setup cleanup reads the temp folder; keep it off this path too.
+        std::thread::spawn(|| {
+            update::remove_downloaded_setups();
+            prewarm();
+        });
         watch_default_input();
-        #[cfg(target_os = "linux")]
-        let (recorder, microphone_error) = (None, None);
-        #[cfg(windows)]
-        let (recorder, microphone_error) = match AudioRecorder::new() {
-            Ok(recorder) => {
-                log::note(&format!("Microphone: {}", recorder.describe()));
-                (Some(recorder), None)
-            }
-            Err(error) => (
-                None,
-                Some(format!(
-                    "Could not start the microphone. Connect a microphone and choose Retry microphone. {error}"
-                )),
-            ),
-        };
 
         // Load and warm the selected model while the app opens, so a short first
         // dictation does not pay the full initialization cost after release.
-        // prepare() serializes with recording and retries on failure.
+        // prepare() serializes with recording and retries on failure. It
+        // starts before the microphone opens, so a slow device does not
+        // serialize ahead of it.
         if let Some(engine) = stt_engine.get() {
             let slot = stt_engine.clone();
             std::thread::spawn(move || match engine.prepare() {
@@ -735,6 +742,22 @@ impl Live {
                 }
             });
         }
+
+        #[cfg(target_os = "linux")]
+        let (recorder, microphone_error) = (None, None);
+        #[cfg(windows)]
+        let (recorder, microphone_error) = match AudioRecorder::new() {
+            Ok(recorder) => {
+                log::note(&format!("Microphone: {}", recorder.describe()));
+                (Some(recorder), None)
+            }
+            Err(error) => (
+                None,
+                Some(format!(
+                    "Could not start the microphone. Connect a microphone and choose Retry microphone. {error}"
+                )),
+            ),
+        };
 
         // A failed install must not look like a working shortcut.
         #[cfg(windows)]

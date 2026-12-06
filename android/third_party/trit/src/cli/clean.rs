@@ -1,13 +1,12 @@
 //! `trit clean`, and the cleanup flags of `trit transcribe`.
 
 use super::output::toon;
-use super::{error, load_options, usage_error, Command, Format, Outcome, Parsed};
-use std::path::Path;
+use super::{load_found, load_options, usage_error, Command, Format, Outcome, Parsed, CLEANUP};
 use std::process::ExitCode;
 use std::time::Instant;
 
 const HELP: &str = "\
-usage: trit clean <text>... [--model <dir>] [--styling <s>] [--structure <s>] [--context <c>] [--precision <p>] [--device <d>] [--format toon|json|text]
+usage: trit clean <text>... [--model <dir>] [--styling <s>] [--structure <s>] [--context <c>] [--precision <p>] [--device <d>] [--no-cache] [--format toon|json|text]
   Rewrites a raw transcript as written text with Superwhisper S1-mini (English): removes
   fillers, resolves self-corrections, adds punctuation and casing, writes numbers and addresses.
   <text>          the raw transcript; several arguments join with spaces
@@ -16,7 +15,8 @@ usage: trit clean <text>... [--model <dir>] [--styling <s>] [--structure <s>] [-
   --structure     prose (default), lists
   --context       general (default), email
   --precision     auto (default), int8, f16, f32, q8_0; as for `trit transcribe`
-  --device        cpu (default), gpu, auto; as for `trit transcribe`. TRIT_DEVICE overrides
+  --device        cpu (default), gpu (use the GPU; fails if no hardware adapter), auto (GPU for Parakeet when available, CPU otherwise). TRIT_DEVICE overrides
+  --no-cache      do not read or write `<model>/.trit/` mapped weight caches. TRIT_CACHE=0 overrides
   --format        toon (default), json, text
 examples:
   trit clean \"so um send the report by friday no wait thursday\"
@@ -34,7 +34,7 @@ pub(super) const COMMAND: Command = Command {
         "--precision",
         "--device",
     ],
-    switches: &[],
+    switches: &["--no-cache"],
     in_skill: true,
     run,
 };
@@ -61,19 +61,10 @@ pub(super) fn load_cleaner(
     explicit: Option<&str>,
     options: &trit::LoadOptions,
 ) -> Result<trit::Cleaner, ExitCode> {
-    let explicit = explicit.map(Path::new);
-    let Some(dir) = trit::find_cleanup_model(explicit) else {
-        return Err(error(
-            &trit::missing_cleanup_model(explicit),
-            "Run `trit doctor` to see where Trit looks",
-        ));
-    };
-    trit::Cleaner::load_with(&dir, options).map_err(|e| {
-        error(
-            &format!("cannot load the cleanup model: {e}"),
-            "Run `trit doctor`",
-        )
+    load_found(&CLEANUP, explicit, |dir| {
+        trit::Cleaner::load_with(dir, options)
     })
+    .map(|(_, cleaner)| cleaner)
 }
 
 fn run(parsed: &Parsed) -> Outcome {

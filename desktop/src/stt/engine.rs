@@ -226,8 +226,20 @@ const QUIET_RECOVERY_WAIT: Duration = Duration::from_millis(500);
 /// Minimum captured audio before starting rolling background reads while
 /// the user is still speaking (400 ms).
 const ROLLING_MIN_SAMPLES: usize = 400 * SAMPLE_RATE / 1000;
-/// Minimum new audio between rolling background passes (30 ms).
+/// Minimum new audio between rolling background passes (30 ms). The step
+/// grows with the take (see `rolling_step`) so a long take is not decoded
+/// from the start every 30 ms of new audio.
 const ROLLING_STEP_SAMPLES: usize = 30 * SAMPLE_RATE / 1000;
+/// New audio between rolling passes at most (60 ms): half the freshness
+/// bound at key-up, so the last completed pass still covers the end of
+/// the take after one decode of new audio.
+const ROLLING_STEP_MAX_SAMPLES: usize = 60 * SAMPLE_RATE / 1000;
+
+/// New audio required before the next rolling pass: a twentieth of the take
+/// so far, between the minimum and the freshness bound.
+fn rolling_step(captured_len: usize) -> usize {
+    (captured_len / 20).clamp(ROLLING_STEP_SAMPLES, ROLLING_STEP_MAX_SAMPLES)
+}
 /// Maximum staleness of a rolling read used at key-up (120 ms). Older reads
 /// fall back to a full decode so stalls do not drop whole phrases.
 const ROLLING_MAX_STALE_SAMPLES: usize = 120 * SAMPLE_RATE / 1000;
@@ -275,11 +287,14 @@ impl Drop for QuietSlot {
     }
 }
 
-fn await_quiet_worker() -> Result<(), TakeError> {
-    if QuietSlot::wait_until_free(QUIET_RECOVERY_WAIT) {
-        Ok(())
-    } else {
-        Err("The previous speech job is still finishing. Wait a moment and try again.".into())
+/// Waits for a cancelled background read to exit. On timeout the caller
+/// proceeds anyway: Trit serializes decodes, so the new read queues behind
+/// the cancelled one instead of losing the take.
+fn await_quiet_worker() {
+    if !QuietSlot::wait_until_free(QUIET_RECOVERY_WAIT) {
+        crate::log::note(
+            "The previous speech job is still finishing; the new read queues behind it.",
+        );
     }
 }
 
@@ -363,7 +378,7 @@ impl CaptureState {
             *active = None;
             *latest_rolling = None;
             *last_rolling_heard = 0;
-            await_quiet_worker()?;
+            await_quiet_worker();
             let end = self.window + segment::WINDOW_SAMPLES;
             let part = transcribe_samples(engine, &self.captured[self.window..end], None)?;
             self.text = join(done, part, self.window);
@@ -409,12 +424,19 @@ impl RollingRead {
         let flag = cancel.clone();
         let heard_len = heard.len();
         let (engine, text, samples) = (Arc::clone(engine), text.clone(), heard.to_vec());
-        std::thread::spawn(move || {
-            let _active = Dictation::start();
-            let read = read_rest(&engine, &text, &samples, window, end_quiet, Some(&flag));
-            drop(slot);
-            let _ = done.send(read.map(|(text, _, fallback)| (text, fallback)));
-        });
+        // A failed spawn drops the closure and the slot with it; the caller
+        // then falls back to a full decode instead of panicking.
+        if std::thread::Builder::new()
+            .spawn(move || {
+                let _active = Dictation::start();
+                let read = read_rest(&engine, &text, &samples, window, end_quiet, Some(&flag));
+                drop(slot);
+                let _ = done.send(read.map(|(text, _, fallback)| (text, fallback)));
+            })
+            .is_err()
+        {
+            return None;
+        }
         Some(Self {
             window,
             heard: heard_len,
@@ -535,22 +557,29 @@ impl QuietRead {
         let cancel = Cancel::new();
         let flag = cancel.clone();
         let (engine, text, samples) = (Arc::clone(engine), text.clone(), heard.to_vec());
-        std::thread::spawn(move || {
-            // Count the quiet worker's full lifetime in `IdleReleaser` so the
-            // 60 s idle trim cannot fire while a quiet read is still active.
-            let _active = Dictation::start();
-            let read = read_rest(
-                &engine,
-                &text,
-                &samples,
-                point.window,
-                end_quiet,
-                Some(&flag),
-            );
-            // First the slot: a wait that ends at the send can start a read.
-            drop(slot);
-            let _ = done.send(read.map(|(text, _, fallback)| (text, fallback)));
-        });
+        // A failed spawn drops the closure and the slot with it; the caller
+        // then falls back to a full decode instead of panicking.
+        if std::thread::Builder::new()
+            .spawn(move || {
+                // Count the quiet worker's full lifetime in `IdleReleaser` so the
+                // 60 s idle trim cannot fire while a quiet read is still active.
+                let _active = Dictation::start();
+                let read = read_rest(
+                    &engine,
+                    &text,
+                    &samples,
+                    point.window,
+                    end_quiet,
+                    Some(&flag),
+                );
+                // First the slot: a wait that ends at the send can start a read.
+                drop(slot);
+                let _ = done.send(read.map(|(text, _, fallback)| (text, fallback)));
+            })
+            .is_err()
+        {
+            return None;
+        }
         Some(Self {
             point,
             cancel,
@@ -857,7 +886,9 @@ impl SttEngine {
             cache: true,
             precision: self.precision,
         };
-        let engine = Trit::load_reporting(&self.model_dir, &options, progress)?;
+        let engine =
+            engine_call(|| Trit::load_reporting(&self.model_dir, &options, progress))
+                .map_err(|_| "The speech engine failed while loading the model.".to_string())??;
         let cache_state = if engine.loaded_from_cache() {
             "hit"
         } else {
@@ -883,7 +914,9 @@ impl SttEngine {
         trit::release_memory();
         // Fault mapped weight pages into the working set in the background so
         // startup stays fast and the first take does not stall on PTE faults.
-        std::thread::spawn(move || engine.prefetch_weights());
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = engine_call(|| engine.prefetch_weights());
+        });
         // A fresh engine has no dictionary yet.
         *self.dictionary.lock() = dictionary::Watch::default();
         Ok(())
@@ -900,14 +933,8 @@ impl SttEngine {
     /// Hints to the OS to fault mapped weight pages into RAM sequentially.
     pub fn prefetch_weights(&self) {
         if let Some(engine) = self.native.lock().clone() {
-            engine.prefetch_weights();
+            let _ = engine_call(|| engine.prefetch_weights());
         }
-    }
-
-    /// True when this model appends digital quiet context after the final
-    /// audio (used to select the guarded post-release tail stop).
-    pub fn has_end_quiet(&self) -> bool {
-        self.end_quiet > 0
     }
 
     /// Applies the user's dictionary file when it changed.
@@ -917,8 +944,20 @@ impl SttEngine {
             return;
         };
         let path = dictionary::user_file();
-        if let Some(terms) = self.dictionary.lock().changed_terms(path.as_deref()) {
-            let skipped = engine.set_dictionary(&terms, BiasWeights::default());
+        // Scope the guard so it drops before the Trit call under it.
+        let terms = { self.dictionary.lock().changed_terms(path.as_deref()) };
+        if let Some(terms) = terms {
+            let skipped =
+                match engine_call(|| engine.set_dictionary(&terms, BiasWeights::default())) {
+                    Ok(skipped) => skipped,
+                    Err(_) => {
+                        crate::log::note(
+                            "Applying the dictionary failed; TDT retries on the next take.",
+                        );
+                        self.dictionary.lock().forget();
+                        Vec::new()
+                    }
+                };
             if !skipped.is_empty() {
                 // The count only: the log holds no text of the user.
                 crate::log::note(&format!(
@@ -935,7 +974,7 @@ impl SttEngine {
         rx: &Receiver<LiveAudio>,
     ) -> Result<LiveTranscript, TakeError> {
         let _dictation = Dictation::start();
-        await_quiet_worker()?;
+        await_quiet_worker();
         let faults_before = process_page_faults();
         let prepare_start = Instant::now();
         let was_loaded = self.native.lock().is_some();
@@ -955,7 +994,9 @@ impl SttEngine {
         // takes shorter than 1 s without blocking `rx`.
         {
             let prefetch_engine = Arc::clone(&engine);
-            std::thread::spawn(move || prefetch_engine.prefetch_weights());
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = engine_call(|| prefetch_engine.prefetch_weights());
+            });
         }
         let mut state = CaptureState::new(self.end_quiet);
         let mut last_any = Instant::now();
@@ -1093,7 +1134,7 @@ impl SttEngine {
                     if active.is_none()
                         && state.captured.len() >= ROLLING_MIN_SAMPLES
                         && state.captured.len().saturating_sub(last_rolling_heard)
-                            >= ROLLING_STEP_SAMPLES
+                            >= rolling_step(state.captured.len())
                     {
                         if let Some(started) = RollingRead::start(
                             &engine,
@@ -1173,7 +1214,7 @@ impl SttEngine {
                         );
                     }
                     Some(QuietWait::Disconnected) | None => {
-                        await_quiet_worker()?;
+                        await_quiet_worker();
                         read_rest(
                             &engine,
                             &text,
@@ -1196,7 +1237,7 @@ impl SttEngine {
                 ) {
                     (rolling_text, 0, fallback)
                 } else {
-                    await_quiet_worker()?;
+                    await_quiet_worker();
                     read_rest(&engine, &text, &captured, window, self.end_quiet, None)?
                 }
             }

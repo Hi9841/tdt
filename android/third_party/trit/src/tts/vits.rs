@@ -7,9 +7,11 @@
 
 use crate::config::Json;
 use crate::cpu::{activation, buf::Buf, team, tensors::Tensors};
-use crate::layers::{Gelu, Norm};
+use crate::layers::{add_into, scale_all, Gelu, Norm};
+use crate::tts::characters::Characters;
 use crate::tts::conv::{Conv1d, Depthwise, Upsample};
 use crate::tts::noise::Noise;
+use crate::tts::{in_range, Voicing, NOISE_RANGE, SPEED_RANGE};
 use crate::{Device, Precision};
 use std::cell::RefCell;
 use std::path::Path;
@@ -55,10 +57,7 @@ pub struct Vits {
 }
 
 impl Vits {
-    pub fn load(dir: &Path) -> Result<Self, String> {
-        let text = std::fs::read_to_string(dir.join("config.json"))
-            .map_err(|e| format!("cannot read {}: {e}", dir.join("config.json").display()))?;
-        let c = Json::parse(&text)?;
+    pub fn load(dir: &Path, c: Json) -> Result<Self, String> {
         match c.str("model_type") {
             Some("vits") => {}
             other => {
@@ -90,7 +89,14 @@ impl Vits {
             flow: c.num("flow_size")?,
             vocab: c.num("vocab_size")?,
         };
-        if config.ffn_kernel.is_multiple_of(2) || c.str("hidden_act").is_some_and(|a| a != "relu") {
+        if config.vocab == 0
+            || config.hidden == 0
+            || config.heads == 0
+            || !config.hidden.is_multiple_of(config.heads)
+            || config.ffn_kernel == 0
+            || config.ffn_kernel.is_multiple_of(2)
+            || c.str("hidden_act").is_some_and(|a| a != "relu")
+        {
             return Err("config.json: Trit runs VITS with an odd ffn_kernel_size and relu".into());
         }
         let t = Tensors::open_dir(dir, Precision::F32, Device::Cpu)?;
@@ -215,6 +221,9 @@ thread_local! {
 impl EncoderLayer {
     fn load(t: &Tensors, name: &str, c: &Config) -> Result<Self, String> {
         let d = c.hidden;
+        if d == 0 || c.heads == 0 || !d.is_multiple_of(c.heads) {
+            return Err("config.json: invalid VITS attention dimensions".into());
+        }
         let hd = d / c.heads;
         let attention = |part: &str| Conv1d::linear(t, &format!("{name}.attention.{part}"), d, d);
         let relative =
@@ -320,7 +329,10 @@ impl Separable {
         let kernel = c.num("duration_predictor_kernel_size")?;
         let layers = (0..c.num("depth_separable_num_layers")?)
             .map(|i| {
-                let dilation = kernel.pow(i as u32);
+                let dilation = u32::try_from(i)
+                    .ok()
+                    .and_then(|exp| kernel.checked_pow(exp))
+                    .ok_or("config.json: duration_predictor dilation overflows")?;
                 Ok((
                     Depthwise::load(
                         t,
@@ -374,6 +386,9 @@ struct ConvFlow {
 impl ConvFlow {
     fn load(t: &Tensors, name: &str, c: &Json, filter: usize) -> Result<Self, String> {
         let bins = c.num("duration_predictor_flow_bins")?;
+        if bins == 0 {
+            return Err("config.json: duration_predictor_flow_bins must be >= 1".into());
+        }
         Ok(Self {
             pre: Conv1d::linear(t, &format!("{name}.conv_pre"), 1, filter)?,
             separable: Separable::load(t, &format!("{name}.conv_dds"), c, filter)?,
@@ -393,10 +408,27 @@ impl ConvFlow {
         self.separable.forward(&mut h, frames, Some(condition));
         let params = self.project.forward(&h, frames, None);
         let bins = self.bins;
+        let inv_div = 1.0 / self.divisor;
+        let mut widths = vec![0.0f32; bins];
+        let mut heights = vec![0.0f32; bins];
+        let mut derivs = vec![0.0f32; bins + 1];
+        let mut cum_w = vec![0.0f32; bins + 1];
+        let mut cum_h = vec![0.0f32; bins + 1];
         for (pair, p) in z.iter_mut().zip(params.chunks_exact(3 * bins - 1)) {
-            let widths: Vec<f32> = p[..bins].iter().map(|w| w / self.divisor).collect();
-            let heights: Vec<f32> = p[bins..2 * bins].iter().map(|h| h / self.divisor).collect();
-            pair[1] = inverse_spline(pair[1], &widths, &heights, &p[2 * bins..], self.tail);
+            for i in 0..bins {
+                widths[i] = p[i] * inv_div;
+                heights[i] = p[bins + i] * inv_div;
+            }
+            pair[1] = inverse_spline(
+                pair[1],
+                &widths,
+                &heights,
+                &p[2 * bins..],
+                self.tail,
+                &mut derivs,
+                &mut cum_w,
+                &mut cum_h,
+            );
         }
     }
 }
@@ -404,45 +436,58 @@ impl ConvFlow {
 /// The inverse of the monotonic rational-quadratic spline with `widths.len()`
 /// bins on `[-tail, tail]` (identity outside), as `_rational_quadratic_spline`
 /// computes it in reverse, in f32.
-fn inverse_spline(x: f32, widths: &[f32], heights: &[f32], inner: &[f32], tail: f32) -> f32 {
+#[allow(clippy::too_many_arguments)]
+fn inverse_spline(
+    x: f32,
+    widths: &[f32],
+    heights: &[f32],
+    inner: &[f32],
+    tail: f32,
+    derivatives: &mut [f32],
+    cum_widths: &mut [f32],
+    cum_heights: &mut [f32],
+) -> f32 {
     if !(-tail..=tail).contains(&x) {
         return x;
     }
     let bins = widths.len();
+    if bins == 0 {
+        return x;
+    }
     let softplus = |v: f32| if v > 20.0 { v } else { v.exp().ln_1p() };
     let edge = ((1.0f32 - MIN_BIN).exp() - 1.0).ln();
-    let derivatives: Vec<f32> = std::iter::once(edge)
-        .chain(inner.iter().copied())
-        .chain(std::iter::once(edge))
-        .map(|v| MIN_BIN + softplus(v))
-        .collect();
-    // Bin edges from a softmax: at least MIN_BIN wide, spanning [-tail, tail].
-    let edges = |raw: &[f32]| -> Vec<f32> {
+    derivatives[0] = MIN_BIN + softplus(edge);
+    for (dst, &v) in derivatives[1..bins].iter_mut().zip(inner) {
+        *dst = MIN_BIN + softplus(v);
+    }
+    derivatives[bins] = MIN_BIN + softplus(edge);
+    let edges = |raw: &[f32], cumulative: &mut [f32]| {
         let max = raw.iter().copied().fold(f32::NEG_INFINITY, f32::max);
-        let exps: Vec<f32> = raw.iter().map(|v| (v - max).exp()).collect();
-        let sum: f32 = exps.iter().sum();
-        let mut cumulative = vec![0.0f32; bins + 1];
+        let mut sum = 0.0f32;
+        for (dst, &v) in cumulative[1..].iter_mut().zip(raw) {
+            let e = (v - max).exp();
+            *dst = e;
+            sum += e;
+        }
+        let scale = (1.0 - MIN_BIN * bins as f32) / sum;
         let mut total = 0.0f32;
-        for (i, e) in exps.iter().enumerate() {
-            total += MIN_BIN + (1.0 - MIN_BIN * bins as f32) * (e / sum);
-            cumulative[i + 1] = total;
-        }
-        for v in &mut cumulative {
-            *v = 2.0 * tail * *v - tail;
-        }
         cumulative[0] = -tail;
+        for dst in &mut cumulative[1..bins] {
+            total += MIN_BIN + scale * *dst;
+            *dst = 2.0 * tail * total - tail;
+        }
         cumulative[bins] = tail;
-        cumulative
     };
-    let cum_widths = edges(widths);
-    let cum_heights = edges(heights);
-    let mut locations = cum_heights.clone();
-    locations[bins] += 1e-6;
-    let bin = locations
+    edges(widths, cum_widths);
+    edges(heights, cum_heights);
+    let last_edge = cum_heights[bins] + 1e-6;
+    let bin = cum_heights[..bins]
         .iter()
+        .chain(std::iter::once(&last_edge))
         .filter(|edge| x >= **edge)
         .count()
-        .saturating_sub(1);
+        .saturating_sub(1)
+        .min(bins - 1);
     let width = cum_widths[bin + 1] - cum_widths[bin];
     let height = cum_heights[bin + 1] - cum_heights[bin];
     let delta = height / width;
@@ -527,15 +572,25 @@ impl Coupling {
         let layers = c.num("prior_encoder_num_wavenet_layers")?;
         let kernel = c.num("wavenet_kernel_size")?;
         let rate = c.num("wavenet_dilation_rate")?;
+        if kernel == 0 || kernel.is_multiple_of(2) || rate == 0 {
+            return Err(
+                "config.json: Trit runs VITS WaveNet with an odd wavenet_kernel_size and positive dilation rate"
+                    .into(),
+            );
+        }
         let wavenet = (0..layers)
             .map(|i| {
                 let skip = if i + 1 < layers { 2 * hidden } else { hidden };
+                let dilation = u32::try_from(i)
+                    .ok()
+                    .and_then(|exp| rate.checked_pow(exp))
+                    .ok_or("config.json: VITS WaveNet dilation overflows")?;
                 Ok((
                     Conv1d::load(
                         t,
                         &format!("{name}.wavenet.in_layers.{i}"),
                         (hidden, 2 * hidden),
-                        (kernel, rate.pow(i as u32)),
+                        (kernel, dilation),
                     )?,
                     Conv1d::linear(
                         t,
@@ -558,27 +613,36 @@ impl Coupling {
     /// `second -= mean(first)` on every row of `z` (`frames x 2 * half`).
     fn reverse(&self, z: &mut [f32], frames: usize) {
         let (hidden, half) = (self.hidden, self.half);
-        let first: Vec<f32> = z
-            .chunks_exact(2 * half)
-            .flat_map(|row| row[..half].to_vec())
-            .collect();
+        assert_eq!(Some(z.len()), frames.checked_mul(2 * half));
+        if frames == 0 || half == 0 {
+            return;
+        }
+        let mut first = Buf::scratch(frames * half);
+        for (dst, row) in first.chunks_exact_mut(half).zip(z.chunks_exact(2 * half)) {
+            dst.copy_from_slice(&row[..half]);
+        }
         let mut h = self.pre.forward(&first, frames, None);
+        drop(first);
         let mut skip = Buf::zeroed(frames * hidden);
+        let mut acts = Buf::scratch(frames * hidden);
         for (i, (input, res_skip)) in self.wavenet.iter().enumerate() {
             let mut gate = input.forward(&h, frames, None);
-            // tanh of the first half times the sigmoid of the second, per row.
-            team::chunks_mut(&mut gate, 2 * hidden * 16, |_, rows| {
-                for row in rows.chunks_exact_mut(2 * hidden) {
+            assert_eq!(gate.len(), frames * 2 * hidden);
+            let acts_ptr = team::SendPtr::new(&mut acts);
+            team::chunks_mut(&mut gate, 2 * hidden * 16, |block, rows| {
+                let first_row = block * 16;
+                for (r, row) in rows.chunks_exact_mut(2 * hidden).enumerate() {
                     let (a, b) = row.split_at_mut(hidden);
                     activation::tanh(a);
                     activation::sigmoid(b);
-                    a.iter_mut().zip(b.iter()).for_each(|(x, y)| *x *= y);
+                    // SAFETY: each row belongs to this task; `acts` outlives the step.
+                    let dst = unsafe { acts_ptr.slice_mut((first_row + r) * hidden, hidden) };
+                    for ((o, &x), &y) in dst.iter_mut().zip(a.iter()).zip(b.iter()) {
+                        *o = x * y;
+                    }
                 }
             });
-            let acts: Vec<f32> = gate
-                .chunks_exact(2 * hidden)
-                .flat_map(|row| row[..hidden].to_vec())
-                .collect();
+            drop(gate);
             let out = res_skip.forward(&acts, frames, None);
             if i + 1 < self.wavenet.len() {
                 for ((hr, sr), or) in h
@@ -593,6 +657,8 @@ impl Coupling {
                 skip.iter_mut().zip(out.iter()).for_each(|(x, y)| *x += y);
             }
         }
+        drop(acts);
+        drop(h);
         let mean = self.post.forward(&skip, frames, None);
         for (row, m) in z.chunks_exact_mut(2 * half).zip(mean.chunks_exact(half)) {
             row[half..].iter_mut().zip(m).for_each(|(x, y)| *x -= y);
@@ -647,6 +713,13 @@ impl HifiGan {
             })
             .ok_or("config.json has no resblock_dilation_sizes")?;
         let initial = c.num("upsample_initial_channel")?;
+        if rates.is_empty()
+            || rates.len() != kernels.len()
+            || rates.len() >= usize::BITS as usize
+            || initial == 0
+        {
+            return Err("config.json: invalid VITS HiFi-GAN upsample dimensions".into());
+        }
         let mut stages = Vec::new();
         for (i, (rate, kernel)) in rates.iter().zip(&kernels).enumerate() {
             let (inputs, outputs) = (initial >> i, initial >> (i + 1));
@@ -700,24 +773,191 @@ impl HifiGan {
         let mut frames = frames;
         for Stage { up, blocks } in &self.stages {
             let upsampled = up.forward(&x, frames, self.slope);
+            drop(x);
             frames *= up.stride;
-            let mut sum = Buf::zeroed(frames * up.outputs);
+            let mut sum: Option<Buf> = None;
             for block in blocks {
-                let mut y = Buf::scratch(upsampled.len());
-                y.copy_from_slice(&upsampled);
-                for (dilated, plain) in block {
-                    let a = dilated.forward(&y, frames, Some(self.slope));
-                    let b = plain.forward(&a, frames, Some(self.slope));
-                    y.iter_mut().zip(b.iter()).for_each(|(v, r)| *v += r);
+                let y = match block.split_first() {
+                    Some(((dilated, plain), rest)) => {
+                        let a = dilated.forward(&upsampled, frames, Some(self.slope));
+                        let mut y = plain.forward(&a, frames, Some(self.slope));
+                        drop(a);
+                        add_into(&mut y, &upsampled);
+                        for (dilated, plain) in rest {
+                            let a = dilated.forward(&y, frames, Some(self.slope));
+                            let b = plain.forward(&a, frames, Some(self.slope));
+                            drop(a);
+                            add_into(&mut y, &b);
+                        }
+                        y
+                    }
+                    None => {
+                        let mut copy = Buf::scratch(upsampled.len());
+                        copy.copy_from_slice(&upsampled);
+                        copy
+                    }
+                };
+                match &mut sum {
+                    None => sum = Some(y),
+                    Some(acc) => add_into(acc, &y),
                 }
-                sum.iter_mut().zip(y.iter()).for_each(|(s, v)| *s += v);
             }
-            let inv = 1.0 / blocks.len() as f32;
-            sum.iter_mut().for_each(|v| *v *= inv);
+            let mut sum = sum.unwrap_or_else(|| Buf::zeroed(frames * up.outputs));
+            scale_all(&mut sum, 1.0 / blocks.len() as f32);
             x = sum;
         }
         let mut wave = self.post.forward(&x, frames, Some(FINAL_SLOPE));
         activation::tanh(&mut wave);
         wave.to_vec()
+    }
+}
+
+/// Silence between two sentences of a VITS voice, in seconds. The model
+/// speaks one sentence per pass; a pass ends close to its last sound.
+const SENTENCE_PAUSE: f32 = 0.3;
+/// Longest part of one VITS pass, in characters. A longer sentence is cut
+/// at its last comma, else its last space, before this length: the text
+/// attention grows with the square of the characters, and the vocoder's
+/// buffers with the length of the audio.
+const MAX_PART_CHARS: usize = 400;
+/// The `noise_duration` a VITS voice takes. A duration is `exp` of a value
+/// that grows with it: MMS-TTS English spoke one sentence in 3.9 s at 0.8
+/// (its own value), 6.0 s at 1.5, 14 s at 2, and 47 s at 2.5.
+const DURATION_NOISE_RANGE: (f32, f32) = (0.0, 2.0);
+
+/// A VITS voice: the model and the characters it reads.
+pub struct VitsVoice {
+    model: Vits,
+    characters: Characters,
+}
+
+impl VitsVoice {
+    pub fn load(dir: &Path, c: Json) -> Result<Self, String> {
+        Ok(Self {
+            model: Vits::load(dir, c)?,
+            characters: Characters::open(dir)?,
+        })
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.model.sample_rate
+    }
+
+    /// The text lowercase, only the characters of the vocabulary.
+    pub fn reads(&self, text: &str) -> String {
+        self.characters.reads(text)
+    }
+
+    pub fn reads_nothing_help(&self) -> &'static str {
+        "MMS-TTS English reads the letters a to z, digits 0 to 6, space, apostrophe, and hyphen"
+    }
+
+    /// One pass per sentence (`parts`), with `SENTENCE_PAUSE` before each
+    /// pass after the first.
+    pub fn speak_stream(
+        &self,
+        text: &str,
+        voicing: &Voicing,
+        noise: &mut Noise,
+        on_part: &mut dyn FnMut(&[f32]) -> bool,
+    ) -> Result<(), String> {
+        let model = &self.model;
+        let defaults = model.defaults;
+        let settings = Settings {
+            speed: voicing.speed.unwrap_or(defaults.speed),
+            noise: voicing.noise.unwrap_or(defaults.noise),
+            noise_duration: voicing.noise_duration.unwrap_or(defaults.noise_duration),
+        };
+        in_range("speed", settings.speed, SPEED_RANGE)?;
+        in_range("noise", settings.noise, NOISE_RANGE)?;
+        in_range(
+            "noise_duration",
+            settings.noise_duration,
+            DURATION_NOISE_RANGE,
+        )?;
+        if voicing.phonemes || voicing.voice.is_some() {
+            return Err("a VITS voice reads letters: it has no phoneme input and one voice".into());
+        }
+        let pause = vec![0.0f32; (SENTENCE_PAUSE * model.sample_rate as f32) as usize];
+        let mut first = true;
+        for part in parts(text) {
+            let ids = self.characters.encode(part);
+            if ids.len() <= 1 {
+                continue;
+            }
+            let mut audio = if first { Vec::new() } else { pause.clone() };
+            audio.extend(model.speak(&ids, &settings, noise)?);
+            first = false;
+            if !on_part(&audio) {
+                break;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// `text` cut after each sentence end (`.`, `!`, `?`, `;`, `:` before a
+/// space or the end) and at line breaks, with each part at most
+/// `MAX_PART_CHARS` long.
+fn parts(text: &str) -> Vec<&str> {
+    let mut sentences = Vec::new();
+    for line in text.lines() {
+        let mut start = 0;
+        for (i, c) in line.char_indices() {
+            let end = i + c.len_utf8();
+            let next = line[end..].chars().next();
+            if matches!(c, '.' | '!' | '?' | ';' | ':') && next.is_none_or(char::is_whitespace) {
+                sentences.push(&line[start..end]);
+                start = end;
+            }
+        }
+        sentences.push(&line[start..]);
+    }
+    let mut out = Vec::new();
+    for mut sentence in sentences.into_iter().map(str::trim) {
+        while sentence.chars().count() > MAX_PART_CHARS {
+            let limit = sentence
+                .char_indices()
+                .nth(MAX_PART_CHARS)
+                .map_or(sentence.len(), |(i, _)| i);
+            let head = &sentence[..limit];
+            let cut = head
+                .rfind(',')
+                .map(|i| i + 1)
+                .or_else(|| head.rfind(' '))
+                .filter(|i| *i > 0)
+                .unwrap_or(limit);
+            out.push(sentence[..cut].trim());
+            sentence = sentence[cut..].trim_start();
+        }
+        if !sentence.is_empty() {
+            out.push(sentence);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inverse_spline_handles_large_tail_boundary() {
+        let bins = 4;
+        let tail = 100.0f32; // tail + 1e-6 == tail in f32
+        let mut derivs = vec![0.0; bins + 1];
+        let mut cw = vec![0.0; bins + 1];
+        let mut ch = vec![0.0; bins + 1];
+        let y = inverse_spline(
+            tail,
+            &[0.0; 4],
+            &[0.0; 4],
+            &[0.0; 3],
+            tail,
+            &mut derivs,
+            &mut cw,
+            &mut ch,
+        );
+        assert!(y.is_finite());
     }
 }

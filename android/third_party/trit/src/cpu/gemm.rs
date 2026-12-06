@@ -8,8 +8,41 @@ use super::int8::{Int8, Q8_0_BLOCK};
 use super::store::Store;
 use super::team;
 
+fn dense_tag(
+    parts: &[(&str, usize)],
+    out_features: usize,
+    in_features: usize,
+    precision: Precision,
+) -> String {
+    let mut tag = format!("dense:{}:{out_features}x{in_features}:", precision.name());
+    for (index, (name, rows)) in parts.iter().enumerate() {
+        if index > 0 {
+            tag.push('+');
+        }
+        tag.push_str(name);
+        tag.push(':');
+        tag.push_str(&rows.to_string());
+    }
+    tag
+}
+
 /// Output rows per task of the bias and ReLU pass.
 const EPILOGUE_ROWS: usize = 64;
+
+#[cfg(feature = "gpu")]
+enum GpuCopy {
+    Ready(std::sync::Arc<crate::gpu::Layer>),
+    Deferred(parking_lot::Mutex<DeferredLayer>),
+}
+
+#[cfg(feature = "gpu")]
+#[derive(Default)]
+enum DeferredLayer {
+    #[default]
+    Pending,
+    Ready(std::sync::Arc<crate::gpu::Layer>),
+    Failed,
+}
 
 /// Dense layer with f32, f16, or int8 weights, `[out][in]`.
 pub struct Dense {
@@ -19,7 +52,7 @@ pub struct Dense {
     bias: Option<Vec<f32>>,
     /// A GPU copy of the weights, present when the load asked for the GPU.
     #[cfg(feature = "gpu")]
-    gpu: Option<Box<crate::gpu::Layer>>,
+    gpu: Option<GpuCopy>,
 }
 
 enum Weights {
@@ -115,7 +148,18 @@ impl Blocks {
 }
 
 impl Q8 {
-    fn quantize(weight: &[f32], n: usize, k: usize) -> Self {
+    fn load_cached(tag: &str, n: usize, k: usize) -> Option<Self> {
+        let groups = k.div_ceil(Q8_GROUP);
+        let values = Store::<i8>::mapped(&format!("{tag}:v"), n * k)?;
+        let scales = Store::<f32>::mapped(&format!("{tag}:s"), n * groups)?;
+        Some(Self {
+            values,
+            scales,
+            groups,
+        })
+    }
+
+    fn quantize_named(tag: Option<&str>, weight: &[f32], n: usize, k: usize) -> Self {
         let groups = k.div_ceil(Q8_GROUP);
         let mut values = vec![0i8; n * k];
         let mut scales = vec![0.0f32; n * groups];
@@ -144,9 +188,16 @@ impl Q8 {
                 }
             }
         });
+        let (values, scales) = match tag {
+            Some(tag) => (
+                Store::named(&format!("{tag}:v"), values),
+                Store::named(&format!("{tag}:s"), scales),
+            ),
+            None => (Store::weights(values), Store::weights(scales)),
+        };
         Self {
-            values: Store::weights(values),
-            scales: Store::weights(scales),
+            values,
+            scales,
             groups,
         }
     }
@@ -163,8 +214,16 @@ impl Q8 {
         out
     }
 
-    fn matmul(&self, x: &[f32], m: usize, k: usize, n: usize) -> Buf {
-        fgemm::matmul_widened(x, m, k, n, |cols, panel| {
+    fn matmul_then(
+        &self,
+        x: &[f32],
+        m: usize,
+        k: usize,
+        n: usize,
+        bias: Option<&[f32]>,
+        relu: bool,
+    ) -> Buf {
+        fgemm::matmul_widened(x, m, k, n, bias, relu, |cols, panel| {
             for (j, row) in cols.enumerate() {
                 widen_q8(
                     &self.values[row * k..(row + 1) * k],
@@ -193,36 +252,55 @@ impl Dense {
         out_features: usize,
         in_features: usize,
     ) -> Result<Self, String> {
+        Self::new_named(None, weight, bias, out_features, in_features)
+    }
+
+    pub(crate) fn new_named(
+        tag: Option<&str>,
+        weight: Vec<f32>,
+        bias: Option<Vec<f32>>,
+        out_features: usize,
+        in_features: usize,
+    ) -> Result<Self, String> {
         let len = weight.len();
-        Self::checked(
-            Weights::F32(Store::weights(weight)),
-            len,
-            bias,
-            out_features,
-            in_features,
-        )
+        let store = match tag {
+            Some(tag) => Store::named(tag, weight),
+            None => Store::weights(weight),
+        };
+        Self::checked(Weights::F32(store), len, bias, out_features, in_features)
+    }
+
+    pub(crate) fn load_f32_cached(
+        tag: &str,
+        bias: Option<Vec<f32>>,
+        out_features: usize,
+        in_features: usize,
+    ) -> Option<Self> {
+        let len = out_features * in_features;
+        let weight = Store::<f32>::mapped(tag, len)?;
+        Self::checked(Weights::F32(weight), len, bias, out_features, in_features).ok()
     }
 
     /// A layer with f16 weights (as bits); half the memory of `new`.
-    pub fn half(
+    pub(crate) fn half_named(
+        tag: Option<&str>,
         weight: Vec<u16>,
         bias: Option<Vec<f32>>,
         out_features: usize,
         in_features: usize,
     ) -> Result<Self, String> {
         let len = weight.len();
-        Self::checked(
-            Weights::F16(Store::weights(weight)),
-            len,
-            bias,
-            out_features,
-            in_features,
-        )
+        let store = match tag {
+            Some(tag) => Store::named(tag, weight),
+            None => Store::weights(weight),
+        };
+        Self::checked(Weights::F16(store), len, bias, out_features, in_features)
     }
 
     /// A layer with ggml Q8_0 weights, as stored: int8 activations in groups
     /// of 32 where the int8 kernels take the shape, f32 math elsewhere.
-    pub fn q8_0(
+    pub(crate) fn q8_0_named(
+        tag: Option<&str>,
         blocks: Blocks,
         bias: Option<Vec<f32>>,
         out_features: usize,
@@ -230,20 +308,69 @@ impl Dense {
     ) -> Result<Self, String> {
         let len = blocks.codes.len();
         let weight = if Int8::fits_group(out_features, in_features, Q8_0_BLOCK) {
-            Weights::Int8(Int8::from_q8_0(
+            Weights::Int8(Int8::from_q8_0_named(
+                tag,
                 out_features,
                 in_features,
                 &blocks.codes,
                 &blocks.scales,
             ))
         } else {
+            let (values, scales) = match tag {
+                Some(tag) => (
+                    Store::named(&format!("{tag}:v"), blocks.codes),
+                    Store::named(&format!("{tag}:s"), blocks.scales),
+                ),
+                None => (Store::weights(blocks.codes), Store::weights(blocks.scales)),
+            };
             Weights::Q8(Q8 {
-                values: Store::weights(blocks.codes),
-                scales: Store::weights(blocks.scales),
+                values,
+                scales,
                 groups: in_features / Q8_GROUP,
             })
         };
         Self::checked(weight, len, bias, out_features, in_features)
+    }
+
+    pub(crate) fn load_cached(
+        tag: &str,
+        bias: Option<Vec<f32>>,
+        out_features: usize,
+        in_features: usize,
+        precision: Precision,
+    ) -> Option<Self> {
+        let len = out_features * in_features;
+        let weight = if precision == Precision::Q8_0 && in_features.is_multiple_of(Q8_0_BLOCK) {
+            if Int8::fits_group(out_features, in_features, Q8_0_BLOCK) {
+                Weights::Int8(Int8::load_cached(
+                    tag,
+                    out_features,
+                    in_features,
+                    Q8_0_BLOCK,
+                    true,
+                )?)
+            } else {
+                Weights::Q8(Q8::load_cached(tag, out_features, in_features)?)
+            }
+        } else {
+            let int8 = Self::int8(out_features, in_features, precision);
+            if !int8 && matches!(precision, Precision::Auto | Precision::F16) {
+                Weights::F16(Store::<u16>::mapped(tag, len)?)
+            } else if int8 {
+                Weights::Int8(Int8::load_cached(
+                    tag,
+                    out_features,
+                    in_features,
+                    super::kernels::GROUP,
+                    false,
+                )?)
+            } else if precision == Precision::Int8 {
+                Weights::Q8(Q8::load_cached(tag, out_features, in_features)?)
+            } else {
+                Weights::F32(Store::<f32>::mapped(tag, len)?)
+            }
+        };
+        Self::checked(weight, len, bias, out_features, in_features).ok()
     }
 
     /// A layer from the model file: `parts` are tensor names (without
@@ -268,6 +395,26 @@ impl Dense {
         Self::load_in(t, parts, in_features, false)
     }
 
+    /// Keep the CPU weights and upload a GPU copy only when a product is
+    /// large enough to use it.
+    pub(crate) fn load_deferred(
+        t: &super::tensors::Tensors,
+        parts: &[(&str, usize)],
+        in_features: usize,
+    ) -> Result<Self, String> {
+        let layer = Self::load_cpu(t, parts, in_features)?;
+        #[cfg(feature = "gpu")]
+        let layer = if t.device() == crate::Device::Gpu {
+            Self {
+                gpu: Some(GpuCopy::Deferred(parking_lot::Mutex::default())),
+                ..layer
+            }
+        } else {
+            layer
+        };
+        Ok(layer)
+    }
+
     fn load_in(
         t: &super::tensors::Tensors,
         parts: &[(&str, usize)],
@@ -288,6 +435,21 @@ impl Dense {
         let bias = any_bias.then_some(bias);
         let precision = t.precision_of(&format!("{}.weight", parts[0].0));
         let len = out_features * in_features;
+        let tag = dense_tag(parts, out_features, in_features, precision);
+        if parts
+            .iter()
+            .all(|(name, _)| t.has(&format!("{name}.weight")))
+        {
+            if let Some(layer) =
+                Self::load_cached(&tag, bias.clone(), out_features, in_features, precision)
+            {
+                return if gpu {
+                    layer.on_gpu(t.device())
+                } else {
+                    Ok(layer)
+                };
+            }
+        }
         if precision == Precision::Q8_0 && in_features.is_multiple_of(Q8_0_BLOCK) {
             let mut blocks = Blocks {
                 codes: Vec::with_capacity(len),
@@ -298,7 +460,7 @@ impl Dense {
                 blocks.codes.extend(part.codes);
                 blocks.scales.extend(part.scales);
             }
-            let layer = Self::q8_0(blocks, bias, out_features, in_features)?;
+            let layer = Self::q8_0_named(Some(&tag), blocks, bias, out_features, in_features)?;
             return if gpu {
                 layer.on_gpu(t.device())
             } else {
@@ -313,7 +475,7 @@ impl Dense {
             for (name, rows) in parts {
                 half.extend(t.f16_bits(&format!("{name}.weight"), rows * in_features)?);
             }
-            let layer = Self::half(half, bias, out_features, in_features)?;
+            let layer = Self::half_named(Some(&tag), half, bias, out_features, in_features)?;
             return if gpu {
                 layer.on_gpu(t.device())
             } else {
@@ -324,7 +486,14 @@ impl Dense {
         for (name, rows) in parts {
             weight.extend(t.f32_len(&format!("{name}.weight"), rows * in_features)?);
         }
-        let layer = Self::with_precision(weight, bias, out_features, in_features, precision)?;
+        let layer = Self::with_precision_named(
+            Some(&tag),
+            weight,
+            bias,
+            out_features,
+            in_features,
+            precision,
+        )?;
         if gpu {
             layer.on_gpu(t.device())
         } else {
@@ -344,7 +513,8 @@ impl Dense {
 
     /// f32 weights (`out x in`) stored as `precision` says, by the rules of
     /// `load`: for a layer that is not one tensor of the file.
-    pub fn with_precision(
+    pub(crate) fn with_precision_named(
+        tag: Option<&str>,
         weight: Vec<f32>,
         bias: Option<Vec<f32>>,
         out_features: usize,
@@ -353,7 +523,13 @@ impl Dense {
     ) -> Result<Self, String> {
         let len = weight.len();
         if precision == Precision::Q8_0 && in_features.is_multiple_of(Q8_0_BLOCK) {
-            return Self::q8_0(Blocks::quantize(&weight), bias, out_features, in_features);
+            return Self::q8_0_named(
+                tag,
+                Blocks::quantize(&weight),
+                bias,
+                out_features,
+                in_features,
+            );
         }
         let int8 = Self::int8(out_features, in_features, precision);
         if !int8 && matches!(precision, Precision::Auto | Precision::F16) {
@@ -361,17 +537,25 @@ impl Dense {
                 .iter()
                 .map(|v| super::tensors::f32_to_f16(*v))
                 .collect();
-            return Self::half(half, bias, out_features, in_features);
+            return Self::half_named(tag, half, bias, out_features, in_features);
         }
         let weight = if int8 {
-            Weights::Int8(Int8::quantize(out_features, in_features, |row, out| {
-                out.copy_from_slice(&weight[row * in_features..(row + 1) * in_features]);
-            }))
+            Weights::Int8(Int8::quantize_named(
+                tag,
+                out_features,
+                in_features,
+                |row, out| {
+                    out.copy_from_slice(&weight[row * in_features..(row + 1) * in_features]);
+                },
+            ))
         } else if precision == Precision::Int8 {
             // A shape the int8 kernels cannot take: int8 storage, f32 math.
-            Weights::Q8(Q8::quantize(&weight, out_features, in_features))
+            Weights::Q8(Q8::quantize_named(tag, &weight, out_features, in_features))
         } else {
-            Weights::F32(Store::weights(weight))
+            Weights::F32(match tag {
+                Some(tag) => Store::named(tag, weight),
+                None => Store::weights(weight),
+            })
         };
         Self::checked(weight, len, bias, out_features, in_features)
     }
@@ -387,22 +571,50 @@ impl Dense {
         cols: usize,
     ) -> Result<Self, String> {
         let len = rows * cols;
-        let weight = match t.precision_of(name) {
+        let precision = t.precision_of(name);
+        let tag = format!("table:{}:{rows}x{cols}:{name}", precision.name());
+        if t.has(name) {
+            let cached = match precision {
+                Precision::Q8_0 if cols.is_multiple_of(Q8_0_BLOCK) => {
+                    Q8::load_cached(&tag, rows, cols).map(Weights::Q8)
+                }
+                Precision::F32 => Store::<f32>::mapped(&tag, len).map(Weights::F32),
+                Precision::Int8 => Q8::load_cached(&tag, rows, cols).map(Weights::Q8),
+                Precision::Auto if cols >= INT8_TABLE_WIDTH => {
+                    Q8::load_cached(&tag, rows, cols).map(Weights::Q8)
+                }
+                Precision::Auto | Precision::F16 | Precision::Q8_0 => {
+                    Store::<u16>::mapped(&tag, len).map(Weights::F16)
+                }
+            };
+            if let Some(weight) = cached {
+                return Self::checked(weight, len, None, rows, cols);
+            }
+        }
+        let weight = match precision {
             Precision::Q8_0 if cols.is_multiple_of(Q8_0_BLOCK) => {
                 let blocks = t.q8_0(name, len)?;
                 Weights::Q8(Q8 {
-                    values: Store::weights(blocks.codes),
-                    scales: Store::weights(blocks.scales),
+                    values: Store::named(&format!("{tag}:v"), blocks.codes),
+                    scales: Store::named(&format!("{tag}:s"), blocks.scales),
                     groups: cols / Q8_GROUP,
                 })
             }
-            Precision::F32 => Weights::F32(Store::weights(t.f32_len(name, len)?)),
-            Precision::Int8 => Weights::Q8(Q8::quantize(&t.f32_len(name, len)?, rows, cols)),
-            Precision::Auto if cols >= INT8_TABLE_WIDTH => {
-                Weights::Q8(Q8::quantize(&t.f32_len(name, len)?, rows, cols))
-            }
+            Precision::F32 => Weights::F32(Store::named(&tag, t.f32_len(name, len)?)),
+            Precision::Int8 => Weights::Q8(Q8::quantize_named(
+                Some(&tag),
+                &t.f32_len(name, len)?,
+                rows,
+                cols,
+            )),
+            Precision::Auto if cols >= INT8_TABLE_WIDTH => Weights::Q8(Q8::quantize_named(
+                Some(&tag),
+                &t.f32_len(name, len)?,
+                rows,
+                cols,
+            )),
             Precision::Auto | Precision::F16 | Precision::Q8_0 => {
-                Weights::F16(Store::weights(t.f16_bits(name, len)?))
+                Weights::F16(Store::named(&tag, t.f16_bits(name, len)?))
             }
         };
         Self::checked(weight, len, None, rows, cols)
@@ -454,16 +666,66 @@ impl Dense {
 
     #[cfg(feature = "gpu")]
     pub(crate) fn gpu_layer(&self) -> Option<&crate::gpu::Layer> {
-        self.gpu.as_deref()
+        match self.gpu.as_ref()? {
+            GpuCopy::Ready(layer) => Some(layer.as_ref()),
+            GpuCopy::Deferred(_) => None,
+        }
+    }
+
+    #[cfg(all(test, feature = "gpu"))]
+    pub(crate) fn deferred_f32_for_test(
+        weight: Vec<f32>,
+        bias: Option<Vec<f32>>,
+        out_features: usize,
+        in_features: usize,
+    ) -> Result<Self, String> {
+        let len = weight.len();
+        let mut layer = Self::checked(
+            Weights::F32(Store::owned(weight)),
+            len,
+            bias,
+            out_features,
+            in_features,
+        )?;
+        layer.gpu = Some(GpuCopy::Deferred(parking_lot::Mutex::default()));
+        Ok(layer)
+    }
+
+    #[cfg(feature = "gpu")]
+    fn resolve_gpu(&self) -> Option<std::sync::Arc<crate::gpu::Layer>> {
+        match self.gpu.as_ref()? {
+            GpuCopy::Ready(layer) => Some(std::sync::Arc::clone(layer)),
+            GpuCopy::Deferred(slot) => {
+                let mut guard = slot.lock();
+                if matches!(*guard, DeferredLayer::Pending) {
+                    let mut upload_err = false;
+                    if let Some(uploaded) = crate::gpu::try_product(|| {
+                        self.upload_gpu(crate::gpu::Upload::BeforeProduct)
+                            .inspect_err(|_| upload_err = true)
+                    }) {
+                        *guard = DeferredLayer::Ready(std::sync::Arc::new(uploaded));
+                    } else {
+                        if upload_err {
+                            *guard = DeferredLayer::Failed;
+                        }
+                        return None;
+                    }
+                }
+                match &*guard {
+                    DeferredLayer::Ready(layer) => Some(std::sync::Arc::clone(layer)),
+                    DeferredLayer::Pending | DeferredLayer::Failed => None,
+                }
+            }
+        }
     }
 
     /// Uploads a GPU copy when `device` is `Gpu`. The CPU weights stay.
     pub(crate) fn on_gpu(self, device: crate::Device) -> Result<Self, String> {
         #[cfg(feature = "gpu")]
         if device == crate::Device::Gpu {
-            let uploaded = self.upload_gpu()?;
+            let uploaded = self.upload_gpu(crate::gpu::Upload::AtLoad)?;
             let mut layer = self;
-            layer.gpu = Some(Box::new(uploaded));
+            layer.gpu = Some(GpuCopy::Ready(std::sync::Arc::new(uploaded)));
             return Ok(layer);
         }
         #[cfg(not(feature = "gpu"))]
@@ -472,14 +734,29 @@ impl Dense {
     }
 
     #[cfg(feature = "gpu")]
-    fn upload_gpu(&self) -> Result<crate::gpu::Layer, String> {
+    fn upload_gpu(&self, mode: crate::gpu::Upload) -> Result<crate::gpu::Layer, String> {
         let bias = self.bias.as_deref();
         let (n, k) = (self.out_features, self.in_features);
+        let native_int8 = k.is_multiple_of(32)
+            && crate::gpu::Gpu::get().is_ok_and(|gpu| gpu.int8_tiled_pipeline().is_some());
         match &self.weight {
-            Weights::F32(weight) => crate::gpu::Layer::f32(n, k, weight, bias),
-            Weights::F16(weight) => crate::gpu::Layer::f16_bits(n, k, weight, bias),
-            Weights::Q8(weight) => upload_wide(&weight.to_f32(n, k), n, k, bias),
-            Weights::Int8(weight) => upload_wide(&weight.dequant_f32(), n, k, bias),
+            Weights::F32(weight) => crate::gpu::Layer::f32(n, k, weight, bias, mode),
+            Weights::F16(weight) => crate::gpu::Layer::f16_bits(n, k, weight, bias, mode),
+            Weights::Q8(weight) if native_int8 => crate::gpu::Layer::int8_bytes(
+                n,
+                k,
+                Q8_GROUP,
+                &weight.values,
+                &weight.scales,
+                bias,
+                mode,
+            ),
+            Weights::Q8(weight) => upload_wide(&weight.to_f32(n, k), n, k, bias, mode),
+            Weights::Int8(weight) if native_int8 && matches!(weight.group(), 32 | 128) => {
+                let (words, scales) = weight.unpack_row_major_i8();
+                crate::gpu::Layer::int8_words(n, k, weight.group(), &words, &scales, bias, mode)
+            }
+            Weights::Int8(weight) => upload_wide(&weight.dequant_f32(), n, k, bias, mode),
         }
     }
 
@@ -488,10 +765,13 @@ impl Dense {
     /// same values. For a small layer that runs one row at a time (the
     /// transducer's joint), where widening its weights costs more than the
     /// product. Other weights stay as they are.
-    pub(crate) fn widened(mut self) -> Self {
+    pub(crate) fn widened_named(mut self, tag: Option<&str>) -> Self {
         if let Weights::Q8(weight) = &self.weight {
             let values = weight.to_f32(self.out_features, self.in_features);
-            self.weight = Weights::F32(Store::weights(values));
+            self.weight = Weights::F32(match tag {
+                Some(tag) => Store::named(tag, values),
+                None => Store::weights(values),
+            });
         }
         self
     }
@@ -505,29 +785,113 @@ impl Dense {
         self.forward_then(x, rows, true)
     }
 
+    /// Runs `self(x) -> gelu -> second` in one GPU submission when both layers
+    /// are GPU-eligible and `gelu` is `Gelu::Exact`, else runs the CPU sequence.
+    pub fn forward_gelu_pair(
+        &self,
+        second: &Self,
+        x: Buf,
+        rows: usize,
+        gelu: crate::layers::Gelu,
+    ) -> Buf {
+        #[cfg(feature = "gpu")]
+        if gelu == crate::layers::Gelu::Exact
+            && rows >= crate::gpu::MIN_ROWS
+            && self.gpu.is_some()
+            && second.gpu.is_some()
+            && crate::gpu::can_fuse_gelu()
+        {
+            if let (Some(first), Some(next)) = (self.resolve_gpu(), second.resolve_gpu()) {
+                if let Some(out) =
+                    crate::gpu::try_product(|| first.forward_gelu_pair(&next, &x, rows))
+                {
+                    drop(x);
+                    return out;
+                }
+            }
+        }
+        let mut hidden = self.forward(&x, rows);
+        drop(x);
+        gelu.apply(&mut hidden, self.out_features);
+        second.forward(&hidden, rows)
+    }
+
+    /// True when `forward_relu_into` can run on the calling thread without
+    /// launching parallel tasks (F32 or F16 CPU weights).
+    pub(crate) fn can_forward_into(&self) -> bool {
+        #[cfg(feature = "gpu")]
+        if self.gpu.is_some() {
+            return false;
+        }
+        matches!(self.weight, Weights::F32(_) | Weights::F16(_))
+    }
+
+    /// `forward_relu` into `out` on the calling thread, for a task that is
+    /// itself one of many parallel tasks. Call only when `can_forward_into()`.
+    pub(crate) fn forward_relu_into(&self, x: &[f32], rows: usize, out: &mut [f32]) {
+        let n = self.out_features;
+        let bias = self.bias.as_deref();
+        match &self.weight {
+            Weights::F32(w) => {
+                fgemm::matmul_into_then(x, rows, self.in_features, w, n, bias, true, out);
+            }
+            Weights::F16(w) => {
+                fgemm::matmul_into_then(x, rows, self.in_features, w, n, bias, true, out);
+            }
+            _ => unreachable!("forward_relu_into called on non-float Dense"),
+        }
+    }
+
     fn forward_then(&self, x: &[f32], rows: usize, relu: bool) -> Buf {
         #[cfg(feature = "gpu")]
-        if let Some(layer) = &self.gpu {
-            if rows >= crate::gpu::MIN_ROWS && !crate::gpu::host_products() && crate::gpu::usable()
-            {
-                match layer.forward(x, rows, relu) {
-                    Ok(out) => {
-                        crate::gpu::worked();
-                        return out;
-                    }
-                    Err(error) => crate::gpu::failed(&error),
+        if rows >= crate::gpu::MIN_ROWS {
+            if let Some(layer) = self.resolve_gpu() {
+                if let Some(out) = crate::gpu::try_product(|| layer.forward(x, rows, relu)) {
+                    return out;
                 }
             }
         }
         let n = self.out_features;
         let mut bias = self.bias.as_deref();
+        let mut relu = relu;
         let mut out = match &self.weight {
-            Weights::F32(w) => fgemm::matmul(x, rows, self.in_features, w, n),
-            Weights::F16(w) => fgemm::matmul(x, rows, self.in_features, w, n),
-            // The tile adds the bias where it can: no pass over the output for it.
-            Weights::Int8(w) if w.adds_bias() => w.forward_biased(x, rows, bias.take()),
-            Weights::Int8(w) => w.forward(x, rows),
-            Weights::Q8(w) => w.matmul(x, rows, self.in_features, n),
+            Weights::F32(w) => fgemm::matmul_then(
+                x,
+                rows,
+                self.in_features,
+                w,
+                n,
+                bias.take(),
+                std::mem::take(&mut relu),
+            ),
+            Weights::F16(w) if rows == 1 && !relu && self.in_features.is_multiple_of(16) => {
+                super::half::matvec_slice(
+                    w,
+                    n,
+                    self.in_features,
+                    &x[..self.in_features],
+                    bias.take(),
+                )
+            }
+            Weights::F16(w) => fgemm::matmul_then(
+                x,
+                rows,
+                self.in_features,
+                w,
+                n,
+                bias.take(),
+                std::mem::take(&mut relu),
+            ),
+            // The tile adds the bias directly: no extra pass over the output.
+            Weights::Int8(w) => w.forward_biased(x, rows, bias.take()),
+            Weights::Q8(w) => w.matmul_then(
+                x,
+                rows,
+                self.in_features,
+                n,
+                bias.take(),
+                std::mem::take(&mut relu),
+            ),
         };
         if bias.is_none() && !relu {
             return out;
@@ -557,6 +921,7 @@ fn upload_wide(
     n: usize,
     k: usize,
     bias: Option<&[f32]>,
+    mode: crate::gpu::Upload,
 ) -> Result<crate::gpu::Layer, String> {
     if crate::gpu::Gpu::get()?.shader_f16() {
         let bits: Vec<u16> = weight
@@ -564,9 +929,9 @@ fn upload_wide(
             .copied()
             .map(super::tensors::f32_to_f16)
             .collect();
-        crate::gpu::Layer::f16_bits(n, k, &bits, bias)
+        crate::gpu::Layer::f16_bits(n, k, &bits, bias, mode)
     } else {
-        crate::gpu::Layer::f32(n, k, weight, bias)
+        crate::gpu::Layer::f32(n, k, weight, bias, mode)
     }
 }
 

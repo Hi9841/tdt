@@ -4,14 +4,12 @@
 //! Hugging Face names, the projector `multi_modal_projector`, the language
 //! model the Llama names under `language_model`.
 
-use super::blocks::{llm_block, LlmShape};
-use super::{qwen3_asr, whisper, Gguf, Name};
+use super::blocks::{language_model_name, llm};
+use super::{whisper, Gguf, Name};
 use serde_json::{json, Value};
 
 pub fn config(g: &Gguf) -> Result<Value, String> {
     let e = |key: &str| g.num(&format!("stt.voxtral.encoder.{key}"));
-    let q = |key: &str| g.num(&format!("stt.voxtral.decoder.{key}"));
-    let qf = |key: &str| g.get(&format!("stt.voxtral.decoder.{key}")).as_f64();
     let text = |key: &str| g.get(key).as_str().unwrap_or_default();
     if text("stt.voxtral.decoder.hidden_act") != "silu"
         || text("stt.voxtral.encoder.activation") != "gelu"
@@ -40,22 +38,7 @@ pub fn config(g: &Gguf) -> Result<Value, String> {
             "downsample_factor": g.num("stt.voxtral.projector.downsample_factor")?,
             "input_dim": g.num("stt.voxtral.projector.input_dim")?,
         },
-        "llm_config": llm_block(LlmShape {
-            model_type: "mistral",
-            hidden: q("hidden_size")?,
-            intermediate: q("intermediate_size")?,
-            layers: q("n_layers")?,
-            heads: q("n_heads")?,
-            kv_heads: q("n_kv_heads")?,
-            head_dim: q("head_dim")?,
-            vocab: q("vocab_size")?,
-            rms_norm_eps: qf("rms_norm_eps"),
-            rope_theta: qf("rope_theta"),
-            tie: g
-                .get("stt.voxtral.decoder.tie_word_embeddings")
-                .as_bool()
-                .unwrap_or(false),
-        }),
+        "llm_config": llm(g, "stt.voxtral.decoder", "mistral", false)?,
     }))
 }
 
@@ -68,7 +51,7 @@ pub fn hf_name(name: &str) -> Option<Name> {
         return Some(Name::To(format!("language_model.lm_head.{rest}")));
     }
     if name.starts_with("dec.") {
-        return qwen3_asr::language_model_name(name, "language_model.");
+        return language_model_name(name, "language_model.");
     }
     // Whisper's encoder; its final norm is `ln_post` here.
     whisper::hf_name(&name.replace("enc.ln_post.", "enc.final_norm."))

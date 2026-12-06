@@ -59,6 +59,9 @@ fn desktop_entry(exe: &Path) -> Result<String, String> {
         }
         quoted.push(character);
     }
+    // The desktop entry spec escapes twice: once for the Exec quoting
+    // above, then again for the general string rules, so each
+    // backslash doubles here.
     let exec = quoted.replace('\\', "\\\\");
     let try_exec = exe.replace('\\', "\\\\").replace(' ', "\\s");
     Ok(format!(
