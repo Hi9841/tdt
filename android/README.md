@@ -47,7 +47,7 @@ The surest way is USB:
 
 1. On the phone, open **Settings > About phone** and tap **Build number** 7 times. Then open **Settings > System > Developer options** and turn on **USB debugging**.
 2. Connect the phone to the computer with a USB cable and accept the prompt on the phone.
-3. On the computer: `adb install -r dist/TDT-0.6.1-arm64.apk`
+3. On the computer: `adb install -r dist/TDT-0.6.11-arm64.apk`
 
 Wireless debugging works the same without a cable (Android 11+): in **Developer options > Wireless debugging**, tap **Pair device with pairing code**, run `adb pair <ip>:<pairing port> <code>`, then `adb devices` (adb finds the connect port by itself after pairing) and `adb install -r`.
 
