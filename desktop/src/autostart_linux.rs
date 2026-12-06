@@ -59,9 +59,10 @@ fn desktop_entry(exe: &Path) -> Result<String, String> {
         }
         quoted.push(character);
     }
-    // The loop above already escapes each special character once, which is
-    // the one escape level the quoted Exec value takes.
-    let exec = quoted;
+    // The desktop entry spec escapes twice: once for the Exec quoting
+    // above, then again for the general string rules, so each
+    // backslash doubles here.
+    let exec = quoted.replace('\\', "\\\\");
     let try_exec = exe.replace('\\', "\\\\").replace(' ', "\\s");
     Ok(format!(
         "[Desktop Entry]\nType=Application\nName=TDT\nExec=\"{exec}\"\nTryExec={try_exec}\nTerminal=false\nIcon=io.github.Hi9841.TDT\n"
@@ -126,7 +127,7 @@ mod tests {
     #[test]
     fn portable_executable_is_escaped_for_the_desktop_launcher() {
         let entry = desktop_entry(Path::new(r#"/home/user/TDT "portable" $`\folder/tdt"#)).unwrap();
-        assert!(entry.contains(r#"Exec="/home/user/TDT \"portable\" \$\`\\folder/tdt""#));
+        assert!(entry.contains(r#"Exec="/home/user/TDT \\"portable\\" \\$\\`\\\\folder/tdt""#));
         assert!(entry.contains(r#"TryExec=/home/user/TDT\s"portable"\s$`\\folder/tdt"#));
         assert!(desktop_entry(Path::new("/home/user/100%/tdt")).is_err());
     }

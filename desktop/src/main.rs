@@ -37,7 +37,9 @@ use hotkey::{poll_capture_timeout, poll_missed_release, set_binding};
 use hotkey::{wake_loop, HotkeyAction, HotkeyBinding, HotkeyListener};
 use parking_lot::Mutex;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 #[cfg(windows)]
 use tray_icon::menu::MenuEvent;
 #[cfg(windows)]
