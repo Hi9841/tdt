@@ -3,12 +3,15 @@
 //! archive) and installs it in-app, falling back to the release page when no
 //! supported package manager or privilege helper is present.
 
+#[cfg(not(target_os = "macos"))]
 use std::io::{Read, Write};
+#[cfg(any(not(target_os = "macos"), test))]
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+#[cfg(not(target_os = "macos"))]
 use sha2::Digest;
 
 /// Fixed at compile time, so a release build cannot be redirected at runtime.
@@ -111,7 +114,7 @@ impl Release {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     pub fn downloads_url(&self) -> &str {
         &self.url
     }
@@ -126,10 +129,10 @@ impl Release {
 struct GitHubRelease {
     tag_name: String,
     assets: Vec<GitHubAsset>,
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     #[serde(default)]
     draft: bool,
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     #[serde(default)]
     prerelease: bool,
 }
@@ -137,11 +140,13 @@ struct GitHubRelease {
 #[derive(serde::Deserialize)]
 struct GitHubAsset {
     name: String,
+    #[cfg(any(not(target_os = "macos"), test))]
     browser_download_url: String,
     size: u64,
     /// `sha256:<hex>`, which GitHub computes for each uploaded asset.
+    #[cfg(any(not(target_os = "macos"), test))]
     digest: Option<String>,
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg(any(target_os = "linux", target_os = "macos", test))]
     #[serde(default)]
     state: String,
 }
@@ -347,6 +352,7 @@ fn fetch_releases(endpoint: &str) -> Result<Option<ureq::Response>, String> {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn parse_sha256_digest(digest: Option<&str>) -> Option<String> {
     digest
         .and_then(|d| d.strip_prefix("sha256:"))
@@ -474,6 +480,86 @@ fn linux_release(
     Ok((latest > current).then_some(release))
 }
 
+#[cfg(target_os = "macos")]
+fn latest_release() -> Result<Option<Release>, String> {
+    let releases = fetch_releases("?per_page=100")?
+        .map(|response| response.into_json::<Vec<GitHubRelease>>())
+        .transpose()
+        .map_err(|_| "GitHub sent an unexpected answer.")?
+        .unwrap_or_default();
+    macos_release(releases, current_version(), std::env::consts::ARCH)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_arch_name(arch: &str) -> Option<&'static str> {
+    match arch {
+        "aarch64" => Some("arm64"),
+        "x86_64" => Some("x86_64"),
+        _ => None,
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_release(
+    releases: Vec<GitHubRelease>,
+    current: &str,
+    arch: &str,
+) -> Result<Option<Release>, String> {
+    fn version(raw: &str) -> Option<[u64; 3]> {
+        let mut parts = raw.split('.');
+        let mut numbers = [0; 3];
+        for number in &mut numbers {
+            let part = parts.next()?;
+            if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+                return None;
+            }
+            *number = part.parse().ok()?;
+        }
+        parts.next().is_none().then_some(numbers)
+    }
+
+    let current = version(current).ok_or("Unexpected current TDT version.")?;
+    let Some(mac_arch) = macos_arch_name(arch) else {
+        return Ok(None);
+    };
+    let Some((latest, release)) = releases
+        .into_iter()
+        .filter(|release| !release.draft && !release.prerelease)
+        .filter_map(|release| {
+            let tag = &release.tag_name;
+            let stripped = tag.strip_prefix("macos-").unwrap_or(tag);
+            let number = stripped.trim_start_matches(['v', 'V']);
+            let parsed = version(number)?;
+            let dmg = format!("TDT-{number}-macos-{mac_arch}.dmg");
+            let has_macos = release
+                .assets
+                .iter()
+                .any(|asset| asset.name == dmg && asset.state == "uploaded" && asset.size > 0);
+            if !has_macos {
+                return None;
+            }
+            Some((
+                parsed,
+                Release {
+                    version: number.to_string(),
+                    url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
+                    #[cfg(windows)]
+                    size: 0,
+                    #[cfg(windows)]
+                    sha256: String::new(),
+                    #[cfg(any(target_os = "linux", test))]
+                    package: None,
+                },
+            ))
+        })
+        .max_by_key(|(number, _)| *number)
+    else {
+        return Err("No compatible macOS release found.".into());
+    };
+    Ok((latest > current).then_some(release))
+}
+
+#[cfg(not(target_os = "macos"))]
 fn download_verified(
     url: &str,
     expected_size: u64,
@@ -747,19 +833,22 @@ fn agent(timeout: Duration) -> ureq::Agent {
 
 /// Deletes the setup or package folder that an earlier update downloaded.
 pub fn remove_downloaded_setups() {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        #[cfg(windows)]
-        if name.starts_with("TDT-Setup-") && name.ends_with(".exe") {
-            let _ = std::fs::remove_file(entry.path());
-        }
-        #[cfg(target_os = "linux")]
-        if name.starts_with("tdt-update-") {
-            let _ = std::fs::remove_dir_all(entry.path());
+    #[cfg(any(windows, target_os = "linux"))]
+    {
+        let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            #[cfg(windows)]
+            if name.starts_with("TDT-Setup-") && name.ends_with(".exe") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+            #[cfg(target_os = "linux")]
+            if name.starts_with("tdt-update-") {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
         }
     }
 }
@@ -922,5 +1011,49 @@ mod tests {
             &LinuxInstallKind::Rpm
         )
         .is_err());
+    }
+
+    #[test]
+    fn selects_the_newest_published_macos_release() {
+        let mut draft = release("v0.9.25", vec![asset("TDT-0.9.25-macos-arm64.dmg", None)]);
+        draft.draft = true;
+        let update = macos_release(
+            vec![
+                draft,
+                release("v0.9.23", vec![asset("TDT-Setup.exe", None)]),
+                release(
+                    "macos-v0.9.16",
+                    vec![asset("TDT-0.9.16-macos-arm64.dmg", None)],
+                ),
+                release(
+                    "v0.9.22",
+                    vec![
+                        asset("TDT-Setup.exe", None),
+                        asset("TDT-0.9.22-macos-arm64.dmg", None),
+                    ],
+                ),
+            ],
+            "0.9.16",
+            "aarch64",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(update.version, "0.9.22");
+        assert_eq!(
+            update.url,
+            format!("https://github.com/{REPO}/releases/tag/v0.9.22")
+        );
+        assert_eq!(
+            macos_release(
+                vec![release(
+                    "v0.9.22",
+                    vec![asset("TDT-0.9.22-macos-arm64.dmg", None)],
+                )],
+                "0.9.22",
+                "aarch64",
+            )
+            .unwrap(),
+            None
+        );
     }
 }

@@ -14,6 +14,10 @@ jobs:
     permissions:
       contents: read
     uses: ./.github/workflows/linux.yml
+  macos:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/macos.yml
   desktop:
     runs-on: windows-latest
     steps:

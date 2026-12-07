@@ -53,13 +53,11 @@ jobs:
           bash packaging/linux/smoke-x11.sh
           bash packaging/linux/check-packages.sh "$version"
           (cd dist && sha256sum ./*.deb ./*.rpm ./*.pkg.tar.zst ./*.tar.gz > SHA256SUMS-linux.txt)
-      - name: Add Linux packages and publish release
+      - name: Add Linux packages to release
         if: ${{ inputs.publish }}
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: ${{ github.ref_name }}
-          draft: false
-          make_latest: true
           files: |
             dist/*.deb
             dist/*.rpm

@@ -5,11 +5,11 @@ use crate::audio::recorder::CaptureHandle;
 use crate::audio::{play_sound, AudioRecorder, LiveWave, SoundEffect};
 use crate::config::{AppStats, Settings};
 use crate::hotkey::wake_loop;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::hotkey::{
     current_binding, input_held, note_user_typed, typed_generation, user_typed_since,
 };
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use crate::paste::NotTyped;
 use crate::paste::{DeliveryOutcome, DeliverySteps, PasteInjector};
 use crate::priority;
@@ -178,7 +178,7 @@ pub enum ViewChange {
         latency_ms: u64,
         notice: Option<(String, ErrorKind)>,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     PostDelivery {
         clipboard_failed: bool,
     },
@@ -213,11 +213,11 @@ enum Restart {
 /// The press of a shortcut, a click on the pill, or the release.
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Press(u64),
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     HoldReleased { asked: Instant, generation: u64 },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Toggled(Instant),
     #[cfg(target_os = "linux")]
     Toggle,
@@ -237,7 +237,7 @@ fn typed_generation() -> u64 {
 /// changes it returns.
 pub struct Dictation {
     phase: Phase,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     take_id: u64,
     /// The last take. It stays after its end until its pump is done, so a
     /// new take does not start next to it.
@@ -275,7 +275,7 @@ impl Dictation {
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
         Self {
             phase: Phase::Idle,
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             take_id: 0,
             take: None,
             recorder,
@@ -312,16 +312,22 @@ impl Dictation {
         match AudioRecorder::new() {
             Ok(recorder) => {
                 log::note(&format!("Microphone: {}", recorder.describe()));
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     self.recorder = Some(recorder);
                 }
                 vec![ViewChange::MicrophoneReady]
             }
             Err(error) => vec![ViewChange::Error(
-                format!(
-                    "Could not open the microphone. Check microphone access and try again. {error}"
-                ),
+                if cfg!(target_os = "macos") {
+                    format!(
+                        "Could not open the microphone. Check macOS Microphone permission and try again. {error}"
+                    )
+                } else {
+                    format!(
+                        "Could not open the microphone. Check microphone access and try again. {error}"
+                    )
+                },
                 ErrorKind::Microphone,
             )],
         }
@@ -348,7 +354,7 @@ impl Dictation {
         // shortcut press is never dropped behind an already-finished take.
         self.take_results(&mut changes);
         if clicked && !self.is_busy() {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             {
                 input.push(Input::Press(typed_generation()));
                 input.push(Input::Toggled(Instant::now()));
@@ -398,7 +404,7 @@ impl Dictation {
                 // itself; jumping ahead of it would stop the restarted
                 // take at birth. A release means the user let go, so the
                 // restart has no purpose.
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 {
                     let user_pressed = input.iter().any(|i| matches!(i, Input::Press(_)));
                     let user_released = input
@@ -429,13 +435,13 @@ impl Dictation {
         if !self.frozen {
             for input in input {
                 match input {
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     Input::Press(generation) => self.press(generation, &mut changes, &mut stop_now),
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     Input::HoldReleased { asked, generation } => {
                         self.release(asked, Some(generation), &mut stop_now)
                     }
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     Input::Toggled(asked) => self.release(asked, None, &mut stop_now),
                     #[cfg(target_os = "linux")]
                     Input::Start if !self.is_busy() => self.press(0, &mut changes, &mut stop_now),
@@ -469,7 +475,7 @@ impl Dictation {
         if !self.recording() {
             self.recorder = None;
         }
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if !self.is_busy() {
             if let Some(recorder) = &self.recorder {
                 recorder.pause_input();
@@ -588,7 +594,7 @@ impl Dictation {
         };
         // Capture first: the buffer holds the audio until the pump drains it.
         recorder.start();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let take_id = {
             self.take_id = self.take_id.wrapping_add(1);
             self.take_id
@@ -614,9 +620,9 @@ impl Dictation {
                         let target = *target.lock();
                         let delivery = DeliveryTarget {
                             window: target,
-                            #[cfg(windows)]
+                            #[cfg(any(windows, target_os = "macos"))]
                             generation: _generation,
-                            #[cfg(windows)]
+                            #[cfg(any(windows, target_os = "macos"))]
                             take_id,
                         };
                         deliver_transcript(result, injector, events, &settings, delivery);
@@ -634,7 +640,7 @@ impl Dictation {
     }
 
     /// A hold always stops; a tap only stops a take that it did not start.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn release(&mut self, asked: Instant, hold_generation: Option<u64>, stop_now: &mut bool) {
         let should_stop = hold_generation.is_some() || self.recording_before_press;
         self.recording_before_press = false;
@@ -648,7 +654,7 @@ impl Dictation {
     }
 
     fn stop_on_shortcut(&self, asked: Instant) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         if let Some(vk) = input_held(current_binding().vk) {
             note_user_typed(vk);
         }
@@ -691,7 +697,7 @@ impl Dictation {
                         notice,
                     });
                 }
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 InternalEvent::PostDelivery {
                     take_id,
                     clipboard_failed,
@@ -746,7 +752,7 @@ enum InternalEvent {
         notice: Option<String>,
         latency_ms: u64,
     },
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     PostDelivery {
         take_id: u64,
         clipboard_failed: bool,
@@ -757,17 +763,17 @@ enum InternalEvent {
 
 struct DeliveryTarget {
     window: Option<isize>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     generation: u64,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     take_id: u64,
 }
 
 enum CopyPlan {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Typed(Latency),
     Copy,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     Fallback(NotTyped),
 }
 
@@ -804,7 +810,7 @@ fn enqueue_post_delivery(job: PostDeliveryJob) {
 
     // Keep the queue order even if the UI starts the next take as soon as it sees success.
     let _submit = SUBMIT.lock();
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     if let CopyPlan::Typed(latency) = job.plan {
         emit_event(
             &job.events,
@@ -823,24 +829,24 @@ impl PostDeliveryJob {
     fn finish(mut self) {
         let text = &self.result.text;
         let clipboard_text = match &self.plan {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             CopyPlan::Fallback(_) => text.trim(),
             _ => text,
         };
         let copied = self.injector.copy_timed(clipboard_text, &mut self.steps);
         let latency = match &self.plan {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             CopyPlan::Typed(latency) => *latency,
             _ => self.result.latency(Instant::now()),
         };
         let delivered = match self.plan {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             CopyPlan::Typed(_) => Ok(match copied {
                 Ok(()) => DeliveryOutcome::Pasted,
                 Err(error) => DeliveryOutcome::PastedNotCopied(error),
             }),
             CopyPlan::Copy => copied.map(|()| DeliveryOutcome::Copied),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             CopyPlan::Fallback(reason) => copied.map(|()| DeliveryOutcome::CopiedFallback(reason)),
         };
         log_delivery(
@@ -853,7 +859,7 @@ impl PostDeliveryJob {
         );
         AppStats::update(|stats| stats.record(text, self.result.duration_secs, latency.total_ms()));
         let event = match delivered {
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             Ok(DeliveryOutcome::Pasted | DeliveryOutcome::PastedNotCopied(_)) => {
                 InternalEvent::PostDelivery {
                     take_id: self.target.take_id,
@@ -865,7 +871,7 @@ impl PostDeliveryJob {
                 auto_pasted: false,
                 #[cfg(target_os = "linux")]
                 notice: None,
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 notice: match _outcome {
                     DeliveryOutcome::CopiedFallback(reason) => Some(reason.notice().to_string()),
                     _ => None,
@@ -910,7 +916,7 @@ fn deliver_transcript(
 
     #[cfg(target_os = "linux")]
     let (plan, typed_key, steps) = (CopyPlan::Copy, None, DeliverySteps::default());
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let (plan, typed_key, steps) = {
         let mut steps = DeliverySteps::default();
         let user_typed = || user_typed_since(target.generation);
@@ -956,22 +962,24 @@ fn log_delivery(
     steps: DeliverySteps,
 ) {
     let result = match delivered {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         Ok(DeliveryOutcome::Pasted) => "typed".to_string(),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         Ok(DeliveryOutcome::PastedNotCopied(error)) => format!("typed, not copied: {error}"),
-        Ok(DeliveryOutcome::Copied) if cfg!(windows) => "copied (auto-paste is off)".to_string(),
+        Ok(DeliveryOutcome::Copied) if cfg!(any(windows, target_os = "macos")) => {
+            "copied (auto-paste is off)".to_string()
+        }
         Ok(DeliveryOutcome::Copied) => "copied to clipboard".to_string(),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         Ok(DeliveryOutcome::CopiedFallback(NotTyped::UserTyped)) => format!(
             "copied, not typed: key 0x{:02X} went down while TDT was finishing",
             _typed_key.unwrap_or(0)
         ),
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         Ok(DeliveryOutcome::CopiedFallback(reason)) => format!("copied, not typed: {reason}"),
         Err(error) => format!("not copied: {error}"),
     };
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let app = target.map_or_else(
         || "no window".to_string(),
         |raw| crate::target::Target::of(raw).to_string(),

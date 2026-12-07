@@ -481,6 +481,8 @@ pub struct HudView {
     /// Why the dictionary file could not be opened, shown under the Dictionary row.
     dictionary_error: Option<String>,
     hotkey_capturing: bool,
+    #[cfg(target_os = "macos")]
+    hotkey_error: Option<String>,
     pill_hovered: bool,
     pill_motion: PillMotion,
     /// A click on the resting pill asks the main loop to start a take.
@@ -586,6 +588,8 @@ impl HudView {
             model_error: None,
             dictionary_error: None,
             hotkey_capturing: false,
+            #[cfg(target_os = "macos")]
+            hotkey_error: None,
             stop_requested: false,
             retry_microphone: false,
             recovery: None,
@@ -795,6 +799,11 @@ impl HudView {
         }
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn set_hotkey_error(&mut self, error: Option<String>) {
+        self.hotkey_error = error;
+    }
+
     pub fn toggle_hotkey_capture(&mut self) {
         // With no hook (the preview captures), a capture changes nothing.
         if self.hotkey_capturing {
@@ -816,6 +825,7 @@ impl HudView {
         update::check(&self.update, kind, auto_checks);
     }
 
+    #[cfg(not(target_os = "macos"))]
     fn install_update(&self) {
         if self.preview {
             return;
@@ -1293,7 +1303,7 @@ impl HudView {
         });
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn toggle_auto_paste(&mut self) {
         let on = !self.auto_paste();
         self.save_setting(|config| config.auto_paste = on);
@@ -1316,7 +1326,7 @@ impl HudView {
         self.settings.get(|config| config.model_dir.clone())
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn auto_paste(&self) -> bool {
         self.settings.get(|config| config.auto_paste)
     }
@@ -1363,6 +1373,9 @@ impl HudView {
                 let message =
                     "Could not change startup. Check Windows startup permissions and try again."
                         .into();
+                #[cfg(target_os = "macos")]
+                let message = "Could not change login startup. Check ~/Library/LaunchAgents permissions and try again."
+                    .into();
                 #[cfg(target_os = "linux")]
                 let message = error;
                 self.settings_error = Some(message);
@@ -1417,7 +1430,7 @@ impl HudView {
                     latency_ms,
                     notice,
                 } => self.show_success(text, auto_pasted, latency_ms, notice),
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 ViewChange::PostDelivery { clipboard_failed } => {
                     self.stats = AppStats::load();
                     if clipboard_failed && matches!(self.status, HudStatus::Success { .. }) {
@@ -1508,7 +1521,7 @@ impl HudView {
 
     /// The hook captured a new shortcut. `saved` is the result of the save of
     /// the settings.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn shortcut_captured(
         &mut self,
         hotkey: hotkey::HotkeyBinding,
@@ -1522,7 +1535,7 @@ impl HudView {
         });
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn shortcut_capture_cancelled(&mut self) {
         self.hotkey_capturing = false;
     }
@@ -1718,17 +1731,17 @@ impl HudView {
         std::mem::take(&mut self.retry_microphone)
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn request_stop(&mut self) {
         self.stop_requested = true;
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn status(&self) -> &HudStatus {
         &self.status
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn hotkey(&self) -> hotkey::HotkeyBinding {
         self.hotkey
     }
@@ -2677,9 +2690,9 @@ impl HudView {
     }
 
     fn render_settings_tab(&mut self, cx: &mut Context<'_, Self>) -> AnyElement {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let is_auto_paste = self.auto_paste();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let hotkey = self.hotkey;
 
         let settings_row = |title: &'static str, subtitle: String, trailing: AnyElement| {
@@ -2687,7 +2700,7 @@ impl HudView {
         };
 
         let hud = cx.entity();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let auto_paste_switch = Switch::new("auto_paste", is_auto_paste).on_change({
             let hud = hud.clone();
             move |on, _, cx| {
@@ -2699,7 +2712,7 @@ impl HudView {
                 });
             }
         });
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let auto_paste_row = settings_row(
             "Auto-paste",
             if is_auto_paste {
@@ -2779,6 +2792,8 @@ impl HudView {
         let startup_row = settings_row(
             if cfg!(windows) {
                 "Start with Windows"
+            } else if cfg!(target_os = "macos") {
+                "Start at login"
             } else {
                 "Start on sign-in"
             },
@@ -2793,15 +2808,15 @@ impl HudView {
             }),
         );
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let capturing = self.hotkey_capturing;
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let hotkey_sub = if capturing {
             "Press keys or a side mouse button. Esc cancels.".to_string()
         } else {
             "Tap to toggle. Hold to talk.".to_string()
         };
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let hotkey_control = div()
             .flex()
             .items_center()
@@ -2827,7 +2842,7 @@ impl HudView {
                 })),
             )
             .into_any_element();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let hotkey_row = settings_row("Shortcut", hotkey_sub, hotkey_control).on_click(
             "hotkey_row",
             cx.listener(|this, _, window, cx| {
@@ -2836,6 +2851,13 @@ impl HudView {
                 cx.notify();
             }),
         );
+        #[cfg(target_os = "macos")]
+        let hotkey_row = match &self.hotkey_error {
+            Some(error) => {
+                settings_row("Shortcut", error.clone(), div().into_any_element()).into_any_element()
+            }
+            None => hotkey_row.into_any_element(),
+        };
 
         let phase = self.update.lock().clone();
         let current = update::current_version();
@@ -2853,6 +2875,8 @@ impl HudView {
                 format!("Version {} is ready. You have {current}.", release.version),
                 if release_can_install(release) {
                     "Update now"
+                } else if cfg!(target_os = "macos") {
+                    "Download"
                 } else {
                     "Get packages"
                 }
@@ -2897,6 +2921,12 @@ impl HudView {
                             } else {
                                 cx.open_url(release.downloads_url());
                             }
+                        }
+                    }
+                    #[cfg(target_os = "macos")]
+                    UpdatePhase::Available(release) => {
+                        if !this.preview {
+                            cx.open_url(release.downloads_url());
                         }
                     }
                     phase if !phase.is_busy() => this.check_for_update(CheckKind::Manual),
@@ -3168,7 +3198,7 @@ impl HudView {
 
         let inset = |content: AnyElement| controls::inset().child(content);
         let dictation = controls::section("Dictation");
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let dictation = dictation.child(hotkey_row).child(auto_paste_row);
         #[cfg(target_os = "linux")]
         let gnome_shortcut_error = match &self.desktop_shortcut {
@@ -3275,6 +3305,11 @@ impl HudView {
 #[cfg(windows)]
 fn release_can_install(_: &update::Release) -> bool {
     true
+}
+
+#[cfg(target_os = "macos")]
+fn release_can_install(_: &update::Release) -> bool {
+    false
 }
 
 #[cfg(target_os = "linux")]

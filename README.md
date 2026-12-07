@@ -5,7 +5,7 @@
 <h1 align="center">TDT (Talk Don't Type)</h1>
 
 <p align="center">
-  <b>Offline dictation for Windows and Linux.</b> Press a key, speak, and get text on your computer.<br>
+  <b>Offline dictation for Windows, macOS, and Linux.</b> Press a key, speak, and get text on your computer.<br>
   No cloud, no account, no audio leaves your computer.
 </p>
 
@@ -47,6 +47,19 @@
 
 To uninstall, use Windows Settings > Apps. Your models and your dictionary
 stay.
+
+### macOS
+
+For Apple Silicon Macs running macOS 13 or later:
+
+1. Download `TDT-*-macos-arm64.dmg` (or `.zip`) from the
+   [latest release](https://github.com/Hi9841/tdt/releases/latest) and move
+   **TDT.app** into **Applications**.
+2. Because this build is ad-hoc signed and not notarized, macOS may block the
+   first launch. Open **System Settings > Privacy & Security** and click
+   **Open Anyway**, or run `xattr -cr /Applications/TDT.app`.
+3. Allow **Microphone**, **Input Monitoring**, and **Accessibility** access for
+   **TDT.app** when prompted, then open Settings and download **Parakeet Redux**.
 
 ### Linux
 

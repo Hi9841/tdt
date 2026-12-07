@@ -13,7 +13,7 @@ fn log_file() -> PathBuf {
         .unwrap_or_else(|| std::env::temp_dir().join("tdt.log"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 fn log_file() -> PathBuf {
     let dir = voice_stt_desktop::data_dir().unwrap_or_else(std::env::temp_dir);
     let _ = std::fs::create_dir_all(&dir);

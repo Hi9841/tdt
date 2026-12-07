@@ -10,11 +10,20 @@ pub fn data_dir() -> Option<std::path::PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|dir| std::path::PathBuf::from(dir).join(DATA_DIR_NAME))
 }
 
-/// The name of the data folder in `%LOCALAPPDATA%`.
-#[cfg(windows)]
+/// The name of the data folder in `%LOCALAPPDATA%` on Windows and
+/// `~/Library/Application Support` on macOS.
+#[cfg(any(windows, target_os = "macos"))]
 pub const DATA_DIR_NAME: &str = "TDT";
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn data_dir() -> Option<std::path::PathBuf> {
+    if let Some(dir) = std::env::var_os("LOCALAPPDATA") {
+        return Some(std::path::PathBuf::from(dir).join(DATA_DIR_NAME));
+    }
+    directories::BaseDirs::new().map(|dirs| dirs.data_local_dir().join(DATA_DIR_NAME))
+}
+
+#[cfg(target_os = "linux")]
 pub fn data_dir() -> Option<std::path::PathBuf> {
     directories::ProjectDirs::from("com", "tdt", "TDT")
         .map(|dirs| dirs.data_local_dir().to_path_buf())
