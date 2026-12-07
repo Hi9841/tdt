@@ -255,9 +255,9 @@ impl AudioRecorder {
         None
     }
 
-    /// Park the input stream while idle so the microphone (and its Windows
+    /// Park the input stream while idle so the microphone (and its OS
     /// privacy indicator) is only hot around actual recordings.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn pause_input(&self) {
         if self.paused.swap(true, Ordering::SeqCst) {
             return;
