@@ -37,6 +37,29 @@ pub fn play_sound(effect: SoundEffect) {
 
     #[cfg(windows)]
     play_windows(effect);
+
+    #[cfg(target_os = "macos")]
+    play_macos(effect);
+}
+
+#[cfg(target_os = "macos")]
+fn play_macos(effect: SoundEffect) {
+    let name = match effect {
+        SoundEffect::StartListening => "tdt-start.wav",
+        SoundEffect::StopListening => "tdt-stop.wav",
+        SoundEffect::Success => "tdt-success.wav",
+        SoundEffect::Error => "tdt-error.wav",
+    };
+    let path = std::env::temp_dir().join(name);
+    if !path.exists() {
+        let _ = std::fs::write(&path, wav_for(effect));
+    }
+    let _ = std::process::Command::new("/usr/bin/afplay")
+        .arg(&path)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
 }
 
 #[cfg(windows)]

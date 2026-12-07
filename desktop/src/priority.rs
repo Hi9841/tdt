@@ -13,5 +13,18 @@ pub fn raise_thread() {
     let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
 }
 
+#[cfg(target_os = "macos")]
+pub fn raise_thread() {
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    extern "C" {
+        fn pthread_set_qos_class_self_np(
+            qos_class: u32,
+            relative_priority: libc::c_int,
+        ) -> libc::c_int;
+    }
+    // SAFETY: `pthread_set_qos_class_self_np` only adjusts the calling thread's QoS class.
+    let _ = unsafe { pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0) };
+}
+
 #[cfg(target_os = "linux")]
 pub fn raise_thread() {}

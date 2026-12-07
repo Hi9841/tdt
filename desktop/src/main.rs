@@ -1,10 +1,11 @@
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
-#[cfg(not(any(windows, target_os = "linux")))]
-compile_error!("TDT desktop supports Windows and Linux.");
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+compile_error!("TDT desktop supports Windows, macOS, and Linux.");
 
 mod audio;
 #[cfg_attr(target_os = "linux", path = "autostart_linux.rs")]
+#[cfg_attr(target_os = "macos", path = "autostart_macos.rs")]
 mod autostart;
 mod clock;
 mod config;
@@ -12,12 +13,12 @@ mod dictation;
 mod hotkey;
 #[cfg(windows)]
 mod integrity;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod keys;
 mod logfile;
 mod paste;
 mod priority;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod target;
 mod ui;
 mod update;
@@ -32,31 +33,31 @@ use config::{AppConfig, Settings};
 use dictation::{Dictation, Input};
 use ely_gpui_component::Assets;
 use gpui::*;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use hotkey::{poll_capture_timeout, poll_missed_release, set_binding};
 use hotkey::{wake_loop, HotkeyAction, HotkeyBinding, HotkeyListener};
 use parking_lot::Mutex;
 use std::sync::Arc;
 use std::time::Duration;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use std::time::Instant;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use tray_icon::menu::MenuEvent;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use tray_icon::{MouseButton, MouseButtonState, TrayIconEvent};
 use ui::preview;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use ui::tray::tooltip_text;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use ui::window_util::{
     ensure_overlay_topmost, find_app_hwnd, follow_current_virtual_desktop, lock_overlay_chrome,
     position_bubble_on_preferred_monitor,
 };
 use ui::window_util::{PANEL_HEIGHT, PANEL_WIDTH};
 use ui::HudView;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use ui::SystemTray;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 use update::CheckKind;
 use update::UpdatePhase;
 use voice_stt_desktop::log;
@@ -68,7 +69,12 @@ fn main() {
     if hotkey::handle_cli() {
         return;
     }
-    #[cfg(windows)]
+    #[cfg(target_os = "macos")]
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("TDT {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    #[cfg(any(windows, target_os = "macos"))]
     lock_working_directory();
     // A windowed program has no console: the lines of the library go to the log.
     log::set_sink(logfile::append);
@@ -133,9 +139,9 @@ fn main() {
             log::note(&format!("Could not save the model id: {error}"));
         }
     }
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let hotkey_text = settings.get(|config| config.hotkey.clone());
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let hotkey_binding = HotkeyBinding::parse(&hotkey_text).unwrap_or_else(|| {
         log::note(&format!(
             "Could not read the shortcut '{hotkey_text}' of the settings. TDT uses the default."
@@ -148,9 +154,9 @@ fn main() {
     });
     #[cfg(target_os = "linux")]
     let hotkey_binding = HotkeyBinding::DEFAULT;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     set_binding(hotkey_binding);
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     let hotkey_label = hotkey_binding.display();
 
     let model_dir = settings.get(|config| config.model_dir.clone());
@@ -215,10 +221,12 @@ fn main() {
     let injector_for_view = injector;
 
     app.run(move |cx: &mut App| {
+        #[cfg(target_os = "macos")]
+        ui::window_util::configure_accessory_app();
         ely_gpui_component::init(cx);
         ui::theme::install(cx);
         // Windows requires the event loop to exist before creating the tray icon.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let mut tray = if is_preview && !preview::wants_tray() {
             None
         } else {
@@ -232,16 +240,16 @@ fn main() {
         };
 
         // The idle tick of the UI loop is slow, so a tray click wakes it.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let (menu_tx, menu_rx) = crossbeam_channel::unbounded::<MenuEvent>();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         MenuEvent::set_event_handler(Some(move |event| {
             let _ = menu_tx.send(event);
             wake_loop();
         }));
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let (tray_tx, tray_rx) = crossbeam_channel::unbounded::<TrayIconEvent>();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         TrayIconEvent::set_event_handler(Some(move |event| {
             // The pointer over the icon gives events that the loop does not use.
             if matches!(
@@ -253,7 +261,7 @@ fn main() {
             }
         }));
 
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds {
                 origin: Point::new(px(700.0), px(860.0)),
@@ -296,9 +304,9 @@ fn main() {
         let open_panel = (cfg!(target_os = "linux") && !is_preview)
             || std::env::var_os("VOICE_STT_OPEN_PANEL").is_some()
             || preview::wants_panel();
-        // GPUI creates the window late on a cold start, so its Win32 styles
+        // GPUI creates the window late on a cold start, so its styles
         // are set from a thread that waits for it.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         std::thread::spawn(move || {
             let mut overlay = None;
             for _ in 0..60 {
@@ -341,7 +349,7 @@ fn main() {
             cx.new(|cx: &mut Context<HudView>| {
                 // The panel is a flyout: it closes when the user switches to
                 // another app, so it never stays on top of a game or a window.
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 cx.observe_window_activation(window, |view, window, cx| {
                     if !window.is_window_active() {
                         view.close_stats_settings(cx);
@@ -350,10 +358,17 @@ fn main() {
                 .detach();
                 // Alt+F4 or another close message closes the panel. TDT lives
                 // in the tray, so only Quit in the tray menu ends it.
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
+                let quitting_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                #[cfg(any(windows, target_os = "macos"))]
+                let quitting_for_close = Arc::clone(&quitting_flag);
+                #[cfg(any(windows, target_os = "macos"))]
                 let hud = cx.weak_entity();
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 window.on_window_should_close(cx, move |_, cx| {
+                    if quitting_for_close.load(std::sync::atomic::Ordering::SeqCst) {
+                        return true;
+                    }
                     let _ = hud.update(cx, |view, cx| view.close_stats_settings(cx));
                     false
                 });
@@ -364,7 +379,7 @@ fn main() {
                 });
                 #[cfg(target_os = "linux")]
                 let window_handle = window.window_handle();
-                #[cfg(windows)]
+                #[cfg(any(windows, target_os = "macos"))]
                 let settings = settings_loop.clone();
                 let update_phase = Arc::clone(&update_for_loop);
                 #[cfg(target_os = "linux")]
@@ -376,7 +391,7 @@ fn main() {
                     let mut at_rest = false;
                     // The overlay chrome/topmost check walks the window list;
                     // a quarter second is often enough for it.
-                    #[cfg(windows)]
+                    #[cfg(any(windows, target_os = "macos"))]
                     let mut overlay_checked = Instant::now()
                         .checked_sub(Duration::from_millis(250))
                         .unwrap_or_else(Instant::now);
@@ -405,7 +420,7 @@ fn main() {
                                 None
                             }
                         };
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "macos"))]
                         {
                             if overlay_checked.elapsed() >= Duration::from_millis(250) {
                                 overlay_checked = Instant::now();
@@ -443,12 +458,14 @@ fn main() {
                         }
 
                         // Every queued event, so quick tray clicks are never dropped.
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "macos"))]
                         {
                             let mut quitting = false;
                             while let Ok(event) = menu_rx.try_recv() {
                                 if let Some(ref tray) = tray {
                                     if event.id == tray.quit_item.id() {
+                                        quitting_flag
+                                            .store(true, std::sync::atomic::Ordering::SeqCst);
                                         let _ = this.update(cx, |_, cx| {
                                             cx.quit();
                                         });
@@ -481,6 +498,7 @@ fn main() {
                             // Setup replaces TDT.exe, so TDT quits like the Quit
                             // item and removes its tray icon first.
                             if !quitting && *update_phase.lock() == UpdatePhase::Installing {
+                                quitting_flag.store(true, std::sync::atomic::Ordering::SeqCst);
                                 let _ = this.update(cx, |_, cx| cx.quit());
                                 quitting = true;
                             }
@@ -522,7 +540,7 @@ fn main() {
                         let mut input = Vec::new();
                         for action in actions {
                             match action {
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 HotkeyAction::Captured(binding) => {
                                     let label = binding.display();
                                     set_binding(binding);
@@ -537,22 +555,22 @@ fn main() {
                                         cx.notify();
                                     });
                                 }
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 HotkeyAction::CaptureCancelled => {
                                     let _ = this.update(cx, |view, cx| {
                                         view.shortcut_capture_cancelled();
                                         cx.notify();
                                     });
                                 }
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 HotkeyAction::PressStarted(generation) => {
                                     input.push(Input::Press(generation))
                                 }
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 HotkeyAction::HoldReleased { asked, generation } => {
                                     input.push(Input::HoldReleased { asked, generation })
                                 }
-                                #[cfg(windows)]
+                                #[cfg(any(windows, target_os = "macos"))]
                                 HotkeyAction::Toggled(asked) => input.push(Input::Toggled(asked)),
                                 #[cfg(target_os = "linux")]
                                 HotkeyAction::Show => {
@@ -608,7 +626,7 @@ fn main() {
                             };
                             at_rest = rest;
                         }
-                        #[cfg(windows)]
+                        #[cfg(any(windows, target_os = "macos"))]
                         {
                             let view_state = this.update(cx, |view, cx| {
                                 let rest = view.tick(cx);
@@ -644,6 +662,8 @@ fn main() {
                     injector_for_view,
                     cx,
                 );
+                #[cfg(target_os = "macos")]
+                view.set_hotkey_error(hotkey_error.clone());
                 #[cfg(target_os = "linux")]
                 if hotkey_error.is_some() {
                     view.desktop_shortcut_changed(hotkey::ShortcutStatus::Unavailable);
@@ -701,7 +721,7 @@ impl Live {
         update_state: &Arc<Mutex<UpdatePhase>>,
     ) -> Self {
         // Task Scheduler calls are slow enough to delay the first window.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         std::thread::spawn(autostart::refresh_if_enabled);
 
         // Open the microphone before the window. Doing it on the GPUI executor
@@ -745,7 +765,7 @@ impl Live {
 
         #[cfg(target_os = "linux")]
         let (recorder, microphone_error) = (None, None);
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let (recorder, microphone_error) = match AudioRecorder::new() {
             Ok(recorder) => {
                 log::note(&format!("Microphone: {}", recorder.describe()));
@@ -760,7 +780,7 @@ impl Live {
         };
 
         // A failed install must not look like a working shortcut.
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         let listener = HotkeyListener::start();
         #[cfg(target_os = "linux")]
         let listener =
@@ -771,7 +791,7 @@ impl Live {
                 // typed into normal apps, so say why instead of failing silently.
                 #[cfg(windows)]
                 let error = low_rights_message();
-                #[cfg(target_os = "linux")]
+                #[cfg(not(windows))]
                 let error: Option<String> = None;
                 if let Some(message) = &error {
                     log::note(message);
@@ -950,7 +970,64 @@ fn claim_instance() -> InstanceClaim {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "macos")]
+struct InstanceGuard {
+    _file: std::fs::File,
+    lock_path: std::path::PathBuf,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for InstanceGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.lock_path);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn show_signal_path() -> std::path::PathBuf {
+    std::env::temp_dir().join("tdt-show-overlay.flag")
+}
+
+#[cfg(target_os = "macos")]
+fn take_show_request() -> bool {
+    let path = show_signal_path();
+    if path.exists() {
+        let _ = std::fs::remove_file(path);
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn claim_instance() -> InstanceClaim {
+    use std::os::fd::AsRawFd;
+    let lock_path = std::env::temp_dir().join("tdt-talkdonttype.lock");
+    let file = match std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+    {
+        Ok(file) => file,
+        Err(error) => return InstanceClaim::Failed(format!("Could not start TDT: {error}")),
+    };
+    // SAFETY: `flock` operates on a valid file descriptor owned by `file`.
+    let locked = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 };
+    if locked {
+        let _ = std::fs::remove_file(show_signal_path());
+        InstanceClaim::Owned(InstanceGuard {
+            _file: file,
+            lock_path,
+        })
+    } else {
+        let _ = std::fs::write(show_signal_path(), b"1");
+        InstanceClaim::AlreadyRunning
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
 fn lock_working_directory() {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
@@ -962,6 +1039,18 @@ fn lock_working_directory() {
 #[cfg(target_os = "linux")]
 fn show_error(message: &str) {
     eprintln!("{message}");
+}
+
+#[cfg(target_os = "macos")]
+fn show_error(message: &str) {
+    eprintln!("TDT error: {message}");
+    let escaped = message.replace('\\', "\\\\").replace('"', "\\\"");
+    let _ = std::process::Command::new("/usr/bin/osascript")
+        .arg("-e")
+        .arg(format!(
+            "display alert \"TDT\" message \"{escaped}\" as critical"
+        ))
+        .status();
 }
 
 #[cfg(windows)]
