@@ -72,8 +72,17 @@ impl DownloadProgress {
     }
 }
 
-/// Recommended default: Moondream Parakeet Redux 1.58-bit ternary.
-pub const DEFAULT_MODEL_ID: &str = "parakeet-redux";
+/// Cohere Transcribe 2 in Q8_0 for local inference.
+pub const DEFAULT_MODEL_ID: &str = "cohere-transcribe-2-q8";
+pub(super) const COHERE_WEIGHTS: &str = "cohere-transcribe-2-q8_0.gguf";
+
+const COHERE_FILES: &[ModelFile] = &[
+    ModelFile {
+        name: COHERE_WEIGHTS,
+        sha256: "4f9e7fa9b5af1f4f993d6984f2218ffa38502a8578dc821f99aecefbea561820",
+    },
+    super::cohere::RUNTIME_ARCHIVE,
+];
 
 const REDUX_FILES: &[ModelFile] = &[
     ModelFile {
@@ -94,6 +103,24 @@ const REDUX_FILES: &[ModelFile] = &[
     },
 ];
 
+/// Historical baseline for the Trit accuracy ratchet.
+#[doc(hidden)]
+pub const REDUX_BENCHMARK: ModelSpec = ModelSpec {
+    id: "parakeet-redux",
+    label: "Parakeet Redux",
+    size_label: "178 MB",
+    size_bytes: 179_005_408,
+    hf_repo: "moondream/parakeet-redux",
+    // The commit of `main` on 2026-11-09. With "main", a new commit in the
+    // repository fails the checksums of each TDT that is installed.
+    revision: "2bf128600aac4b16946f7ed8372e56117fe5e23b",
+    dir_name: "parakeet-redux",
+    files: REDUX_FILES,
+    precision: trit::Precision::Auto,
+    // The quiet cost Redux words: other 173 to 183 errors.
+    end_quiet_samples: 0,
+};
+
 /// NVIDIA Parakeet Unified English 0.6B (RNNT) in ggml's Q8_0, the file
 /// that Hex ships (handy-computer, pinned below). Trit reads the GGUF file
 /// and holds it as int8: on the 456 English test clips (Trit, CPU) 177 word
@@ -110,17 +137,14 @@ const UNIFIED_FILES: &[ModelFile] = &[ModelFile {
 pub const CATALOG: &[ModelSpec] = &[
     ModelSpec {
         id: DEFAULT_MODEL_ID,
-        label: "Parakeet Redux",
-        size_label: "178 MB",
-        size_bytes: 179_005_408,
-        hf_repo: "moondream/parakeet-redux",
-        // The commit of `main` on 2026-11-09. With "main", a new commit in the
-        // repository fails the checksums of each TDT that is installed.
-        revision: "2bf128600aac4b16946f7ed8372e56117fe5e23b",
-        dir_name: "parakeet-redux",
-        files: REDUX_FILES,
+        label: "Cohere Transcribe 2 Q8",
+        size_label: "2.4 GB",
+        size_bytes: 2_313_732_064 + super::cohere::RUNTIME_BYTES,
+        hf_repo: "cstr/cohere-transcribe-2.0-GGUF",
+        revision: "22225efed010d41d55c7b6e188111088fab07be4",
+        dir_name: DEFAULT_MODEL_ID,
+        files: COHERE_FILES,
         precision: trit::Precision::Auto,
-        // The quiet cost Redux words: other 173 to 183 errors.
         end_quiet_samples: 0,
     },
     ModelSpec {
@@ -154,8 +178,7 @@ pub fn by_id(id: &str) -> Option<&'static ModelSpec> {
 }
 
 /// A known id, else its replacement (Parakeet Ultra: Unified English), else
-/// Parakeet Redux (the retired INT8, Q8, Whisper, Moonshine, SenseVoice, and
-/// Parakeet v3 ids).
+/// Cohere Transcribe 2 Q8 (including for saved Parakeet Redux selections).
 pub fn resolve(id: &str) -> &'static ModelSpec {
     by_id(id)
         .or_else(|| {
@@ -168,6 +191,10 @@ pub fn resolve(id: &str) -> &'static ModelSpec {
 }
 
 impl ModelSpec {
+    pub fn uses_cohere(&self) -> bool {
+        self.id == DEFAULT_MODEL_ID
+    }
+
     pub fn dir_in(&self, root: &Path) -> PathBuf {
         root.join(self.dir_name)
     }
@@ -249,6 +276,9 @@ pub fn download(
     dest_dir: &Path,
     mut on_progress: impl FnMut(DownloadProgress),
 ) -> Result<(), String> {
+    if spec.uses_cohere() {
+        super::cohere::require_supported_platform()?;
+    }
     fs::create_dir_all(dest_dir)
         .map_err(|error| format!("Could not create model folder: {error}"))?;
 
@@ -271,8 +301,20 @@ pub fn download(
             file_index,
             file_count,
         });
+        let (url, sha256) =
+            if spec.uses_cohere() && file.name == super::cohere::RUNTIME_ARCHIVE.name {
+                super::cohere::runtime_download()
+            } else {
+                (
+                    format!(
+                        "{HF_BASE}/{}/resolve/{}/{}?download=true",
+                        spec.hf_repo, spec.revision, file.name
+                    ),
+                    file.sha256,
+                )
+            };
         let dest = dest_dir.join(file.name);
-        if dest.is_file() && file_sha256(&dest)?.eq_ignore_ascii_case(file.sha256) {
+        if dest.is_file() && file_sha256(&dest)?.eq_ignore_ascii_case(sha256) {
             done = (done + file_len(&dest)).min(total);
             on_progress(DownloadProgress {
                 done,
@@ -284,11 +326,7 @@ pub fn download(
             continue;
         }
 
-        let url = format!(
-            "{HF_BASE}/{}/resolve/{}/{}?download=true",
-            spec.hf_repo, spec.revision, file.name
-        );
-        download_file(&url, &dest, file.sha256, &mut |chunk| {
+        download_file(&url, &dest, sha256, &mut |chunk| {
             done = (done + chunk).min(total);
             on_progress(DownloadProgress {
                 done,
@@ -505,4 +543,17 @@ fn model_roots() -> Vec<PathBuf> {
 
 fn canonicalize_or_clone(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redux_selection_migrates_to_cohere() {
+        assert!(by_id("parakeet-redux").is_none());
+        assert!(resolve("parakeet-redux").uses_cohere());
+        assert_eq!(resolve(UNIFIED_ID).id, UNIFIED_ID);
+        assert_eq!(resolve("parakeet-ultra").id, UNIFIED_ID);
+    }
 }

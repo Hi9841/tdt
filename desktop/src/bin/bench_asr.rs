@@ -292,7 +292,7 @@ fn score(reference: &str, text: &str) -> (usize, usize, usize) {
 }
 
 fn bench_native(clips: &[Clip], options: &Options) {
-    let Some(model_dir) = find_dir(&CATALOG[0], None) else {
+    let Some(model_dir) = find_dir(&voice_stt_desktop::stt::models::REDUX_BENCHMARK, None) else {
         println!("Skipped: model directory not found.");
         return;
     };

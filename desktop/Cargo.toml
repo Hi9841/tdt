@@ -1,6 +1,6 @@
 [package]
 name = "voice-stt-desktop"
-version = "0.9.22"
+version = "0.9.23"
 edition = "2021"
 description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and GPUI, with its own Parakeet speech engine"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -48,6 +48,10 @@ serde_json = "1.0"
 directories = "5.0"
 ureq = { version = "2.12", features = ["json"] }
 sha2 = "0.10"
+flate2 = "1"
+libloading = "0.8"
+tar = "0.4"
+tempfile = "3"
 mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]

@@ -1,7 +1,7 @@
 //! Standalone stability & latency verification application for TDT + Trit.
 //!
 //! Runs 6 targeted checks directly against an installed speech model (defaulting
-//! to Parakeet Unified English, or Parakeet Redux if Unified English is absent),
+//! to Parakeet Unified English, or Cohere Transcribe 2 Q8 if Unified English is absent),
 //! using an isolated scratch directory so the running TDT app and its live
 //! `.trit/` cache are never touched.
 //!
