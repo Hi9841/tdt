@@ -1,4 +1,3 @@
-use super::cohere::Cohere;
 use super::dictionary;
 use super::models::ModelSpec;
 use super::segment;
@@ -145,23 +144,18 @@ fn read_options(cancel: Option<&Cancel>) -> trit::Options {
 }
 
 fn transcribe_samples(
-    engine: &Backend,
+    engine: &Trit,
     samples: &[f32],
     cancel: Option<&Cancel>,
 ) -> Result<String, String> {
-    match engine {
-        Backend::Trit(engine) => {
-            let options = read_options(cancel);
-            engine_call(|| engine.transcribe_with(samples, &options))
-        }
-        Backend::Cohere(engine) => engine_call(|| engine.transcribe(samples))?,
-    }
+    let options = read_options(cancel);
+    engine_call(|| engine.transcribe_with(samples, &options))
 }
 
 /// The text of `samples`, the end of a take, with `end_quiet` samples of
 /// digital quiet after them (`ModelSpec::end_quiet_samples`).
 fn read_end(
-    engine: &Backend,
+    engine: &Trit,
     samples: &[f32],
     end_quiet: usize,
     cancel: Option<&Cancel>,
@@ -190,7 +184,7 @@ fn join(text: &str, part: String, start: usize) -> Option<String> {
 /// from `window` on, the samples that the model read for it, and whether
 /// a multi-window take fell back to reading the whole audio from 0.
 fn read_rest(
-    engine: &Backend,
+    engine: &Trit,
     text: &Option<String>,
     captured: &[f32],
     window: usize,
@@ -363,7 +357,7 @@ impl CaptureState {
     fn ingest(
         &mut self,
         samples: &[f32],
-        engine: &Backend,
+        engine: &Trit,
         active: &mut Option<ActiveRead>,
         latest_rolling: &mut Option<CompletedRolling>,
         last_rolling_heard: &mut usize,
@@ -374,9 +368,6 @@ impl CaptureState {
         let room = MAX_TAKE_SAMPLES - self.captured.len();
         self.captured
             .extend_from_slice(&samples[..samples.len().min(room)]);
-        if matches!(engine, Backend::Cohere(_)) {
-            return Ok(());
-        }
         // Read full windows while the user still talks. New chunks wait in the
         // channel meanwhile.
         while self.captured.len() - self.window >= segment::WINDOW_SAMPLES {
@@ -421,7 +412,7 @@ struct CompletedRolling {
 
 impl RollingRead {
     fn start(
-        engine: &Arc<Backend>,
+        engine: &Arc<Trit>,
         text: &Option<String>,
         heard: &[f32],
         window: usize,
@@ -555,7 +546,7 @@ impl QuietRead {
     /// `heard` is the take up to `point.heard`. `None` when a stopped read
     /// has not ended yet.
     fn start(
-        engine: &Arc<Backend>,
+        engine: &Arc<Trit>,
         text: &Option<String>,
         heard: &[f32],
         point: QuietPoint,
@@ -814,15 +805,10 @@ impl std::fmt::Display for Latency {
     }
 }
 
-enum Backend {
-    Trit(Trit),
-    Cohere(Cohere),
-}
-
-/// Speech to text for one installed model. The model loads on first use.
+/// Speech to text for one installed model, on Trit (CPU or GPU). The model
+/// loads on first use.
 pub struct SttEngine {
     model_dir: PathBuf,
-    uses_cohere: bool,
     /// How Trit holds this model's weights (`ModelSpec::precision`).
     precision: trit::Precision,
     /// `ModelSpec::end_quiet_samples`.
@@ -831,7 +817,7 @@ pub struct SttEngine {
     device: trit::Device,
     /// GPU adapter description captured when prepared on GPU.
     gpu_adapter: Mutex<Option<String>>,
-    native: Mutex<Option<Arc<Backend>>>,
+    native: Mutex<Option<Arc<Trit>>>,
     /// Held during a load, so a take that starts during the startup load
     /// waits for it instead of loading a second model.
     loading: Mutex<()>,
@@ -847,7 +833,6 @@ impl SttEngine {
     pub fn new_with_device(model_dir: &Path, spec: &ModelSpec, device: trit::Device) -> Self {
         Self {
             model_dir: model_dir.to_path_buf(),
-            uses_cohere: spec.uses_cohere(),
             precision: spec.precision,
             end_quiet: spec.end_quiet_samples,
             device,
@@ -870,7 +855,6 @@ impl SttEngine {
     pub fn with_device(&self, device: trit::Device) -> Self {
         Self {
             model_dir: self.model_dir.clone(),
-            uses_cohere: self.uses_cohere,
             precision: self.precision,
             end_quiet: self.end_quiet,
             device,
@@ -892,18 +876,6 @@ impl SttEngine {
     ) -> Result<(), String> {
         let _loading = self.loading.lock();
         if self.native.lock().is_some() {
-            return Ok(());
-        }
-        if self.uses_cohere {
-            if let Some(progress) = &progress {
-                progress(0.0);
-            }
-            let engine = engine_call(|| Cohere::load(&self.model_dir, self.device))??;
-            *self.dictionary.lock() = dictionary::Watch::default();
-            *self.native.lock() = Some(Arc::new(Backend::Cohere(engine)));
-            if let Some(progress) = &progress {
-                progress(1.0);
-            }
             return Ok(());
         }
         // The cache maps the converted weights from a file next to the
@@ -936,13 +908,15 @@ impl SttEngine {
             started.elapsed().as_millis(),
             self.device.name()
         ));
-        let engine = Arc::new(Backend::Trit(engine));
+        let engine = Arc::new(engine);
         *self.native.lock() = Some(Arc::clone(&engine));
         // Loading converts weights through buffers that are freed again.
         trit::release_memory();
         // Fault mapped weight pages into the working set in the background so
         // startup stays fast and the first take does not stall on PTE faults.
-        prefetch_trit(engine);
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = engine_call(|| engine.prefetch_weights());
+        });
         // A fresh engine has no dictionary yet.
         *self.dictionary.lock() = dictionary::Watch::default();
         Ok(())
@@ -950,17 +924,16 @@ impl SttEngine {
 
     /// True when the loaded engine mapped an existing weight cache directly.
     pub fn loaded_from_cache(&self) -> bool {
-        self.native.lock().as_ref().is_some_and(
-            |engine| matches!(engine.as_ref(), Backend::Trit(trit) if trit.loaded_from_cache()),
-        )
+        self.native
+            .lock()
+            .as_ref()
+            .is_some_and(|engine| engine.loaded_from_cache())
     }
 
     /// Hints to the OS to fault mapped weight pages into RAM sequentially.
     pub fn prefetch_weights(&self) {
         if let Some(engine) = self.native.lock().clone() {
-            if let Backend::Trit(trit) = engine.as_ref() {
-                let _ = engine_call(|| trit.prefetch_weights());
-            }
+            let _ = engine_call(|| engine.prefetch_weights());
         }
     }
 
@@ -974,21 +947,17 @@ impl SttEngine {
         // Scope the guard so it drops before the Trit call under it.
         let terms = { self.dictionary.lock().changed_terms(path.as_deref()) };
         if let Some(terms) = terms {
-            let result = engine_call(|| match engine.as_ref() {
-                Backend::Trit(engine) => Ok(engine.set_dictionary(&terms, BiasWeights::default())),
-                Backend::Cohere(engine) => engine.set_dictionary(&terms).map(|()| Vec::new()),
-            })
-            .and_then(|result| result);
-            let skipped = match result {
-                Ok(skipped) => skipped,
-                Err(_) => {
-                    crate::log::note(
-                        "Applying the dictionary failed; TDT retries on the next take.",
-                    );
-                    self.dictionary.lock().forget();
-                    Vec::new()
-                }
-            };
+            let skipped =
+                match engine_call(|| engine.set_dictionary(&terms, BiasWeights::default())) {
+                    Ok(skipped) => skipped,
+                    Err(_) => {
+                        crate::log::note(
+                            "Applying the dictionary failed; TDT retries on the next take.",
+                        );
+                        self.dictionary.lock().forget();
+                        Vec::new()
+                    }
+                };
             if !skipped.is_empty() {
                 // The count only: the log holds no text of the user.
                 crate::log::note(&format!(
@@ -1023,8 +992,12 @@ impl SttEngine {
         // Prefetch mapped weights sequentially at t = 0 on a helper thread so
         // evicted weight pages return to RAM while the user speaks, covering
         // takes shorter than 1 s without blocking `rx`.
-        prefetch_trit(Arc::clone(&engine));
-        let uses_cohere = matches!(engine.as_ref(), Backend::Cohere(_));
+        {
+            let prefetch_engine = Arc::clone(&engine);
+            let _ = std::thread::Builder::new().spawn(move || {
+                let _ = engine_call(|| prefetch_engine.prefetch_weights());
+            });
+        }
         let mut state = CaptureState::new(self.end_quiet);
         let mut last_any = Instant::now();
         // The audio of the final text while the user stays quiet, and the
@@ -1126,14 +1099,6 @@ impl SttEngine {
                 }
             }
 
-            // Cohere handles long takes internally and its ABI has no
-            // cancellation for speculative reads.
-            if uses_cohere {
-                if let Some(times) = finished {
-                    break times;
-                }
-                continue;
-            }
             poll_rolling(&mut active, &mut latest_rolling, &mut last_rolling_duration);
             point = QuietPoint::of(&state.speech, state.window, state.windows_end);
             match point {
@@ -1313,16 +1278,6 @@ impl SttEngine {
 
     pub fn release(&self) {
         *self.native.lock() = None;
-    }
-}
-
-fn prefetch_trit(engine: Arc<Backend>) {
-    if matches!(engine.as_ref(), Backend::Trit(_)) {
-        let _ = std::thread::Builder::new().spawn(move || {
-            if let Backend::Trit(trit) = engine.as_ref() {
-                let _ = engine_call(|| trit.prefetch_weights());
-            }
-        });
     }
 }
 
@@ -1562,8 +1517,8 @@ mod tests {
 
     #[test]
     fn engine_defaults_to_cpu_and_supports_device_selection() {
-        let spec = super::super::models::by_id(super::super::models::UNIFIED_ID).unwrap();
-        let dir = Path::new(spec.dir_name);
+        let dir = Path::new("models/parakeet-redux");
+        let spec = &super::super::models::DEFAULT;
 
         let default_engine = SttEngine::new(dir, spec);
         assert_eq!(default_engine.device(), trit::Device::Cpu);

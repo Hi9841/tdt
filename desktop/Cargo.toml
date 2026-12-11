@@ -1,8 +1,8 @@
 [package]
 name = "voice-stt-desktop"
-version = "0.9.23"
+version = "0.9.24"
 edition = "2021"
-description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and GPUI, with its own Parakeet speech engine"
+description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and GPUI, with the Trit speech engine"
 license = "PolyForm-Noncommercial-1.0.0"
 readme = "../README.md"
 repository = "https://github.com/Hi9841/tdt"
@@ -42,16 +42,12 @@ crossbeam-channel = "0.5"
 # The hotkey channel: the UI loop awaits it, so a key press wakes the loop at once.
 async-channel = "2.5"
 parking_lot = "0.12"
-trit = { git = "https://github.com/Hi9841/trit", tag = "v0.22.0" }
+trit = { git = "https://github.com/Hi9841/trit", tag = "v0.23.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 directories = "5.0"
 ureq = { version = "2.12", features = ["json"] }
 sha2 = "0.10"
-flate2 = "1"
-libloading = "0.8"
-tar = "0.4"
-tempfile = "3"
 mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
