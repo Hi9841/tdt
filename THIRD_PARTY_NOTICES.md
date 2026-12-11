@@ -3,11 +3,8 @@
 TDT bundles or downloads components maintained by other projects. Their
 licenses remain applicable to those components.
 
-- Cohere Transcribe 2 Q8_0 GGUF (Apache-2.0), quantized by CrispStrobe.
-  Model weights: https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF.
-- CrispASR v0.8.59 (MIT), downloaded with Cohere Transcribe 2.
-  The release archive includes its license and third-party notices.
-  Source and release: https://github.com/CrispStrobe/CrispASR/releases/tag/v0.8.59.
+- Cohere Transcribe 2 Q8_0 GGUF (Apache-2.0), quantized by Glimpse Dictation.
+  Model weights: https://huggingface.co/Glimpse-Dictation/Cohere-Transcribe-2.0-gguf.
 - NVIDIA Parakeet Unified English 0.6B, in ggml's Q8_0 GGUF format from
   https://huggingface.co/handy-computer/parakeet-unified-en-0.6b-gguf
   (base model https://huggingface.co/nvidia/parakeet-unified-en-0.6b).

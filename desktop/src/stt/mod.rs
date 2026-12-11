@@ -1,4 +1,3 @@
-mod cohere;
 pub mod dictionary;
 pub mod engine;
 pub mod fillers;
