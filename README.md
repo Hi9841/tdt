@@ -27,12 +27,9 @@
 
 - **Private.** TDT records and transcribes on your computer. It uses the
   network only to download a model and to look for updates.
-- **Fast.** [Trit](https://github.com/Hi9841/trit), TDT's own speech engine,
-  is written in Rust. The model loads in about 0.2 seconds and stays in
-  memory, so a recording never waits for it.
-- **Accurate.** The default model, Parakeet Redux (178 MB, 1.58-bit ternary
-  weights), makes fewer errors on 456 test clips than the same model on any
-  other runtime that we tested.
+- **Offline models.** Cohere Transcribe 2 Q8 runs locally with CrispASR.
+  Parakeet Unified English runs locally with [Trit](https://github.com/Hi9841/trit),
+  TDT's Rust speech engine.
 - **Small.** TDT-Setup.exe is about 8 MB. It needs no admin rights and no
   Python.
 
@@ -43,7 +40,9 @@
 1. Download `TDT-Setup.exe` from the
    [latest release](https://github.com/Hi9841/tdt/releases/latest) and run it.
    Setup installs TDT for the current user and opens it.
-2. Open Settings and download **Parakeet Redux** (178 MB).
+2. Open Settings and download **Cohere Transcribe 2 Q8** (about 2.4 GB).
+
+Cohere on Windows uses the Microsoft Visual C++ x64 Redistributable.
 
 To uninstall, use Windows Settings > Apps. Your models and your dictionary
 stay.
@@ -59,7 +58,7 @@ For Apple Silicon Macs running macOS 13 or later:
    first launch. Open **System Settings > Privacy & Security** and click
    **Open Anyway**, or run `xattr -cr /Applications/TDT.app`.
 3. Allow **Microphone**, **Input Monitoring**, and **Accessibility** access for
-   **TDT.app** when prompted, then open Settings and download **Parakeet Redux**.
+   **TDT.app** when prompted, then open Settings and download **Cohere Transcribe 2 Q8**.
 
 ### Linux
 
@@ -152,7 +151,7 @@ the end of your last word, the model, and the delivery.
 
 | Setting | What it does |
 |---|---|
-| Model | **Parakeet Redux** (178 MB, the default) or **Parakeet Unified English** (731 MB). On 456 English test clips Unified makes 177 word errors, Redux 301, at about the same speed. |
+| Model | **Cohere Transcribe 2 Q8** (about 2.4 GB, the default) or **Parakeet Unified English** (731 MB). TDT transcribes English. Existing Parakeet Redux selections will prompt for the Cohere download. |
 | Remove filler words | Removes "um", "uh", "erm", and "hmm". Words that can carry meaning, such as "like", stay. On by default. |
 | Dictionary | Names and terms that TDT must spell your way. See [Dictionary](#dictionary). |
 | Start with Windows | Opens TDT when you sign in. |

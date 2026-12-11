@@ -1,6 +1,6 @@
 //! Downloads a speech model the way Settings does, from a terminal, with no
 //! script to allow: `cargo run --release --bin download-model [-- <id>]`.
-//! The default id is the default model (Parakeet Redux). Each file is checked
+//! The default id is the default model (Cohere Transcribe 2 Q8). Each file is checked
 //! against its SHA-256 before it is kept.
 
 use std::io::Write;
