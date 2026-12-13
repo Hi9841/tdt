@@ -15,14 +15,14 @@ enum class SpeechModel(
         title = "Parakeet Redux",
         detail = "Small and fast. English. Uses your dictionary.",
         megabytes = 179,
-        credit = "Parakeet Redux by Moondream, CC-BY-4.0, on the Trit engine (PolyForm Noncommercial 1.0.0).",
+        credit = "Parakeet Redux by Moondream, CC-BY-4.0, on the Trit engine (MIT).",
     ),
     Unified(
         title = "Parakeet Unified English",
         detail = "Fewer mistakes, the model TDT desktop uses. Larger and a little slower. Uses your dictionary.",
         megabytes = 731,
         credit = "NVIDIA Parakeet Unified English 0.6B (NVIDIA Open Model License), Q8_0 GGUF by handy-computer, " +
-            "on the Trit engine (PolyForm Noncommercial 1.0.0).",
+            "on the Trit engine (MIT).",
         // About 0.8 GB resident with the model loaded; leave room for the app the user types in.
         minMemoryBytes = 3L shl 30,
     ),

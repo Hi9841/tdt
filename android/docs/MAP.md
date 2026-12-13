@@ -56,7 +56,7 @@ Result of the grill session `tdt-android-k4m9` (2026-10-15, rounds 1-3). The use
 2. **Restricted settings for sideloaded APKs (Android 13+).** An APK installed from a browser or file manager cannot turn on its Accessibility service until the user opens App info, then the menu, then "Allow restricted settings". Onboarding must show this step.
 3. **Device floor.** RESOLVED with Trit (2026-10-29): Trit uses `sdot` where the CPU has the Armv8.2 dot product and plain NEON elsewhere, so every arm64 phone runs Redux. Voz needs about 6 GB of memory.
 4. **parakeetogo build.** Gone with parakeetogo. The Trit build needs Rust with the Android targets, and mimalloc's `local_dynamic_tls` feature (Trit sets it for Android): bionic refuses initial-exec TLS in a library loaded with `dlopen`.
-5. **Attribution.** CC-BY-4.0 needs credit for the Redux weights in the app; the Voz license and Trit's PolyForm Noncommercial license are in `THIRD_PARTY_NOTICES.md`. The app screen credits the model in use.
+5. **Attribution.** CC-BY-4.0 needs credit for the Redux weights in the app; the Voz license and Trit's MIT license are in `THIRD_PARTY_NOTICES.md`. The app screen credits the model in use.
 6. **OEM battery managers** can stop Accessibility services. A sharp edge; document it in onboarding.
 
 ## Spike results
