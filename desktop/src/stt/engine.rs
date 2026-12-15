@@ -391,16 +391,22 @@ impl CaptureState {
 }
 
 enum ActiveRead {
-    Quiet(QuietRead),
-    Rolling(RollingRead),
+    Quiet(QuietPoint, BackgroundRead),
+    Rolling {
+        window: usize,
+        heard: usize,
+        read: BackgroundRead,
+    },
 }
 
-struct RollingRead {
-    window: usize,
-    heard: usize,
+type Transcript = Result<(String, bool), String>;
+
+/// Dropping a read cancels it without blocking capture. The worker keeps its
+/// slot until it exits so the next read cannot overlap it.
+struct BackgroundRead {
     started_at: Instant,
     cancel: Cancel,
-    result: Receiver<Result<(String, bool), String>>,
+    result: Receiver<Transcript>,
 }
 
 struct CompletedRolling {
@@ -410,7 +416,7 @@ struct CompletedRolling {
     fallback: bool,
 }
 
-impl RollingRead {
+impl BackgroundRead {
     fn start(
         engine: &Arc<Trit>,
         text: &Option<String>,
@@ -422,43 +428,32 @@ impl RollingRead {
         let (done, result) = crossbeam_channel::bounded(1);
         let cancel = Cancel::new();
         let flag = cancel.clone();
-        let heard_len = heard.len();
         let (engine, text, samples) = (Arc::clone(engine), text.clone(), heard.to_vec());
         // A failed spawn drops the closure and the slot with it; the caller
         // then falls back to a full decode instead of panicking.
-        if std::thread::Builder::new()
+        std::thread::Builder::new()
             .spawn(move || {
+                // Keep idle memory trimming off until the worker exits.
                 let _active = Dictation::start();
                 let read = read_rest(&engine, &text, &samples, window, end_quiet, Some(&flag));
+                // Release the slot before waking a caller that may start another read.
                 drop(slot);
                 let _ = done.send(read.map(|(text, _, fallback)| (text, fallback)));
             })
-            .is_err()
-        {
-            return None;
-        }
+            .ok()?;
         Some(Self {
-            window,
-            heard: heard_len,
             started_at: Instant::now(),
             cancel,
             result,
         })
     }
 
-    fn wait_for(self, timeout: Duration) -> QuietWait {
-        match self.result.recv_timeout(timeout) {
-            Ok(result) => QuietWait::Finished(result),
-            Err(RecvTimeoutError::Timeout) => {
-                self.cancel.cancel();
-                QuietWait::TimedOut
-            }
-            Err(RecvTimeoutError::Disconnected) => QuietWait::Disconnected,
-        }
+    fn wait_for(self, timeout: Duration) -> Result<Transcript, RecvTimeoutError> {
+        self.result.recv_timeout(timeout)
     }
 }
 
-impl Drop for RollingRead {
+impl Drop for BackgroundRead {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
@@ -483,11 +478,11 @@ fn finish_rolling_read(
     let latest = latest
         .filter(|r| is_fresh(r.window, r.heard, window, captured_len) && !r.text.trim().is_empty());
     let rolling = match active {
-        Some(ActiveRead::Rolling(rolling))
-            if is_fresh(rolling.window, rolling.heard, window, captured_len) =>
-        {
-            Some(rolling)
-        }
+        Some(ActiveRead::Rolling {
+            window: start,
+            heard,
+            read,
+        }) if is_fresh(start, heard, window, captured_len) => Some(read),
         other => {
             drop(other);
             None
@@ -516,101 +511,13 @@ fn finish_rolling_read(
         let wait_start = Instant::now();
         let outcome = rolling.wait_for(budget);
         *quiet_wait_ms = wait_start.elapsed().as_millis() as u64;
-        if let QuietWait::Finished(Ok((text, fallback))) = outcome {
+        if let Ok(Ok((text, fallback))) = outcome {
             if !text.trim().is_empty() {
                 return Some((text, fallback));
             }
         }
     }
     latest.map(|ready| (ready.text, ready.fallback))
-}
-
-/// A read of the take in the quiet after the speech, on its own thread: new
-/// audio must reach the capture loop during the read, so the loop can stop a
-/// read that new speech made useless. Dropping cancels the read immediately
-/// without blocking the capture loop; `QuietSlot` stays held until the
-/// cancelled thread exits, preventing overlapping quiet reads.
-struct QuietRead {
-    point: QuietPoint,
-    cancel: Cancel,
-    result: Receiver<Result<(String, bool), String>>,
-}
-
-enum QuietWait {
-    Finished(Result<(String, bool), String>),
-    Disconnected,
-    TimedOut,
-}
-
-impl QuietRead {
-    /// `heard` is the take up to `point.heard`. `None` when a stopped read
-    /// has not ended yet.
-    fn start(
-        engine: &Arc<Trit>,
-        text: &Option<String>,
-        heard: &[f32],
-        point: QuietPoint,
-        end_quiet: usize,
-    ) -> Option<Self> {
-        let slot = QuietSlot::claim()?;
-        let (done, result) = crossbeam_channel::bounded(1);
-        let cancel = Cancel::new();
-        let flag = cancel.clone();
-        let (engine, text, samples) = (Arc::clone(engine), text.clone(), heard.to_vec());
-        // A failed spawn drops the closure and the slot with it; the caller
-        // then falls back to a full decode instead of panicking.
-        if std::thread::Builder::new()
-            .spawn(move || {
-                // Count the quiet worker's full lifetime in `IdleReleaser` so the
-                // 60 s idle trim cannot fire while a quiet read is still active.
-                let _active = Dictation::start();
-                let read = read_rest(
-                    &engine,
-                    &text,
-                    &samples,
-                    point.window,
-                    end_quiet,
-                    Some(&flag),
-                );
-                // First the slot: a wait that ends at the send can start a read.
-                drop(slot);
-                let _ = done.send(read.map(|(text, _, fallback)| (text, fallback)));
-            })
-            .is_err()
-        {
-            return None;
-        }
-        Some(Self {
-            point,
-            cancel,
-            result,
-        })
-    }
-
-    /// Cancels the worker if it cannot finish by the deadline.
-    fn wait_for(self, timeout: Duration) -> QuietWait {
-        match self.result.recv_timeout(timeout) {
-            Ok(result) => QuietWait::Finished(result),
-            Err(RecvTimeoutError::Timeout) => {
-                self.cancel.cancel();
-                crate::log::note(&format!(
-                    "A read in the quiet did not finish in {timeout:?}; aborting this take."
-                ));
-                QuietWait::TimedOut
-            }
-            Err(RecvTimeoutError::Disconnected) => QuietWait::Disconnected,
-        }
-    }
-
-    fn wait(self) -> QuietWait {
-        self.wait_for(QUIET_FINISH_WAIT)
-    }
-}
-
-impl Drop for QuietRead {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
 }
 
 /// What an error is about. A microphone error offers Retry microphone.
@@ -695,7 +602,7 @@ pub struct TakeDiagnostics {
     pub packet_age_ms: u64,
     /// Time spent waiting for model preparation before capture processing began.
     pub wait_prepare_ms: u64,
-    /// Time spent waiting on an in-flight `QuietRead` after key release.
+    /// Time spent waiting on an in-flight quiet read after key release.
     pub quiet_wait_ms: u64,
     /// True if a multi-window take fell back to transcribing the whole audio.
     pub whole_fallback: bool,
@@ -1014,31 +921,32 @@ impl SttEngine {
         let poll_rolling = |active: &mut Option<ActiveRead>,
                             latest: &mut Option<CompletedRolling>,
                             last_dur: &mut Duration| {
-            let finished = match active {
-                Some(ActiveRead::Rolling(rolling)) => match rolling.result.try_recv() {
-                    Ok(res) => Some((rolling.window, rolling.heard, rolling.started_at, res)),
-                    Err(TryRecvError::Empty) => None,
-                    Err(TryRecvError::Disconnected) => {
-                        *active = None;
-                        None
-                    }
-                },
-                _ => None,
+            let Some(ActiveRead::Rolling {
+                window,
+                heard,
+                read,
+            }) = active
+            else {
+                return;
             };
-            if let Some((window, heard, started_at, res)) = finished {
-                *last_dur = started_at.elapsed();
-                if let Ok((text, fallback)) = res {
-                    if !text.trim().is_empty() {
-                        *latest = Some(CompletedRolling {
-                            window,
-                            heard,
-                            text,
-                            fallback,
-                        });
+            match read.result.try_recv() {
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => {}
+                Ok(result) => {
+                    *last_dur = read.started_at.elapsed();
+                    if let Ok((text, fallback)) = result {
+                        if !text.trim().is_empty() {
+                            *latest = Some(CompletedRolling {
+                                window: *window,
+                                heard: *heard,
+                                text,
+                                fallback,
+                            });
+                        }
                     }
                 }
-                *active = None;
             }
+            *active = None;
         };
 
         let stop = loop {
@@ -1104,7 +1012,7 @@ impl SttEngine {
             match point {
                 Some(point) => {
                     // A lossless quiet read supersedes any rolling or stale read.
-                    if !matches!(&active, Some(ActiveRead::Quiet(read)) if read.point == point) {
+                    if !matches!(&active, Some(ActiveRead::Quiet(at, _)) if *at == point) {
                         active = None;
                     }
                     if let Some(times) = finished {
@@ -1112,20 +1020,24 @@ impl SttEngine {
                     }
                     if read_point != Some(point) {
                         let heard = &state.captured[..point.heard];
-                        if let Some(started) =
-                            QuietRead::start(&engine, &state.text, heard, point, self.end_quiet)
-                        {
+                        if let Some(started) = BackgroundRead::start(
+                            &engine,
+                            &state.text,
+                            heard,
+                            point.window,
+                            self.end_quiet,
+                        ) {
                             // Record `read_point` only once the slot is claimed, so a
                             // busy slot retries on the next chunk instead of skipping
                             // pre-transcription for this pause permanently.
                             read_point = Some(point);
-                            active = Some(ActiveRead::Quiet(started));
+                            active = Some(ActiveRead::Quiet(point, started));
                         }
                     }
                 }
                 None => {
                     // New speech made any prior quiet read old.
-                    if matches!(active, Some(ActiveRead::Quiet(_))) {
+                    if matches!(active, Some(ActiveRead::Quiet(..))) {
                         active = None;
                     }
                     if let Some(times) = finished {
@@ -1136,7 +1048,7 @@ impl SttEngine {
                         && state.captured.len().saturating_sub(last_rolling_heard)
                             >= rolling_step(state.captured.len())
                     {
-                        if let Some(started) = RollingRead::start(
+                        if let Some(started) = BackgroundRead::start(
                             &engine,
                             &state.text,
                             &state.captured,
@@ -1144,7 +1056,11 @@ impl SttEngine {
                             self.end_quiet,
                         ) {
                             last_rolling_heard = state.captured.len();
-                            active = Some(ActiveRead::Rolling(started));
+                            active = Some(ActiveRead::Rolling {
+                                window: state.window,
+                                heard: last_rolling_heard,
+                                read: started,
+                            });
                         }
                     }
                 }
@@ -1193,9 +1109,9 @@ impl SttEngine {
         let mut quiet_wait_ms = 0u64;
         let (mut text, last_part, whole_fallback) = match point {
             Some(point) => {
-                let quiet_result = if let Some(ActiveRead::Quiet(read)) = active {
+                let quiet_result = if let Some(ActiveRead::Quiet(_, read)) = active {
                     let wait_start = Instant::now();
-                    let result = read.wait();
+                    let result = read.wait_for(QUIET_FINISH_WAIT);
                     quiet_wait_ms = wait_start.elapsed().as_millis() as u64;
                     Some(result)
                 } else {
@@ -1203,17 +1119,20 @@ impl SttEngine {
                     None
                 };
                 match quiet_result {
-                    Some(QuietWait::Finished(read)) => {
+                    Some(Ok(read)) => {
                         let (text, fallback) = read?;
                         (text, 0, fallback)
                     }
-                    Some(QuietWait::TimedOut) => {
+                    Some(Err(RecvTimeoutError::Timeout)) => {
+                        crate::log::note(&format!(
+                            "A read in the quiet did not finish in {QUIET_FINISH_WAIT:?}; aborting this take."
+                        ));
                         return Err(
                             "The speech engine took too long to finish this take. Try again."
                                 .into(),
                         );
                     }
-                    Some(QuietWait::Disconnected) | None => {
+                    Some(Err(RecvTimeoutError::Disconnected)) | None => {
                         await_quiet_worker();
                         read_rest(
                             &engine,
@@ -1363,22 +1282,18 @@ mod tests {
     #[test]
     fn quiet_read_drop_cancels_without_blocking() {
         let cancel = Cancel::new();
-        let (_tx, rx) = crossbeam_channel::bounded::<Result<(String, bool), String>>(1);
-        let read = QuietRead {
-            point: QuietPoint {
-                end: 100,
-                window: 0,
-                heard: 1600,
-            },
+        let (_tx, rx) = crossbeam_channel::bounded::<Transcript>(1);
+        let read = BackgroundRead {
+            started_at: Instant::now(),
             cancel: cancel.clone(),
             result: rx,
         };
         let started = Instant::now();
         drop(read);
-        assert!(cancel.is_cancelled(), "dropping QuietRead must cancel it");
+        assert!(cancel.is_cancelled(), "dropping a read must cancel it");
         assert!(
             started.elapsed() < Duration::from_millis(50),
-            "dropping QuietRead must not block the capture loop: {:?}",
+            "dropping a read must not block the capture loop: {:?}",
             started.elapsed()
         );
     }
@@ -1386,19 +1301,15 @@ mod tests {
     #[test]
     fn quiet_read_wait_timeout_cancels_and_returns_timed_out() {
         let cancel = Cancel::new();
-        let (_tx, rx) = crossbeam_channel::bounded::<Result<(String, bool), String>>(1);
-        let read = QuietRead {
-            point: QuietPoint {
-                end: 100,
-                window: 0,
-                heard: 1600,
-            },
+        let (_tx, rx) = crossbeam_channel::bounded::<Transcript>(1);
+        let read = BackgroundRead {
+            started_at: Instant::now(),
             cancel: cancel.clone(),
             result: rx,
         };
         let started = Instant::now();
         let outcome = read.wait_for(Duration::from_millis(20));
-        assert!(matches!(outcome, QuietWait::TimedOut));
+        assert!(matches!(outcome, Err(RecvTimeoutError::Timeout)));
         assert!(
             cancel.is_cancelled(),
             "timeout must cancel the quiet worker"
@@ -1428,18 +1339,20 @@ mod tests {
     #[test]
     fn rolling_read_returns_fresher_in_flight_within_budget() {
         let cancel = Cancel::new();
-        let (tx, rx) = crossbeam_channel::bounded::<Result<(String, bool), String>>(1);
+        let (tx, rx) = crossbeam_channel::bounded::<Transcript>(1);
         std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(2));
             let _ = tx.send(Ok(("full sentence".to_string(), false)));
         });
-        let active = Some(ActiveRead::Rolling(RollingRead {
+        let active = Some(ActiveRead::Rolling {
             window: 0,
             heard: 16_000,
-            started_at: Instant::now(),
-            cancel,
-            result: rx,
-        }));
+            read: BackgroundRead {
+                started_at: Instant::now(),
+                cancel,
+                result: rx,
+            },
+        });
         let latest = Some(CompletedRolling {
             window: 0,
             heard: 15_200,
@@ -1461,14 +1374,16 @@ mod tests {
     #[test]
     fn rolling_read_skips_wait_when_completed_is_fresh_and_in_flight_is_slow() {
         let cancel = Cancel::new();
-        let (_tx, rx) = crossbeam_channel::bounded::<Result<(String, bool), String>>(1);
-        let active = Some(ActiveRead::Rolling(RollingRead {
+        let (_tx, rx) = crossbeam_channel::bounded::<Transcript>(1);
+        let active = Some(ActiveRead::Rolling {
             window: 0,
             heard: 16_000,
-            started_at: Instant::now(),
-            cancel: cancel.clone(),
-            result: rx,
-        }));
+            read: BackgroundRead {
+                started_at: Instant::now(),
+                cancel: cancel.clone(),
+                result: rx,
+            },
+        });
         let latest = Some(CompletedRolling {
             window: 0,
             heard: 15_600, // 35 ms stale (<= 60 ms)

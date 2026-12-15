@@ -98,38 +98,31 @@ impl AudioRecorder {
         let mut last_error = "No microphone found. Connect a microphone and try again.".to_string();
         // Open the OS default device handle directly first so two devices that
         // share a display name never pick the wrong endpoint.
-        let mut tried_default = false;
-        if let Some(device) = default_device {
-            if let Ok(name) = device.name() {
-                if input_priority(&name).is_some() {
-                    tried_default = true;
-                    match open_device(
-                        device,
-                        name,
-                        default_name.clone(),
-                        default_id.clone(),
-                        false,
-                    ) {
-                        Ok(recorder) => {
-                            *DEFAULT_INPUT.lock() = Some(default_id);
-                            return Ok(recorder);
-                        }
-                        Err(error) => last_error = error,
-                    }
-                }
+        let preferred = default_device.as_ref().and_then(|device| {
+            let name = device.name().ok()?;
+            input_priority(&name)?;
+            Some((device, name))
+        });
+        let open = |device: &cpal::Device, name, fallback| {
+            open_device(
+                device,
+                name,
+                default_name.as_deref(),
+                default_id.as_deref(),
+                fallback,
+            )
+        };
+        let tried_default = preferred.is_some();
+        if let Some((device, name)) = preferred {
+            match open(device, name, false) {
+                Ok(recorder) => return Ok(recorder),
+                Err(error) => last_error = error,
             }
         }
-        // Keep the actual `cpal::Device` handles through priority sorting so
-        // two endpoints that share a display name are tried independently rather
-        // than collapsing onto the first matching name.
-        let candidates = ordered_input_devices(&host, default_name.as_deref(), tried_default)?;
-        for (name, device) in candidates {
-            match open_device(device, name, default_name.clone(), default_id.clone(), true) {
-                Ok(recorder) => {
-                    // This read is newer than the last one of the watch thread.
-                    *DEFAULT_INPUT.lock() = Some(default_id);
-                    return Ok(recorder);
-                }
+        for (name, device) in ordered_input_devices(&host, default_name.as_deref(), tried_default)?
+        {
+            match open(&device, name, true) {
+                Ok(recorder) => return Ok(recorder),
                 Err(error) => last_error = error,
             }
         }
@@ -160,10 +153,10 @@ impl Converter {
 }
 
 fn open_device(
-    device: cpal::Device,
+    device: &cpal::Device,
     device_name: String,
-    default_name: Option<String>,
-    default_id: Option<String>,
+    default_name: Option<&str>,
+    default_id: Option<&str>,
     using_fallback: bool,
 ) -> Result<AudioRecorder, String> {
     let supported_config = device
@@ -189,7 +182,7 @@ fn open_device(
     };
 
     let stream = build_stream(
-        &device,
+        device,
         &config,
         sample_format,
         Converter::new(channels, input_sample_rate),
@@ -203,10 +196,13 @@ fn open_device(
 
     let format = format!("{input_sample_rate} Hz, {channels} ch, {sample_format}");
 
+    // This read is newer than the last one of the watch thread.
+    let default_id = default_id.map(str::to_owned);
+    *DEFAULT_INPUT.lock() = Some(default_id.clone());
     Ok(AudioRecorder {
         capture,
         device_name,
-        default_name,
+        default_name: default_name.map(str::to_owned),
         default_id,
         using_fallback,
         format,

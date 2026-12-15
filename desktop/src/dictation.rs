@@ -166,9 +166,11 @@ pub enum ViewChange {
     Error(String, ErrorKind),
     /// No speech model: say so, and open Settings.
     NeedModel,
-    /// A take starts: the panel closes.
-    CloseSettings,
-    Listening(Option<LiveWave>),
+    Listening {
+        wave: Option<LiveWave>,
+        #[cfg(windows)]
+        target: Option<isize>,
+    },
     Transcribing {
         at_limit: bool,
     },
@@ -204,7 +206,7 @@ enum Restart {
     None,
     /// The silent take is gone; the next press starts it again, with no
     /// start sound.
-    Pending,
+    Pending(u64),
     /// The take started again. It does not start again a second time, and
     /// its result says that the first words can be missing.
     Reopened,
@@ -251,17 +253,11 @@ pub struct Dictation {
     /// A microphone that failed during the take, for the notice after its text.
     microphone_lost: Option<String>,
     restart: Restart,
-    /// The typing generation a pending restart presses with.
-    restart_generation: u64,
     engine: EngineSlot,
     injector: Arc<PasteInjector>,
     settings: Settings,
-    /// The window that had the focus when the take started gets its text.
-    target: Arc<Mutex<Option<isize>>>,
     events_tx: crossbeam_channel::Sender<InternalEvent>,
     events_rx: crossbeam_channel::Receiver<InternalEvent>,
-    /// The preview captures: no input, no microphone.
-    frozen: bool,
 }
 
 impl Dictation {
@@ -269,7 +265,6 @@ impl Dictation {
         recorder: Option<AudioRecorder>,
         engine: EngineSlot,
         settings: Settings,
-        frozen: bool,
         injector: Arc<PasteInjector>,
     ) -> Self {
         let (events_tx, events_rx) = crossbeam_channel::unbounded();
@@ -283,14 +278,11 @@ impl Dictation {
             limit_notice: false,
             microphone_lost: None,
             restart: Restart::None,
-            restart_generation: 0,
             engine,
             injector,
             settings,
-            target: Arc::new(Mutex::new(None)),
             events_tx,
             events_rx,
-            frozen,
         }
     }
 
@@ -306,7 +298,7 @@ impl Dictation {
     /// The user chose Retry microphone. Opening the microphone makes COM
     /// calls that can run a message loop: call this between view updates.
     pub fn retry_microphone(&mut self) -> Vec<ViewChange> {
-        if self.frozen || self.is_busy() {
+        if self.is_busy() {
             return Vec::new();
         }
         match AudioRecorder::new() {
@@ -340,14 +332,12 @@ impl Dictation {
         }
     }
 
-    /// One step of the UI loop. `clicked`: a click on the resting pill, a
-    /// tap of the shortcut. `stop_requested` reads (and clears) a stop of
-    /// the pill or the tray; it is read only while a take records.
+    /// Process completed takes before new input. A pill click starts an idle take.
     pub fn step(
         &mut self,
         mut input: Vec<Input>,
         clicked: bool,
-        stop_requested: impl FnOnce() -> bool,
+        stop_requested: bool,
     ) -> Vec<ViewChange> {
         let mut changes = Vec::new();
         // Drain any completed take before handling new input so a quick second
@@ -363,9 +353,8 @@ impl Dictation {
             input.push(Input::Start);
         }
         // The take must stop in this step.
-        let mut stop_now = self.check_stream(&mut input, &mut changes);
+        let mut stop_now = self.check_stream(&mut changes);
         let at_limit = self.recording() && self.take.as_ref().is_some_and(LiveTake::at_limit);
-        let stop_requested = self.recording() && stop_requested();
         if self.recording() && (at_limit || stop_requested) {
             if stop_requested {
                 // As a stop press of the shortcut does: only keys typed after
@@ -383,7 +372,7 @@ impl Dictation {
         // and the retry happens on the next step. A discarded take whose
         // engine thread has not exited for 30 s (a hung decode) is dropped
         // instead, so the shortcut cannot wedge quietly.
-        if self.restart == Restart::Pending {
+        if let Restart::Pending(_generation) = self.restart {
             let wedged = self.take.as_ref().is_some_and(|take| {
                 !take.engine_done()
                     && take
@@ -405,53 +394,42 @@ impl Dictation {
                 // take at birth. A release means the user let go, so the
                 // restart has no purpose.
                 #[cfg(any(windows, target_os = "macos"))]
-                {
-                    let user_pressed = input.iter().any(|i| matches!(i, Input::Press(_)));
-                    let user_released = input
-                        .iter()
-                        .any(|i| matches!(i, Input::HoldReleased { .. } | Input::Toggled(_)));
-                    if user_pressed {
-                    } else if user_released {
-                        self.restart = Restart::None;
-                    } else {
-                        input.insert(0, Input::Press(self.restart_generation));
-                    }
-                }
+                let (restart, pressed) = (
+                    Input::Press(_generation),
+                    input.iter().any(|i| matches!(i, Input::Press(_))),
+                );
                 #[cfg(target_os = "linux")]
-                {
-                    let user_pressed = input
+                let (restart, pressed) = (
+                    Input::Start,
+                    input
                         .iter()
-                        .any(|i| matches!(i, Input::Start | Input::Toggle));
-                    let user_released = input.iter().any(|i| matches!(i, Input::Stop));
-                    if user_pressed {
-                    } else if user_released {
-                        self.restart = Restart::None;
-                    } else {
-                        input.insert(0, Input::Start);
-                    }
+                        .any(|i| matches!(i, Input::Start | Input::Toggle)),
+                );
+                if input.is_empty() {
+                    input.push(restart);
+                } else if !pressed {
+                    self.restart = Restart::None;
                 }
             }
         }
-        if !self.frozen {
-            for input in input {
-                match input {
-                    #[cfg(any(windows, target_os = "macos"))]
-                    Input::Press(generation) => self.press(generation, &mut changes, &mut stop_now),
-                    #[cfg(any(windows, target_os = "macos"))]
-                    Input::HoldReleased { asked, generation } => {
-                        self.release(asked, Some(generation), &mut stop_now)
-                    }
-                    #[cfg(any(windows, target_os = "macos"))]
-                    Input::Toggled(asked) => self.release(asked, None, &mut stop_now),
-                    #[cfg(target_os = "linux")]
-                    Input::Start if !self.is_busy() => self.press(0, &mut changes, &mut stop_now),
-                    #[cfg(target_os = "linux")]
-                    Input::Toggle if !self.is_busy() => self.press(0, &mut changes, &mut stop_now),
-                    #[cfg(target_os = "linux")]
-                    Input::Toggle | Input::Stop if self.recording() => stop_now = true,
-                    #[cfg(target_os = "linux")]
-                    Input::Toggle | Input::Start | Input::Stop => {}
+        for input in input {
+            match input {
+                #[cfg(any(windows, target_os = "macos"))]
+                Input::Press(generation) => self.press(generation, &mut changes, &mut stop_now),
+                #[cfg(any(windows, target_os = "macos"))]
+                Input::HoldReleased { asked, generation } => {
+                    self.release(asked, Some(generation), &mut stop_now)
                 }
+                #[cfg(any(windows, target_os = "macos"))]
+                Input::Toggled(asked) => self.release(asked, None, &mut stop_now),
+                #[cfg(target_os = "linux")]
+                Input::Start | Input::Toggle if !self.is_busy() => {
+                    self.press(0, &mut changes, &mut stop_now)
+                }
+                #[cfg(target_os = "linux")]
+                Input::Toggle | Input::Stop if self.recording() => stop_now = true,
+                #[cfg(target_os = "linux")]
+                Input::Toggle | Input::Start | Input::Stop => {}
             }
         }
         if self.recording() && self.take.as_ref().is_some_and(LiveTake::is_done) {
@@ -486,7 +464,7 @@ impl Dictation {
 
     /// A stream error, or a stream that stopped during the take. Returns
     /// true when the take must stop.
-    fn check_stream(&mut self, _input: &mut Vec<Input>, changes: &mut Vec<ViewChange>) -> bool {
+    fn check_stream(&mut self, changes: &mut Vec<ViewChange>) -> bool {
         let recording = self.recording();
         let Some(error) = self.recorder.as_ref().and_then(|recorder| {
             recorder.take_error().or_else(|| {
@@ -519,9 +497,8 @@ impl Dictation {
                 take.discard_and_stop();
                 generation
             });
-            self.restart_generation = generation;
             self.phase = Phase::Idle;
-            self.restart = Restart::Pending;
+            self.restart = Restart::Pending(generation);
             false
         } else if self.is_busy() {
             // The audio before the failure is already with the engine:
@@ -554,7 +531,7 @@ impl Dictation {
         if self.is_busy() || pump_busy {
             return;
         }
-        let restarted = self.restart == Restart::Pending;
+        let restarted = matches!(self.restart, Restart::Pending(_));
         self.restart = if restarted {
             Restart::Reopened
         } else {
@@ -599,17 +576,14 @@ impl Dictation {
             self.take_id = self.take_id.wrapping_add(1);
             self.take_id
         };
-        *self.target.lock() = window_util::dictation_target_window();
-        // The pill shows the take on the screen where the text goes.
-        window_util::move_pill_to_screen_of(*self.target.lock());
-        changes.push(ViewChange::CloseSettings);
+        // Each take keeps its own destination, even if another take starts later.
+        let target = window_util::dictation_target_window();
         let handle = recorder.handle();
         let wave = recorder.live_wave();
         self.limit_notice = false;
         let events = self.events_tx.clone();
         let injector = Arc::clone(&self.injector);
         let settings = self.settings.clone();
-        let target = Arc::clone(&self.target);
         self.take = Some(LiveTake::start(
             handle,
             self.engine.get(),
@@ -617,7 +591,6 @@ impl Dictation {
             move |result, _generation| {
                 match result {
                     Ok(result) => {
-                        let target = *target.lock();
                         let delivery = DeliveryTarget {
                             window: target,
                             #[cfg(any(windows, target_os = "macos"))]
@@ -636,7 +609,11 @@ impl Dictation {
             play_sound(SoundEffect::StartListening);
         }
         self.phase = Phase::Recording;
-        changes.push(ViewChange::Listening(Some(wave)));
+        changes.push(ViewChange::Listening {
+            wave: Some(wave),
+            #[cfg(windows)]
+            target,
+        });
     }
 
     /// A hold always stops; a tap only stops a take that it did not start.
@@ -873,7 +850,7 @@ impl PostDeliveryJob {
                 notice: None,
                 #[cfg(any(windows, target_os = "macos"))]
                 notice: match _outcome {
-                    DeliveryOutcome::CopiedFallback(reason) => Some(reason.notice().to_string()),
+                    DeliveryOutcome::CopiedFallback(reason) => Some(reason.notice()),
                     _ => None,
                 },
                 latency_ms: latency.total_ms(),

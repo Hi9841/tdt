@@ -1,110 +1,18 @@
-use arboard::Clipboard;
-use parking_lot::Mutex;
-use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
+use super::*;
 
 /// The longest wait for a restored window to accept text. An app that never
 /// reports an input focus waits this long.
-#[cfg(windows)]
 const INPUT_READY_BUDGET: Duration = Duration::from_millis(60);
 /// Granularity of the readiness poll. Small enough that a late-ready window is
 /// still caught early, large enough not to spin.
-#[cfg(windows)]
 const INPUT_READY_STEP: Duration = Duration::from_millis(4);
 
 /// UTF-16 units in one `SendInput` call. A short pause follows each call but
 /// the last, so the app can read its input before more comes.
-#[cfg(windows)]
 const TYPED_AT_ONCE: usize = 512;
-#[cfg(windows)]
 const PAUSE_BETWEEN_CALLS: Duration = Duration::from_millis(1);
 
-/// Where the delivery time went, for the log.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DeliverySteps {
-    pub copy: Duration,
-    pub focus: Duration,
-    pub typing: Duration,
-    /// When the text was in the app. The wait of the user ends here.
-    #[cfg(windows)]
-    pub typed_at: Option<Instant>,
-}
-
-impl std::fmt::Display for DeliverySteps {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "copy {}, focus {}, typing {}",
-            self.copy.as_millis(),
-            self.focus.as_millis(),
-            self.typing.as_millis()
-        )
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub enum DeliveryOutcome {
-    Copied,
-    #[cfg(windows)]
-    Pasted,
-    /// The text is in the app, but the clipboard did not take it.
-    #[cfg(windows)]
-    PastedNotCopied(String),
-    #[cfg(windows)]
-    CopiedFallback(NotTyped),
-}
-
-/// Why the text is on the clipboard but not in the app.
-#[cfg(windows)]
-#[derive(Debug, PartialEq)]
-pub enum NotTyped {
-    /// A key or mouse button went down while TDT was finishing.
-    UserTyped,
-    /// The app runs as administrator. Windows drops TDT's keys and reports no error.
-    Elevated,
-    /// The app is gone, or Windows did not give it the focus.
-    NoFocus(&'static str),
-    /// Windows refused some of the key events.
-    Partial(String),
-}
-
-#[cfg(windows)]
-impl NotTyped {
-    /// What the pill tells the user.
-    pub fn notice(&self) -> &'static str {
-        match self {
-            Self::UserTyped => {
-                "You typed while TDT was finishing. The final text is on the clipboard."
-            }
-            Self::Elevated => {
-                "This app runs as administrator, so Windows does not let TDT type into it. \
-                 Press Ctrl+V to paste the text."
-            }
-            Self::NoFocus(_) => {
-                "TDT could not go back to the app. Click in the app and press Ctrl+V to paste the text."
-            }
-            Self::Partial(_) => {
-                "Copied. Could not insert all text. Check the destination before pasting with Ctrl+V."
-            }
-        }
-    }
-}
-
-#[cfg(windows)]
-impl std::fmt::Display for NotTyped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UserTyped => f.write_str("the user typed"),
-            Self::Elevated => f.write_str("the app runs as administrator"),
-            Self::NoFocus(detail) => f.write_str(detail),
-            Self::Partial(detail) => f.write_str(detail),
-        }
-    }
-}
-
 /// Returns the focused control HWND of `hwnd`'s GUI thread, if the app reports one.
-#[cfg(windows)]
 fn focused_control(
     hwnd: windows::Win32::Foundation::HWND,
 ) -> Option<windows::Win32::Foundation::HWND> {
@@ -128,7 +36,6 @@ fn focused_control(
     }
 }
 
-#[cfg(windows)]
 fn wait_for_input_focus(
     hwnd: windows::Win32::Foundation::HWND,
 ) -> Option<windows::Win32::Foundation::HWND> {
@@ -144,59 +51,10 @@ fn wait_for_input_focus(
     }
 }
 
-#[derive(Clone)]
-pub struct PasteInjector {
-    clipboard: Arc<Mutex<Option<Clipboard>>>,
-}
-
 impl PasteInjector {
-    pub fn new() -> Self {
-        let clipboard = Clipboard::new().ok();
-        Self {
-            clipboard: Arc::new(Mutex::new(clipboard)),
-        }
-    }
-
-    pub fn copy_to_clipboard(&self, text: &str) -> Result<(), String> {
-        // The transcript intentionally replaces the clipboard: copy-to-
-        // clipboard is a documented feature, not a side effect, so the
-        // previous contents are never restored.
-        let mut last_err = String::new();
-        for _ in 0..4 {
-            let mut guard = self.clipboard.lock();
-            if guard.is_none() {
-                *guard = Clipboard::new().ok();
-            }
-
-            if let Some(ref mut cb) = *guard {
-                match cb.set_text(text) {
-                    Ok(_) => return Ok(()),
-                    Err(e) => {
-                        last_err = format!("Clipboard error: {e}");
-                        // Another app can hold the clipboard for a moment.
-                        *guard = None;
-                    }
-                }
-            } else {
-                last_err = "Failed to open system clipboard".to_string();
-            }
-            drop(guard);
-            thread::sleep(Duration::from_millis(25));
-        }
-        Err(last_err)
-    }
-
-    pub fn copy_timed(&self, text: &str, steps: &mut DeliverySteps) -> Result<(), String> {
-        let started = Instant::now();
-        let copied = self.copy_to_clipboard(text);
-        steps.copy = started.elapsed();
-        copied
-    }
-
     /// Focuses `target_hwnd` and types `text`, re-checking `user_typed` and
     /// target focus before each `SendInput` batch so text cannot land in a
     /// switched window or overwrite newly typed keys.
-    #[cfg(windows)]
     pub fn try_type(
         &self,
         text: &str,
@@ -220,7 +78,6 @@ impl PasteInjector {
     }
 
     /// Brings the window of the dictation back to the front.
-    #[cfg(windows)]
     fn prepare_target(
         &self,
         target_hwnd: Option<isize>,
@@ -275,7 +132,6 @@ impl PasteInjector {
     }
 }
 
-#[cfg(windows)]
 struct TypingGuard<'a> {
     hwnd: windows::Win32::Foundation::HWND,
     /// Focused control seen right after `prepare_target`, when the app reports
@@ -284,7 +140,6 @@ struct TypingGuard<'a> {
     user_typed: &'a dyn Fn() -> bool,
 }
 
-#[cfg(windows)]
 fn target_still_ready(guard: &TypingGuard<'_>, batches_sent: usize) -> Result<(), NotTyped> {
     use windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow;
     if (guard.user_typed)() {
@@ -314,7 +169,6 @@ fn target_still_ready(guard: &TypingGuard<'_>, batches_sent: usize) -> Result<()
     Ok(())
 }
 
-#[cfg(windows)]
 fn release_physical_modifiers() {
     use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, KEYEVENTF_KEYUP};
 
@@ -339,7 +193,6 @@ fn release_physical_modifiers() {
     let _ = send_input_batch(&inputs);
 }
 
-#[cfg(windows)]
 fn type_text_windows(
     text: &str,
     hwnd: windows::Win32::Foundation::HWND,
@@ -366,7 +219,6 @@ fn type_text_windows(
     Ok(())
 }
 
-#[cfg(windows)]
 fn encode_text_inputs(
     text: &str,
 ) -> Result<
@@ -415,7 +267,6 @@ fn encode_text_inputs(
     Ok((inputs, batch_ends))
 }
 
-#[cfg(windows)]
 fn keyboard_input(
     virtual_key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
     scan_code: u16,
@@ -436,7 +287,6 @@ fn keyboard_input(
     }
 }
 
-#[cfg(windows)]
 fn push_key(
     inputs: &mut Vec<windows::Win32::UI::Input::KeyboardAndMouse::INPUT>,
     virtual_key: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY,
@@ -446,7 +296,6 @@ fn push_key(
     inputs.push(keyboard_input(virtual_key, 0, KEYEVENTF_KEYUP));
 }
 
-#[cfg(windows)]
 fn send_input_batch(
     inputs: &[windows::Win32::UI::Input::KeyboardAndMouse::INPUT],
 ) -> Result<(), NotTyped> {
@@ -463,7 +312,7 @@ fn send_input_batch(
     Ok(())
 }
 
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

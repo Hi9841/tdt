@@ -1,127 +1,14 @@
 //! Clipboard copy and Unicode text typing on macOS using CoreGraphics events.
 
-use arboard::Clipboard;
-use parking_lot::Mutex;
+use super::*;
+use crate::target::{activate_pid, frontmost_pid};
 use std::ffi::c_void;
-use std::sync::Arc;
-use std::thread;
-use std::time::{Duration, Instant};
 
 /// UTF-16 code units per CoreGraphics keyboard event (macOS caps at 20).
 const UNICODE_CHUNK_UNITS: usize = 16;
 const PAUSE_BETWEEN_CHUNKS: Duration = Duration::from_millis(2);
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct DeliverySteps {
-    pub copy: Duration,
-    pub focus: Duration,
-    pub typing: Duration,
-    pub typed_at: Option<Instant>,
-}
-
-impl std::fmt::Display for DeliverySteps {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "copy {}, focus {}, typing {}",
-            self.copy.as_millis(),
-            self.focus.as_millis(),
-            self.typing.as_millis()
-        )
-    }
-}
-
-#[derive(Debug, PartialEq)]
-pub enum DeliveryOutcome {
-    Copied,
-    Pasted,
-    PastedNotCopied(String),
-    CopiedFallback(NotTyped),
-}
-
-#[derive(Debug, PartialEq)]
-pub enum NotTyped {
-    UserTyped,
-    Elevated,
-    NoFocus(&'static str),
-    Partial(String),
-}
-
-impl NotTyped {
-    pub fn notice(&self) -> &'static str {
-        match self {
-            Self::UserTyped => {
-                "You typed while TDT was finishing. The final text is on the clipboard."
-            }
-            Self::Elevated => {
-                "TDT needs Accessibility permission to type into other apps. \
-                 Press Cmd+V to paste the text."
-            }
-            Self::NoFocus(_) => {
-                "TDT could not go back to the app. Click in the app and press Cmd+V to paste the text."
-            }
-            Self::Partial(_) => {
-                "Copied. Could not insert all text. Check the destination before pasting with Cmd+V."
-            }
-        }
-    }
-}
-
-impl std::fmt::Display for NotTyped {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::UserTyped => f.write_str("the user typed"),
-            Self::Elevated => f.write_str("Accessibility permission is not granted"),
-            Self::NoFocus(detail) => f.write_str(detail),
-            Self::Partial(detail) => f.write_str(detail),
-        }
-    }
-}
-
-#[derive(Clone)]
-pub struct PasteInjector {
-    clipboard: Arc<Mutex<Option<Clipboard>>>,
-}
-
 impl PasteInjector {
-    pub fn new() -> Self {
-        let clipboard = Clipboard::new().ok();
-        Self {
-            clipboard: Arc::new(Mutex::new(clipboard)),
-        }
-    }
-
-    pub fn copy_to_clipboard(&self, text: &str) -> Result<(), String> {
-        let mut last_err = String::new();
-        for _ in 0..4 {
-            let mut guard = self.clipboard.lock();
-            if guard.is_none() {
-                *guard = Clipboard::new().ok();
-            }
-            if let Some(ref mut cb) = *guard {
-                match cb.set_text(text) {
-                    Ok(_) => return Ok(()),
-                    Err(e) => {
-                        last_err = format!("Clipboard error: {e}");
-                        *guard = None;
-                    }
-                }
-            } else {
-                last_err = "Failed to open system clipboard".to_string();
-            }
-            drop(guard);
-            thread::sleep(Duration::from_millis(25));
-        }
-        Err(last_err)
-    }
-
-    pub fn copy_timed(&self, text: &str, steps: &mut DeliverySteps) -> Result<(), String> {
-        let started = Instant::now();
-        let copied = self.copy_to_clipboard(text);
-        steps.copy = started.elapsed();
-        copied
-    }
-
     pub fn try_type(
         &self,
         text: &str,
@@ -164,22 +51,6 @@ impl PasteInjector {
             return Err(NotTyped::NoFocus("the app did not come to the front"));
         }
         Ok(pid)
-    }
-}
-
-fn frontmost_pid() -> Option<i32> {
-    use objc2_app_kit::NSWorkspace;
-    let workspace = NSWorkspace::sharedWorkspace();
-    workspace
-        .frontmostApplication()
-        .map(|app| app.processIdentifier())
-}
-
-fn activate_pid(pid: i32) {
-    use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
-    if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
-        #[allow(deprecated)]
-        let _ = app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
     }
 }
 

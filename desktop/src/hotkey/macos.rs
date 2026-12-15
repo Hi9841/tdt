@@ -1,204 +1,11 @@
 //! Global hotkey listener on macOS using a CoreGraphics `CGEventTap`.
 
-use async_channel::{Receiver, Sender};
-use parking_lot::Mutex;
+use super::*;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::atomic::AtomicPtr;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HotkeyAction {
-    PressStarted(u64),
-    HoldReleased { asked: Instant, generation: u64 },
-    Toggled(Instant),
-    Captured(HotkeyBinding),
-    CaptureCancelled,
-    Wake,
-}
-
-const HOLD_THRESHOLD: Duration = Duration::from_millis(350);
-const CAPTURE_TIMEOUT: Duration = Duration::from_secs(6);
-
-const VK_MOUSE4: u16 = 0x05;
-const VK_MOUSE5: u16 = 0x06;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HotkeyBinding {
-    pub ctrl: bool,
-    pub alt: bool,
-    pub shift: bool,
-    pub win: bool,
-    pub vk: u16,
-}
-
-impl HotkeyBinding {
-    pub const DEFAULT: Self = Self {
-        ctrl: true,
-        alt: false,
-        shift: false,
-        win: false,
-        vk: 0xBA,
-    };
-
-    pub fn parse(raw: &str) -> Option<Self> {
-        let mut ctrl = false;
-        let mut alt = false;
-        let mut shift = false;
-        let mut win = false;
-        let mut vk = None;
-        for part in raw.split('+') {
-            let token = part.trim();
-            if token.is_empty() {
-                continue;
-            }
-            match token.to_ascii_lowercase().as_str() {
-                "ctrl" | "control" => ctrl = true,
-                "alt" | "option" => alt = true,
-                "shift" => shift = true,
-                "win" | "windows" | "super" | "meta" | "cmd" | "command" => win = true,
-                other => vk = parse_vk(other),
-            }
-        }
-        let binding = Self {
-            ctrl,
-            alt,
-            shift,
-            win,
-            vk: vk?,
-        };
-        binding.is_valid().then_some(binding)
-    }
-
-    pub fn display(self) -> String {
-        self.key_labels().join("+")
-    }
-
-    pub fn key_labels(self) -> Vec<String> {
-        let mut parts = Vec::new();
-        if self.ctrl {
-            parts.push("Ctrl".to_string());
-        }
-        if self.alt {
-            parts.push("Option".to_string());
-        }
-        if self.shift {
-            parts.push("Shift".to_string());
-        }
-        if self.win {
-            parts.push("Cmd".to_string());
-        }
-        parts.push(vk_label(self.vk));
-        parts
-    }
-
-    pub fn is_valid(self) -> bool {
-        if self.vk == 0 || self.vk == 0x1B || crate::keys::is_modifier(self.vk) {
-            return false;
-        }
-        let has_mod = self.ctrl || self.alt || self.shift || self.win;
-        let is_function = (0x70..=0x87).contains(&self.vk);
-        has_mod || is_function || self.is_mouse()
-    }
-
-    pub fn is_mouse(self) -> bool {
-        matches!(self.vk, VK_MOUSE4 | VK_MOUSE5)
-    }
-}
-
-impl Default for HotkeyBinding {
-    fn default() -> Self {
-        Self::DEFAULT
-    }
-}
-
-static BINDING: Mutex<HotkeyBinding> = Mutex::new(HotkeyBinding::DEFAULT);
-static CAPTURE: AtomicBool = AtomicBool::new(false);
-static CAPTURE_START: Mutex<Option<Instant>> = Mutex::new(None);
-static PRESS_START: Mutex<Option<Instant>> = Mutex::new(None);
-static SENDER: Mutex<Option<Sender<HotkeyAction>>> = Mutex::new(None);
-static SHORTCUT_DOWN: AtomicBool = AtomicBool::new(false);
-static TYPED_EVENT: AtomicU64 = AtomicU64::new(0);
-static PHYSICAL_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256];
 static TAP_REF: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
 static RUN_LOOP_REF: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
-
-pub fn set_binding(binding: HotkeyBinding) {
-    if binding.is_valid() {
-        *BINDING.lock() = binding;
-        SHORTCUT_DOWN.store(false, Ordering::SeqCst);
-    }
-}
-
-pub fn current_binding() -> HotkeyBinding {
-    *BINDING.lock()
-}
-
-pub fn begin_capture() {
-    if PRESS_START.lock().take().is_some() {
-        send_action(hold_released());
-    }
-    *CAPTURE_START.lock() = Some(Instant::now());
-    CAPTURE.store(true, Ordering::SeqCst);
-}
-
-pub fn end_capture() {
-    *CAPTURE_START.lock() = None;
-    CAPTURE.store(false, Ordering::SeqCst);
-}
-
-pub fn poll_capture_timeout() {
-    if CAPTURE.load(Ordering::SeqCst) && capture_expired() {
-        end_capture();
-        send_action(HotkeyAction::CaptureCancelled);
-    }
-}
-
-fn capture_expired() -> bool {
-    CAPTURE_START
-        .lock()
-        .is_some_and(|start| start.elapsed() >= CAPTURE_TIMEOUT)
-}
-
-pub fn wake_loop() {
-    send_action(HotkeyAction::Wake);
-}
-
-pub fn poll_missed_release() {
-    if PRESS_START.lock().is_none() {
-        return;
-    }
-    let binding = current_binding();
-    let (ctrl, alt, shift, win) = modifiers_down();
-    let released = (binding.ctrl && !ctrl)
-        || (binding.alt && !alt)
-        || (binding.shift && !shift)
-        || (binding.win && !win);
-    if released {
-        finish_press();
-    }
-}
-
-fn send_action(action: HotkeyAction) {
-    if let Some(ref sender) = *SENDER.lock() {
-        let _ = sender.try_send(action);
-    }
-}
-
-pub fn typed_generation() -> u64 {
-    TYPED_EVENT.load(Ordering::SeqCst) >> 16
-}
-
-pub fn note_user_typed(vk: u16) {
-    let _ = TYPED_EVENT.try_update(Ordering::SeqCst, Ordering::SeqCst, |event| {
-        Some(((event & !0xffff).wrapping_add(1 << 16)) | u64::from(vk))
-    });
-}
-
-pub fn user_typed_since(generation: u64) -> Option<u16> {
-    let event = TYPED_EVENT.load(Ordering::SeqCst);
-    (event >> 16 != generation).then_some(event as u16)
-}
 
 pub fn input_held(binding_vk: u16) -> Option<u16> {
     (1..=255u16).find(|&vk| {
@@ -206,43 +13,6 @@ pub fn input_held(binding_vk: u16) -> Option<u16> {
             && !crate::keys::is_modifier(vk)
             && vk != binding_vk
     })
-}
-
-fn start_press() {
-    let mut start_guard = PRESS_START.lock();
-    if start_guard.is_none() {
-        *start_guard = Some(Instant::now());
-        send_action(HotkeyAction::PressStarted(typed_generation()));
-    }
-}
-
-fn finish_capture(captured: HotkeyBinding) {
-    end_capture();
-    if captured.is_valid() {
-        set_binding(captured);
-        send_action(HotkeyAction::Captured(captured));
-    } else {
-        send_action(HotkeyAction::CaptureCancelled);
-    }
-}
-
-fn finish_press() {
-    let Some(start) = PRESS_START.lock().take() else {
-        return;
-    };
-    let action = if start.elapsed() > HOLD_THRESHOLD {
-        hold_released()
-    } else {
-        HotkeyAction::Toggled(start)
-    };
-    send_action(action);
-}
-
-fn hold_released() -> HotkeyAction {
-    HotkeyAction::HoldReleased {
-        asked: Instant::now(),
-        generation: typed_generation(),
-    }
 }
 
 // CoreGraphics / CoreFoundation FFI
@@ -327,7 +97,7 @@ fn modifiers_from_flags(flags: CGEventFlags) -> (bool, bool, bool, bool) {
     )
 }
 
-fn modifiers_down() -> (bool, bool, bool, bool) {
+pub(super) fn modifiers_down() -> (bool, bool, bool, bool) {
     // SAFETY: `CGEventSourceFlagsState` reads the combined session modifier bitmask.
     modifiers_from_flags(unsafe {
         CGEventSourceFlagsState(K_CG_EVENT_SOURCE_STATE_COMBINED_SESSION)
@@ -369,15 +139,7 @@ unsafe extern "C" fn event_tap_callback(
     match event_type {
         K_CG_EVENT_FLAGS_CHANGED => {
             if PRESS_START.lock().is_some() {
-                let binding = current_binding();
-                let (ctrl, alt, shift, win) = modifiers_from_flags(flags);
-                let released = (binding.ctrl && !ctrl)
-                    || (binding.alt && !alt)
-                    || (binding.shift && !shift)
-                    || (binding.win && !win);
-                if released {
-                    finish_press();
-                }
+                finish_if_released(modifiers_from_flags(flags));
             }
             event
         }
@@ -393,27 +155,11 @@ unsafe extern "C" fn event_tap_callback(
             PHYSICAL_DOWN[usize::from(vk & 0xFF)].store(is_down, Ordering::SeqCst);
 
             if CAPTURE.load(Ordering::SeqCst) {
-                if capture_expired() {
-                    end_capture();
-                    send_action(HotkeyAction::CaptureCancelled);
-                } else if is_down && vk == 0x1B {
-                    end_capture();
-                    send_action(HotkeyAction::CaptureCancelled);
-                    return std::ptr::null_mut();
-                } else if !crate::keys::is_modifier(vk) && (is_down || is_up) {
-                    if is_down {
-                        let (ctrl, alt, shift, win) = modifiers_from_flags(flags);
-                        finish_capture(HotkeyBinding {
-                            ctrl,
-                            alt,
-                            shift,
-                            win,
-                            vk,
-                        });
-                    }
-                    return std::ptr::null_mut();
-                }
-                return event;
+                return if capture_key(vk, is_down, || modifiers_from_flags(flags)) {
+                    std::ptr::null_mut()
+                } else {
+                    event
+                };
             }
 
             let binding = current_binding();
@@ -462,20 +208,11 @@ unsafe extern "C" fn event_tap_callback(
             let is_down = event_type == K_CG_EVENT_OTHER_MOUSE_DOWN;
             if is_down {
                 if CAPTURE.load(Ordering::SeqCst) {
-                    if capture_expired() {
-                        end_capture();
-                        send_action(HotkeyAction::CaptureCancelled);
-                        return event;
-                    }
-                    let (ctrl, alt, shift, win) = modifiers_from_flags(flags);
-                    finish_capture(HotkeyBinding {
-                        ctrl,
-                        alt,
-                        shift,
-                        win,
-                        vk,
-                    });
-                    return std::ptr::null_mut();
+                    return if capture_key(vk, true, || modifiers_from_flags(flags)) {
+                        std::ptr::null_mut()
+                    } else {
+                        event
+                    };
                 }
                 let binding = current_binding();
                 if vk == binding.vk && modifiers_match_flags(binding, flags) {
@@ -492,9 +229,7 @@ unsafe extern "C" fn event_tap_callback(
     }
 }
 
-pub struct HotkeyListener {
-    running: Arc<AtomicBool>,
-}
+pub struct HotkeyListener;
 
 enum TapError {
     EventTap,
@@ -516,17 +251,9 @@ fn event_tap_error() -> String {
 }
 
 impl HotkeyListener {
-    pub fn start() -> Result<(Self, Receiver<HotkeyAction>), String> {
-        let (sender, receiver) = async_channel::unbounded();
+    pub fn start(sender: Sender<CoordEvent>) -> Result<Self, String> {
+        register_listener(sender)?;
         let (ready_tx, ready_rx) = crossbeam_channel::bounded(1);
-        let running = Arc::new(AtomicBool::new(true));
-        {
-            let mut guard = SENDER.lock();
-            if guard.is_some() {
-                return Err("Hotkey listener is already running.".to_string());
-            }
-            *guard = Some(sender);
-        }
 
         std::thread::spawn(move || {
             crate::priority::raise_thread();
@@ -580,10 +307,9 @@ impl HotkeyListener {
         });
 
         match ready_rx.recv_timeout(Duration::from_secs(2)) {
-            Ok(Ok(())) => Ok((Self { running }, receiver)),
+            Ok(Ok(())) => Ok(Self),
             failed => {
-                drop(Self { running });
-                *SENDER.lock() = None;
+                drop(Self);
                 Err(match failed {
                     Ok(Err(TapError::EventTap)) => event_tap_error(),
                     Ok(Err(TapError::RunLoopSource)) => {
@@ -598,7 +324,6 @@ impl HotkeyListener {
 
 impl Drop for HotkeyListener {
     fn drop(&mut self) {
-        self.running.store(false, Ordering::SeqCst);
         let rl = RUN_LOOP_REF.load(Ordering::SeqCst);
         if !rl.is_null() {
             // SAFETY: `CFRunLoopStop` is thread-safe for a live run loop.
@@ -689,58 +414,6 @@ fn mac_keycode_to_vk(code: u16) -> Option<u16> {
         0x5A => 0x83, // F20
         _ => return None,
     })
-}
-
-const KEY_NAMES: &[(u16, &str, &[&str])] = &[
-    (VK_MOUSE4, "Mouse 4", &["mouse4", "xbutton1"]),
-    (VK_MOUSE5, "Mouse 5", &["mouse5", "xbutton2"]),
-    (0x08, "Backspace", &["backspace"]),
-    (0x09, "Tab", &["tab"]),
-    (0x0D, "Enter", &["enter", "return"]),
-    (0x20, "Space", &["space"]),
-    (0xBA, ";", &[";", "semicolon"]),
-    (0xBB, "=", &["=", "plus", "equal"]),
-    (0xBC, ",", &[",", "comma"]),
-    (0xBD, "-", &["-", "minus"]),
-    (0xBE, ".", &[".", "period", "dot"]),
-    (0xBF, "/", &["/", "slash"]),
-    (0xC0, "`", &["`", "grave"]),
-    (0xDB, "[", &["["]),
-    (0xDC, "\\", &["\\", "backslash"]),
-    (0xDD, "]", &["]"]),
-    (0xDE, "'", &["'", "quote"]),
-];
-
-fn parse_vk(token: &str) -> Option<u16> {
-    let lower = token.trim().to_ascii_lowercase().replace(' ', "");
-    if let Some((vk, ..)) = KEY_NAMES
-        .iter()
-        .find(|(_, _, names)| names.contains(&lower.as_str()))
-    {
-        return Some(*vk);
-    }
-    if let Some(num) = lower.strip_prefix('f') {
-        let n: u16 = num.parse().ok()?;
-        if (1..=24).contains(&n) {
-            return Some(0x6F + n);
-        }
-    }
-    let mut chars = lower.chars();
-    match (chars.next(), chars.next()) {
-        (Some(ch), None) if ch.is_ascii_alphanumeric() => Some(ch.to_ascii_uppercase() as u16),
-        _ => None,
-    }
-}
-
-fn vk_label(vk: u16) -> String {
-    if let Some((_, label, _)) = KEY_NAMES.iter().find(|(key, ..)| *key == vk) {
-        return (*label).to_string();
-    }
-    match vk {
-        0x30..=0x39 | 0x41..=0x5A => char::from(vk as u8).to_string(),
-        0x70..=0x87 => format!("F{}", vk - 0x6F),
-        _ => format!("Vk{vk:02X}"),
-    }
 }
 
 #[cfg(test)]
