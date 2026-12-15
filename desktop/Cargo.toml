@@ -1,6 +1,6 @@
 [package]
 name = "voice-stt-desktop"
-version = "0.9.24"
+version = "0.9.25"
 edition = "2021"
 description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and Rune, with the Trit speech engine"
 license = "PolyForm-Noncommercial-1.0.0"
@@ -41,7 +41,7 @@ cpal = "0.15"
 arboard = "3.4"
 crossbeam-channel = "0.5"
 parking_lot = "0.12"
-trit = { git = "https://github.com/Hi9841/trit", tag = "v0.23.0" }
+trit = { git = "https://github.com/Hi9841/trit", tag = "v0.24.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 directories = "5.0"

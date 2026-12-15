@@ -11,12 +11,34 @@ licenses remain applicable to those components.
   Licensed by NVIDIA Corporation under the NVIDIA Open Model License:
   https://www.nvidia.com/en-us/agreements/enterprise-software/nvidia-open-model-license/
   Downloaded on demand into `%LOCALAPPDATA%\TDT\models\parakeet-unified-en-gguf\`.
-- TDT speech engine: TDT's own Rust implementation of the Parakeet TDT
-  network. Its structure follows the Hugging Face Transformers Parakeet
-  implementation (Apache-2.0, https://github.com/huggingface/transformers).
+- [Trit](https://github.com/Hi9841/trit) speech engine (MIT). See the license below.
 - GPUI, CPAL, and Rust crates: each crate's license is recorded in Cargo's
   lockfile and upstream package metadata. See `desktop/Cargo.toml` and
   https://crates.io/
 
 Older components (Parakeet Redux on desktop, Photon, Sherpa-ONNX, the ONNX Parakeet Unified 0.6B, Parakeet TDT 0.6B v3, Parakeet Ultra, Moonshine, SenseVoice, Whisper)
 are no longer used or offered in Settings. Files already on disk are left in place.
+
+## Trit
+
+MIT License
+
+Copyright (c) 2026 Hi9841
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

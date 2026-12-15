@@ -1,7 +1,6 @@
 # Third-party notices
 
-Trit is under the GNU Affero General Public License 3.0 (`LICENSE`), or a
-commercial licence (`LICENSING.md`). Parts of it come from other projects
+Trit uses the MIT License (`LICENSE`). Parts of it come from other projects
 under their own licenses:
 
 ## misaki (Apache-2.0)
@@ -46,6 +45,41 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+```
+
+## cohere-metal (MIT)
+
+- Source: https://github.com/BradleyFarquharson/cohere-metal, commit
+  4b6b50d237301bcd5d165d38efe1979c4361ec5a.
+- Used: the native Apple Silicon Metal kernel design in
+  `src/gpu/metal/` (Metal 4 `mpp::tensor_ops::matmul2d` tile selection and
+  epilogue layout, 4-bit group-32 decoder GEMV with fused RMSNorm, GPU mel
+  DFT and subsampling, flash encoder attention, split-KV decoder attention,
+  lookahead `DecState` async decode batching, and exact cross-KV bridge fold),
+  generalized in Rust and MSL for Trit's model formats and Metal 3 fallback.
+
+```text
+MIT License
+
+Copyright (c) 2026 Bradley Farquharson
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ## Models
@@ -174,7 +208,7 @@ Notes:
 
 All crates that `trit` and `trit-ffi` can link (all features, all
 targets), from `cargo tree`. Each licence is permissive and compatible
-with the AGPL-3.0 and with closed-source use. None forbids commercial use.
+with the MIT License and with closed-source use. None forbids commercial use.
 
 | Crate | Version | Licence |
 |---|---|---|
