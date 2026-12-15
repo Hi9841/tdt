@@ -363,8 +363,13 @@ fn latest_release() -> Result<Option<Release>, String> {
     let release: GitHubRelease = response
         .into_json()
         .map_err(|_| "GitHub sent an unexpected answer.".to_string())?;
+    windows_release(release, current_version())
+}
+
+#[cfg(windows)]
+fn windows_release(release: GitHubRelease, current: &str) -> Result<Option<Release>, String> {
     let version = release.tag_name.trim().trim_start_matches(['v', 'V']);
-    if !is_newer(version, current_version()) {
+    if !is_newer(version, current) {
         return Ok(None);
     }
     // A release that is still uploading has no setup yet.
@@ -840,6 +845,27 @@ mod tests {
             draft: false,
             prerelease: false,
             assets,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_upgrade_requires_a_newer_setup_with_a_checksum() {
+        let setup = || asset(ASSET, Some(&format!("sha256:{SAMPLE_SHA}")));
+        let candidate = || release("v0.9.26", vec![asset("SHA256SUMS.txt", None), setup()]);
+        let update = windows_release(candidate(), "0.9.25").unwrap().unwrap();
+        assert_eq!(update.version, "0.9.26");
+        assert_eq!(update.url, "https://example.invalid/TDT-Setup.exe");
+        assert_eq!(update.sha256, SAMPLE_SHA);
+        assert_eq!(windows_release(candidate(), "0.9.26").unwrap(), None);
+        assert_eq!(windows_release(candidate(), "0.9.27").unwrap(), None);
+        assert_eq!(
+            windows_release(release("v0.9.26", vec![]), "0.9.25").unwrap(),
+            None
+        );
+        for digest in [None, Some("sha256:bad")] {
+            let incomplete = release("v0.9.26", vec![asset(ASSET, digest)]);
+            assert!(windows_release(incomplete, "0.9.25").is_err());
         }
     }
 
