@@ -500,6 +500,7 @@ fn run_coordinator(
             );
             dispatch_changes(
                 vec![ViewChange::Error(message, ErrorKind::Microphone)],
+                false,
                 app_handle,
                 pill_handle,
                 keep_running_on_close,
@@ -658,11 +659,24 @@ fn run_coordinator(
 
         if retry_mic {
             let changes = dictation.retry_microphone();
-            dispatch_changes(changes, app_handle, pill_handle, keep_running_on_close);
+            dispatch_changes(
+                changes,
+                false,
+                app_handle,
+                pill_handle,
+                keep_running_on_close,
+            );
         }
 
+        let from_shortcut = !input.is_empty();
         let changes = dictation.step(input, clicked, stop_requested);
-        dispatch_changes(changes, app_handle, pill_handle, keep_running_on_close);
+        dispatch_changes(
+            changes,
+            from_shortcut,
+            app_handle,
+            pill_handle,
+            keep_running_on_close,
+        );
     }
     dictation.quit();
     drop(tray);
@@ -704,6 +718,7 @@ fn open_panel_ui(
 
 fn dispatch_changes(
     changes: Vec<ViewChange>,
+    from_shortcut: bool,
     app_handle: &AppHandle<PanelState>,
     pill_handle: &OverlayHandle<PillState>,
     keep_running_on_close: bool,
@@ -735,7 +750,20 @@ fn dispatch_changes(
     let overlay = pill_handle.clone();
     app_handle.update(move |panel, tx| {
         for change in changes {
-            overlay.update(panel.apply_change(change, tx));
+            // Start and stop on the shortcut frame. Keep the live meter and
+            // asynchronous feedback independent of the key event.
+            let immediate = from_shortcut
+                && matches!(
+                    change,
+                    ViewChange::Listening { .. } | ViewChange::Transcribing { .. }
+                );
+            let update = panel.apply_change(change, tx);
+            overlay.update(move |pill, tx| {
+                update(pill, tx);
+                if immediate {
+                    tx.instant();
+                }
+            });
         }
         if close_settings && panel.keep_running_on_close {
             panel.restore_focus_on_close = true;

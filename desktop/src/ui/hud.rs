@@ -12,10 +12,9 @@ use crate::update::{self, CheckKind, UpdatePhase};
 use crate::{hotkey, CoordEvent};
 use crossbeam_channel::Sender;
 use parking_lot::Mutex;
-use rune::tok::motion;
 use rune::{
-    col, el, icon, row, text, AppHandle, Color, Cursor, Cx, El, Key, KeyEvent, OverlayHandle,
-    Pixels, ScrollSpec, Spring, Tx,
+    col, el, icon, row, text, AppHandle, Color, Cx, El, Key, KeyEvent, OverlayHandle, Pixels,
+    ScrollSpec, Transition, Tx,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
@@ -27,9 +26,6 @@ pub const PILL_SURFACE_SIZE: (f32, f32) = (396.0, 96.0);
 
 const WAVE_BARS: usize = VIS_BARS;
 const SCROLL_GUTTER: f32 = 8.0;
-const HISTORY_ROW_PADDING: f32 = 10.0;
-const HISTORY_ROW_BORDER: f32 = 1.0;
-const HISTORY_INSET: f32 = HISTORY_ROW_PADDING + HISTORY_ROW_BORDER;
 /// Two clamped lines at 12px in this panel hold about this many characters.
 const HISTORY_EXPAND_CHARS: usize = 88;
 /// The latest row clamps four lines at 14px, so it holds about twice as much.
@@ -60,8 +56,9 @@ const HIT_PAD: f32 = 6.0;
 const TIP_H: f32 = 30.0;
 const TIP_GAP: f32 = 6.0;
 
-/// Spring for pill size transitions (matches 240 ms with subtle pop bounce).
-const PILL_SPRING: Spring = Spring::new(0.24, 0.12);
+const TIP_DELAY: Duration = Duration::from_millis(140);
+const WAVE_FRAME: Duration = Duration::from_millis(16);
+const LIMIT_SLOT: f32 = 24.0;
 
 /// The model that the model-change previews switch to.
 const PREVIEW_OTHER_MODEL: &str = models::UNIFIED_ID;
@@ -99,6 +96,8 @@ fn pill_snippet(value: &str, color: Color, max_width: f32) -> El {
     let line = value.split_whitespace().collect::<Vec<_>>().join(" ");
     text(clip_text(&line, SNIPPET_CHARS))
         .max_w(max_width)
+        .min_w(0.0)
+        .shrink()
         .truncate()
         .font(theme::PILL_SNIPPET)
         .color(color)
@@ -135,19 +134,35 @@ fn orb_pixels() -> Pixels {
     .clone()
 }
 
-/// Fold the recorder's bars into the few the live pill shows.
+/// The newest sample drives the centre. Read progressively older audio
+/// toward both ends so each syllable travels out, tapering at the edges.
+/// The recorder already applies 15 ms attack and 70 ms release to the RMS.
 fn live_peaks(peaks: &[f32; WAVE_BARS]) -> [f32; LIVE_BARS] {
-    let mut out = [0.0; LIVE_BARS];
-    for (index, slot) in out.iter_mut().enumerate() {
-        let start = index * WAVE_BARS / LIVE_BARS;
-        let end = ((index + 1) * WAVE_BARS / LIVE_BARS).max(start + 1);
-        *slot = peaks[start..end]
-            .iter()
-            .copied()
-            .fold(0.0, f32::max)
-            .clamp(0.0, 1.0);
+    let middle = LIVE_BARS / 2;
+    std::array::from_fn(|i| {
+        let age = i.abs_diff(middle);
+        let end = WAVE_BARS - age * 2;
+        let level = (peaks[end - 1] + peaks[end - 2]) * 0.5;
+        let distance = age as f32 / middle as f32;
+        level.clamp(0.0, 1.0) * (1.0 - 0.62 * distance * distance)
+    })
+}
+
+/// Smooth the display independently of the recording and the frame rate.
+fn follow_wave(shown: &mut [f32; LIVE_BARS], target: [f32; LIVE_BARS], dt: f32) {
+    for (bar, next) in shown.iter_mut().zip(target) {
+        let tau = if next > *bar { 0.012 } else { 0.065 };
+        *bar += (next - *bar) * (1.0 - (-dt / tau).exp());
     }
-    out
+}
+
+fn pill_motion(tx: &mut Tx, shrinking: bool) {
+    if crate::ui::window_util::client_animations_enabled() {
+        tx.animated();
+        tx.motion_curve(if shrinking { theme::EXIT } else { theme::ENTER });
+    } else {
+        tx.instant();
+    }
 }
 
 /// The text of the "Action needed" box of the panel, and what it is about.
@@ -180,6 +195,13 @@ fn release_engine(engine: Arc<SttEngine>) {
 // Floating Pill Overlay (`PillState`)
 // ============================================================================
 
+#[derive(Clone, Copy)]
+enum PillPreview {
+    Live,
+    Still { elapsed: u64 },
+    Motion,
+}
+
 pub struct PillState {
     pub status: HudStatus,
     model_ready: bool,
@@ -187,9 +209,10 @@ pub struct PillState {
     update_available: bool,
     pill_hovered: bool,
     hotkey_labels: Vec<String>,
-    wave_peaks: [f32; WAVE_BARS],
+    wave_peaks: [f32; LIVE_BARS],
+    wave_time: Option<f64>,
     wave_source: Option<LiveWave>,
-    preview: bool,
+    preview: PillPreview,
     ui_tx: Option<Sender<CoordEvent>>,
 }
 
@@ -207,22 +230,28 @@ impl PillState {
             update_available: false,
             pill_hovered: false,
             hotkey_labels,
-            wave_peaks: [0.0; WAVE_BARS],
+            wave_peaks: [0.0; LIVE_BARS],
+            wave_time: None,
             wave_source: None,
-            preview,
+            preview: if preview {
+                PillPreview::Still { elapsed: 0 }
+            } else {
+                PillPreview::Live
+            },
             ui_tx,
         }
     }
 
     pub(crate) fn reset_preview(&mut self) {
-        self.preview = true;
+        self.preview = PillPreview::Still { elapsed: 0 };
         self.status = HudStatus::Idle;
         self.model_ready = true;
         self.update_available = false;
         self.has_recovery = false;
         self.pill_hovered = false;
         self.wave_source = None;
-        self.wave_peaks = [0.0; WAVE_BARS];
+        self.wave_peaks = [0.0; LIVE_BARS];
+        self.wave_time = None;
         if self.hotkey_labels.is_empty() {
             self.hotkey_labels = vec!["Ctrl".into(), ";".into()];
         }
@@ -230,9 +259,60 @@ impl PillState {
 
     fn preview_listening(&mut self, seconds: u64, loud: bool) {
         self.status = HudStatus::Listening {
-            started_at: Instant::now() - Duration::from_secs(seconds),
+            started_at: Instant::now(),
         };
-        self.wave_peaks = preview_wave(loud);
+        self.preview = PillPreview::Still { elapsed: seconds };
+        self.wave_peaks = live_peaks(&preview_wave(loud));
+    }
+
+    fn sample_wave(&mut self, peaks: &[f32; WAVE_BARS], time: f64) {
+        let dt = self
+            .wave_time
+            .replace(time)
+            .map_or(WAVE_FRAME.as_secs_f32(), |last| {
+                (time - last).max(0.0) as f32
+            });
+        follow_wave(&mut self.wave_peaks, live_peaks(peaks), dt);
+    }
+
+    /// One finite, clock-driven take for Rune strips. The named still
+    /// fixtures remain frozen and no device or coordinator is involved.
+    fn preview_motion(&mut self, t: f64, tx: &mut Tx) -> bool {
+        if t < 0.2 {
+            tx.wake_after(Duration::from_secs_f64(0.2 - t));
+            return false;
+        }
+        if t < 1.2 {
+            if !matches!(self.status, HudStatus::Listening { .. }) {
+                self.status = HudStatus::Listening {
+                    started_at: Instant::now(),
+                };
+                pill_motion(tx, false);
+            }
+            let mut input = preview_wave(true);
+            input.rotate_left((t * 40.0) as usize % WAVE_BARS);
+            self.sample_wave(&input, t);
+            tx.wake_after(WAVE_FRAME);
+        } else if t < 1.8 {
+            tx.wake_after(Duration::from_secs_f64(1.8 - t));
+            if matches!(self.status, HudStatus::Transcribing) {
+                return false;
+            }
+            self.status = HudStatus::Transcribing;
+            pill_motion(tx, true);
+        } else if t < 2.6 {
+            tx.wake_after(Duration::from_secs_f64(2.6 - t));
+            if matches!(self.status, HudStatus::Success { .. }) {
+                return false;
+            }
+            self.preview_success(true);
+            pill_motion(tx, false);
+        } else {
+            self.status = HudStatus::Idle;
+            self.preview = PillPreview::Still { elapsed: 0 };
+            pill_motion(tx, true);
+        }
+        true
     }
 
     fn preview_success(&mut self, auto_pasted: bool) {
@@ -258,7 +338,11 @@ impl PillState {
                 .color(theme::text())
                 .nowrap()
         };
-        let message = row().center_y().gap(PILL_GAP).px(MESSAGE_PAD);
+        let message = row()
+            .max_w(MESSAGE_MAX_W)
+            .center_y()
+            .gap(PILL_GAP)
+            .px(MESSAGE_PAD);
         let message = match &self.status {
             HudStatus::Idle if !self.model_ready => {
                 return Some(
@@ -339,23 +423,23 @@ impl HudStatus {
     }
 }
 
-pub fn pill_poll(s: &mut PillState, _t: f64, tx: &mut Tx) -> bool {
-    if s.preview {
-        return false;
+pub fn pill_poll(s: &mut PillState, t: f64, tx: &mut Tx) -> bool {
+    match s.preview {
+        PillPreview::Motion => return s.preview_motion(tx.t(), tx),
+        PillPreview::Still { .. } => return false,
+        PillPreview::Live => {}
     }
     let mut dirty = false;
     if let HudStatus::Listening { .. } = &s.status {
         if let Some(source) = &s.wave_source {
-            s.wave_peaks = source.bars_at(Instant::now());
+            s.sample_wave(&source.bars_at(Instant::now()), t);
             dirty = true;
-            tx.wake_after(Duration::from_millis(16));
+            tx.wake_after(WAVE_FRAME);
         }
     }
     if s.status.expire_or_schedule(s.has_recovery, tx) {
         s.has_recovery = false;
-        if crate::ui::window_util::client_animations_enabled() {
-            tx.animated();
-        }
+        pill_motion(tx, true);
         dirty = true;
     }
     dirty
@@ -370,29 +454,44 @@ pub fn pill_view(s: &PillState, cx: &mut Cx<PillState>) -> El {
     let mut pill = row()
         .key("recording_overlay_pill")
         .center()
-        .motion(PILL_SPRING);
+        .origin(0.5, 1.0);
 
     let height = if let Some(inner) = s.pill_message() {
-        pill = pill.h(MESSAGE_H).max_w(MESSAGE_MAX_W).child(inner);
+        pill = pill.h(MESSAGE_H).max_w(MESSAGE_MAX_W).child(
+            inner
+                .key("pill_message")
+                // Let the shell clear the text bounds before revealing glyphs.
+                .enter_delay(theme::MESSAGE_REVEAL)
+                .transition_motion(theme::EXIT, rune::Anim::INSTANT)
+                .instant_changes(),
+        );
         MESSAGE_H
     } else if let HudStatus::Listening { started_at } = &s.status {
-        let elapsed = started_at.elapsed().as_secs();
+        let elapsed = if let PillPreview::Still { elapsed } = s.preview {
+            elapsed
+        } else {
+            started_at.elapsed().as_secs()
+        };
         let limit = voice_stt_desktop::stt::MAX_TAKE_SECONDS as u64;
         let limit_left =
             (elapsed >= limit.saturating_sub(10)).then(|| limit.saturating_sub(elapsed));
         let width = if limit_left.is_some() {
-            LIVE_W + 30.0
+            LIVE_W + LIMIT_SLOT + theme::GAP_TIGHT
         } else {
             LIVE_W
         };
-        pill = pill
-            .size(width, LIVE_H)
-            .child(render_live_wave(&s.wave_peaks, limit_left));
+        pill = pill.size(width, LIVE_H).child(render_live_wave(
+            &s.wave_peaks,
+            limit_left,
+            cx.is_reduced_motion(),
+        ));
         LIVE_H
     } else if matches!(s.status, HudStatus::Transcribing) {
-        pill = pill
-            .size(FINISHING.0, FINISHING.1)
-            .child(controls::pulsing_dots(theme::text()));
+        pill = pill.size(FINISHING.0, FINISHING.1).child(
+            controls::pulsing_dots(theme::text())
+                .key("transcribing")
+                .transition_motion(theme::ENTER, theme::EXIT),
+        );
         FINISHING.1
     } else {
         let (width, height) = if hover_tip { REST_HOVER } else { REST };
@@ -408,67 +507,102 @@ pub fn pill_view(s: &PillState, cx: &mut Cx<PillState>) -> El {
     }
 
     if let Some((label, _)) = s.pill_action() {
-        pill = pill
-            .role("button")
-            .label(label)
-            .cursor(Cursor::Pointer)
-            .on_press(|s: &mut PillState, _tx: &mut Tx| {
+        pill = controls::pressable(
+            pill.role("button").label(label).press_fill(theme::raised()),
+            |s: &mut PillState, _tx: &mut Tx| {
                 if let Some((_, command)) = s.pill_action() {
                     s.send(command);
                 }
-            });
+            },
+        );
         if !at_rest {
-            pill = pill
-                .hover_border(theme::edge_strong())
-                .press_fill(theme::raised());
+            pill = pill.hover_border(theme::edge_strong());
         }
     }
 
-    let mut zone = col()
-        .key("pill_zone")
-        .items_center()
-        .gap(TIP_GAP)
-        .padding(HIT_PAD)
-        .hit()
-        .on_hover_change(|s: &mut PillState, inside: bool, tx: &mut Tx| {
-            if !s.preview && s.pill_hovered != inside {
-                s.pill_hovered = inside;
-                if crate::ui::window_util::client_animations_enabled() {
-                    tx.animated();
-                }
-            }
-        });
-
-    if hover_tip {
-        zone = zone.child(render_rest_tip(s));
-    }
-    zone = zone.child(pill);
-
-    col()
+    // Mount the bridge outside the resizing zone. Otherwise the zone
+    // carries its new child sideways as it grows to fit the shortcut.
+    let mut root = col()
         .key("pill_root")
         .w_full()
         .h_full()
         .items_center()
-        .justify_end()
-        .child(zone)
+        .justify_end();
+    let zone = col()
+        .key("pill_zone")
+        .padding(HIT_PAD)
+        .hit()
+        .hover_delays(
+            if hover_tip { Duration::ZERO } else { TIP_DELAY },
+            Duration::ZERO,
+        )
+        .on_hover_change(pill_hover)
+        .child(pill);
+
+    if hover_tip {
+        // Bridge the gap all the way down to the pill for diagonal travel.
+        let bridge = col()
+            .key("tip_bridge")
+            .hit()
+            .on_hover_change(pill_hover)
+            .padding(HIT_PAD)
+            .pb(HIT_PAD + REST_HOVER.1 + TIP_GAP)
+            .child(render_rest_tip(s));
+        root = root.child(
+            col()
+                .key("tip_anchor")
+                .w_full()
+                .items_center()
+                .pin(Some(0.0), None, Some(0.0), Some(0.0))
+                .origin(0.5, 1.0)
+                .transition(Transition::scale(theme::ENTRY_SCALE))
+                .transition_motion(theme::ENTER, theme::EXIT)
+                .child(bridge),
+        );
+    }
+    root.child(zone)
 }
 
-fn render_live_wave(peaks: &[f32; WAVE_BARS], limit_left: Option<u64>) -> El {
+fn pill_hover(s: &mut PillState, inside: bool, tx: &mut Tx) {
+    if !s.model_ready || !matches!(s.status, HudStatus::Idle) {
+        return;
+    }
+    let over = inside || tx.is_hovered("tip_bridge") || tx.is_hovered("pill_zone");
+    if s.pill_hovered != over {
+        s.pill_hovered = over;
+        pill_motion(tx, !over);
+    }
+}
+
+fn render_live_wave(peaks: &[f32; LIVE_BARS], limit_left: Option<u64>, reduced: bool) -> El {
     let mut wave = row().center_y().gap(LIVE_BAR_GAP).h(LIVE_BAR_MAX);
-    for (idx, peak) in live_peaks(peaks).into_iter().enumerate() {
-        let h = LIVE_BAR_MIN + (LIVE_BAR_MAX - LIVE_BAR_MIN) * peak;
+    for (idx, &peak) in peaks.iter().enumerate() {
+        // Keep the microphone level visible without movement under Reduce Motion.
+        let h = if reduced {
+            LIVE_BAR_MIN + 4.0
+        } else {
+            LIVE_BAR_MIN + (LIVE_BAR_MAX - LIVE_BAR_MIN) * peak
+        };
         wave = wave.child(
             el().key(format!("wave_bar_{idx}"))
                 .size(LIVE_BAR_W, h)
                 .radius(LIVE_BAR_W / 2.0)
                 .fill(theme::text())
-                .opacity(0.7 + 0.3 * peak),
+                .opacity(if reduced {
+                    0.4 + 0.6 * peak
+                } else {
+                    0.7 + 0.3 * peak
+                }),
         );
     }
 
     let mut container = row()
+        .key("live_wave")
+        .enter_delay(theme::WAVE_REVEAL)
+        .instant_changes()
+        .transition_motion(theme::ENTER, theme::EXIT)
         .center_y()
-        .gap(6.0)
+        .gap(theme::GAP_TIGHT)
         .child(
             el().key("live_orb")
                 .size(LIVE_ORB, LIVE_ORB)
@@ -479,10 +613,12 @@ fn render_live_wave(peaks: &[f32; WAVE_BARS], limit_left: Option<u64>) -> El {
 
     if let Some(left) = limit_left {
         container = container.child(
-            text(format!("{left}s"))
-                .font(theme::PILL_LIMIT)
-                .color(theme::danger())
-                .nowrap(),
+            row().w(LIMIT_SLOT).center().child(
+                text(format!("{left}s"))
+                    .font(theme::PILL_LIMIT)
+                    .color(theme::danger())
+                    .nowrap(),
+            ),
         );
     }
 
@@ -490,24 +626,25 @@ fn render_live_wave(peaks: &[f32; WAVE_BARS], limit_left: Option<u64>) -> El {
 }
 
 fn render_rest_tip(s: &PillState) -> El {
-    let mut gear = row()
-        .key("open_settings_btn")
-        .role("button")
-        .label("Open settings")
-        .ml(2.0)
-        .size(22.0, 22.0)
-        .center()
-        .radius(11.0)
-        .cursor(Cursor::Pointer)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(theme::chip())
-        .press_fill(theme::pressed())
-        .motion(motion::SNAPPY)
-        .on_press(|s: &mut PillState, _tx: &mut Tx| {
+    let mut gear = controls::pressable(
+        row()
+            .key("open_settings_btn")
+            .role("button")
+            .label("Open settings")
+            .ml(2.0)
+            .size(22.0, 22.0)
+            .center()
+            .radius(11.0)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(theme::chip())
+            .press_fill(theme::pressed()),
+        |s: &mut PillState, tx: &mut Tx| {
+            pill_motion(tx, true);
             s.pill_hovered = false;
             s.send(CoordEvent::OpenSettings);
-        })
-        .child(icon(&controls::ICON_SETTINGS, 12.0).color(theme::soft()));
+        },
+    )
+    .child(icon(&controls::ICON_SETTINGS, 12.0).color(theme::soft()));
 
     if s.update_available {
         gear = gear.child(
@@ -1377,15 +1514,18 @@ impl PanelState {
         let has_recovery = self.has_recovery();
         let update_available = matches!(self.last_update, UpdatePhase::Available(_));
         move |p, tx| {
-            if matches!(status, HudStatus::Listening { .. }) {
+            if !model_ready || !matches!(status, HudStatus::Idle) {
                 p.pill_hovered = false;
+            }
+            if matches!(status, HudStatus::Listening { .. }) {
                 if wave.is_some() {
                     p.wave_source = wave;
                 }
-                tx.wake_after(Duration::from_millis(16));
+                tx.wake_after(WAVE_FRAME);
             } else {
                 p.wave_source = None;
-                p.wave_peaks = [0.0; WAVE_BARS];
+                p.wave_peaks = [0.0; LIVE_BARS];
+                p.wave_time = None;
             }
             p.status = status;
             p.model_ready = model_ready;
@@ -1394,9 +1534,10 @@ impl PanelState {
             if p.status.expire_or_schedule(has_recovery, tx) {
                 p.has_recovery = false;
             }
-            if crate::ui::window_util::client_animations_enabled() {
-                tx.animated();
-            }
+            pill_motion(
+                tx,
+                matches!(p.status, HudStatus::Idle | HudStatus::Transcribing),
+            );
         }
     }
 
@@ -1499,6 +1640,7 @@ pub fn panel_poll(s: &mut PanelState, _t: f64, tx: &mut Tx) -> bool {
 pub fn panel_on_key_capture(s: &mut PanelState, ev: &KeyEvent, tx: &mut Tx) -> bool {
     #[cfg(target_os = "linux")]
     if s.hotkey_capturing && ev.key != Key::Escape {
+        tx.instant();
         match hotkey::gnome::GnomeShortcut::from_rune_key(ev) {
             hotkey::gnome::KeyCapture::ModifierOnly => {}
             hotkey::gnome::KeyCapture::Valid(binding) => {
@@ -1513,6 +1655,7 @@ pub fn panel_on_key_capture(s: &mut PanelState, ev: &KeyEvent, tx: &mut Tx) -> b
     }
 
     if ev.key == Key::Escape {
+        tx.instant();
         if s.hotkey_capturing {
             s.toggle_hotkey_capture();
         } else if s.clear_history_pending {
@@ -1623,7 +1766,10 @@ pub fn panel_view(s: &PanelState, cx: &mut Cx<PanelState>) -> El {
                         s.send(CoordEvent::RetryMicrophone);
                         hotkey::wake_loop();
                     },
-                    |s: &mut PanelState, _| s.dismiss_recovery(),
+                    |s: &mut PanelState, tx| {
+                        tx.instant();
+                        s.dismiss_recovery();
+                    },
                 )),
         );
     }
@@ -1658,7 +1804,7 @@ fn render_stats_tab(s: &PanelState) -> El {
         .min_h(28.0)
         .center_y()
         .justify_between()
-        .px(HISTORY_INSET)
+        .px(theme::CONTENT_INSET)
         .child(controls::group_label("Recent"));
 
     if has_recents && !s.clear_history_pending {
@@ -1685,7 +1831,7 @@ fn render_stats_tab(s: &PanelState) -> El {
                 .w_full()
                 .center()
                 .gap(6.0)
-                .px(12.0)
+                .px(theme::CONTENT_INSET)
                 .py(32.0)
                 .child(
                     text("No transcriptions yet")
@@ -1724,7 +1870,9 @@ fn render_stats_tab(s: &PanelState) -> El {
             let copy_slot = if is_copied {
                 el().child(copy_btn)
             } else {
-                el().group_opacity(0.5, 1.0).child(copy_btn)
+                el().group_opacity(0.7, 1.0)
+                    .group_motion(theme::PRESS, theme::EXIT)
+                    .child(copy_btn)
             };
 
             let mut body_text = text(item.text.as_str())
@@ -1741,10 +1889,10 @@ fn render_stats_tab(s: &PanelState) -> El {
                 .key(format!("history_row:{}", item.timestamp))
                 .w_full()
                 .gap(4.0)
-                .px(HISTORY_ROW_PADDING)
+                .px(theme::CONTENT_INSET)
                 .py(10.0)
                 .radius(theme::R_CHIP)
-                .border(HISTORY_ROW_BORDER, Color::TRANSPARENT)
+                .border(1.0, Color::TRANSPARENT)
                 .hover_group()
                 .child(
                     row()
@@ -1766,25 +1914,25 @@ fn render_stats_tab(s: &PanelState) -> El {
 
             if can_expand {
                 let expand_key = item.timestamp.clone();
-                card = card
-                    .focusable(true)
-                    .cursor(Cursor::Pointer)
-                    .fill(Color::TRANSPARENT)
-                    .hover_fill(theme::hover())
-                    .press_fill(theme::pressed())
-                    .motion(motion::SNAPPY)
-                    .on_press(move |s: &mut PanelState, _tx: &mut Tx| {
+                card = controls::pressable(
+                    card.focusable(true)
+                        .fill(Color::TRANSPARENT)
+                        .hover_fill(theme::hover())
+                        .press_fill(theme::pressed()),
+                    move |s: &mut PanelState, tx: &mut Tx| {
+                        tx.instant();
                         s.toggle_history_preview(&expand_key);
+                    },
+                )
+                .child(
+                    text(if expanded {
+                        "Collapse text"
+                    } else {
+                        "Expand text"
                     })
-                    .child(
-                        text(if expanded {
-                            "Collapse text"
-                        } else {
-                            "Expand text"
-                        })
-                        .font(theme::CAPTION)
-                        .color(theme::muted()),
-                    );
+                    .font(theme::CAPTION)
+                    .color(theme::muted()),
+                );
             }
 
             list = list.child(card);
@@ -1804,9 +1952,11 @@ fn render_stats_tab(s: &PanelState) -> El {
         page = page.child(
             col()
                 .key("clear_history_confirm")
+                .transition(Transition::scale(theme::ENTRY_SCALE))
+                .transition_motion(theme::ENTER, theme::EXIT)
                 .w_full()
                 .gap(8.0)
-                .px(HISTORY_INSET)
+                .px(theme::CONTENT_INSET)
                 .py(12.0)
                 .radius(theme::R_SECTION)
                 .fill(theme::well())
@@ -1823,12 +1973,18 @@ fn render_stats_tab(s: &PanelState) -> El {
                         .child(controls::ghost_button(
                             "cancel_clear",
                             "Cancel",
-                            |s: &mut PanelState, _| s.clear_history_pending = false,
+                            |s: &mut PanelState, tx| {
+                                tx.instant();
+                                s.clear_history_pending = false;
+                            },
                         ))
                         .child(controls::danger_button(
                             "confirm_clear",
                             "Clear",
-                            |s: &mut PanelState, _| s.clear_recents(),
+                            |s: &mut PanelState, tx| {
+                                tx.instant();
+                                s.clear_recents();
+                            },
                         )),
                 ),
         );
@@ -1859,6 +2015,7 @@ fn render_settings_tab(s: &PanelState) -> El {
             "Tap to toggle. Hold to talk."
         };
         let hotkey_control = row()
+            .instant_changes()
             .center_y()
             .gap(8.0)
             .child(if capturing {
@@ -2020,7 +2177,7 @@ fn render_settings_tab(s: &PanelState) -> El {
         } else {
             "Not downloaded".to_string()
         };
-        let mut mark = row().size(20.0, 20.0).center();
+        let mut mark = row().size(theme::TRAILING_SLOT, 20.0).center();
         if selected {
             mark = mark.child(icon(&controls::ICON_CHECK, 14.0).color(theme::accent()));
         }
@@ -2442,13 +2599,11 @@ macro_rules! scenes {
 
 pub const PILL_SCENES: &[SceneEntry<PillState>] = scenes!(s;
     "bubble.idle" => (),
+    "bubble.motion" => s.preview = PillPreview::Motion,
     "bubble.hover" => s.pill_hovered = true,
     "bubble.listening.quiet" => s.preview_listening(12, false),
     "bubble.listening.loud" => s.preview_listening(12, true),
-    "bubble.transcribing" => {
-        s.status = HudStatus::Transcribing;
-        s.wave_peaks = [0.08; WAVE_BARS];
-    },
+    "bubble.transcribing" => s.status = HudStatus::Transcribing,
     "bubble.success.copied" => s.preview_success(false),
     "bubble.success.pasted" => s.preview_success(true),
     "bubble.error" => s.preview_error("Microphone was disconnected"),
@@ -2896,22 +3051,120 @@ mod tests {
         rt.frame(0.0);
         assert!(rt.find("rest_tip").is_none());
 
+        rt.pointer_move(30.0, 25.0);
+        rt.frame(0.25);
+        assert!(!rt.state.pill_hovered, "transparent area is click-through");
+
         // Hovering the resting pill reveals the shortcut tooltip and settings gear.
         let (px, py) = rt.find("recording_overlay_pill").expect("pill present");
         rt.pointer_move(px, py);
         rt.frame(0.0);
+        assert!(!rt.state.pill_hovered, "a fly-by should not open the tip");
+        rt.frame(0.2);
         assert!(rt.state.pill_hovered);
         assert!(rt.find("rest_tip").is_some());
+
+        rt.frame(0.3);
+        rt.pointer_move(245.0, 73.0);
+        rt.frame(0.05);
+        assert!(rt.state.pill_hovered, "diagonal path to the gear");
+        rt.pointer_move(px, py);
+        rt.frame(0.05);
+        assert!(rt.state.pill_hovered, "path back to the pill");
 
         // Clicking the resting pill starts dictation.
         rt.click("recording_overlay_pill");
         assert!(matches!(rx.try_recv(), Ok(CoordEvent::StartDictation)));
 
         // Clicking the gear opens Settings.
-        rt.state.pill_hovered = true;
-        rt.frame(0.0);
         rt.click("open_settings_btn");
         assert!(matches!(rx.try_recv(), Ok(CoordEvent::OpenSettings)));
+    }
+
+    #[test]
+    fn meter_is_symmetric_and_release_is_slower_than_attack() {
+        let full = super::live_peaks(&[1.0; super::WAVE_BARS]);
+        let middle = super::LIVE_BARS / 2;
+        assert_eq!(full[middle], 1.0);
+        assert!(full[..=middle].windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(full.iter().eq(full.iter().rev()));
+
+        let quiet = [0.0; super::LIVE_BARS];
+        let mut bars = quiet;
+        super::follow_wave(&mut bars, full, 0.016);
+        let peak = bars[middle];
+        assert!(peak > 0.7 && peak < 1.0);
+        super::follow_wave(&mut bars, quiet, 0.016);
+        assert!(bars[middle] > peak * 0.7 && bars[middle] < peak);
+        let mut halves = quiet;
+        super::follow_wave(&mut halves, full, 0.008);
+        super::follow_wave(&mut halves, full, 0.008);
+        assert!((halves[middle] - peak).abs() < 0.0001);
+    }
+
+    #[test]
+    fn adjacent_help_targets_share_the_initial_delay() {
+        let mut rt = panel_runtime(test_panel(None));
+        rt.frame(0.0);
+        let (x, y) = rt.find("clear_recents_btn").unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.0);
+        rt.frame(0.2);
+        assert!(rt.help_tooltip().is_none());
+        rt.frame(0.25);
+        assert_eq!(rt.help_tooltip().unwrap().0, "Clear history");
+        let key = format!("history_copy:{}", rt.state.stats.history[0].timestamp);
+        let (x, y) = rt.find(&key).unwrap();
+        rt.pointer_move(x, y);
+        rt.frame(0.016);
+        assert_eq!(rt.help_tooltip().unwrap().0, "Copy");
+    }
+
+    #[test]
+    fn pill_and_panel_sleep_after_hover_and_in_reduced_motion() {
+        let mut panel = panel_runtime(test_panel(None));
+        panel.state.preview = false;
+        panel.poll = Some(panel_poll);
+        panel.frame(0.0);
+        assert!(!panel.animating() && panel.next_wake().is_none());
+        let pill = PillState::new(vec![], true, false, None);
+        let mut rt = Runtime::new(pill, pill_view, PILL_SURFACE_SIZE, Env::new(true, 1.0));
+        rt.poll = Some(pill_poll);
+        rt.frame(0.0);
+        assert!(!rt.animating() && rt.next_wake().is_none());
+        rt.pointer_move(198.0, 84.0);
+        rt.frame(0.0);
+        rt.frame(0.18);
+        assert!(rt.state.pill_hovered);
+        rt.pointer_move(30.0, 25.0);
+        rt.frame(0.0);
+        assert!(!rt.state.pill_hovered);
+        rt.frame(0.5);
+        assert!(!rt.animating() && rt.next_wake().is_none());
+        rt.set_system_reduced_motion(true);
+        rt.update(|s, _| s.status = HudStatus::Transcribing);
+        rt.frame(0.5);
+        assert!(!rt.animating() && rt.next_wake().is_none());
+    }
+
+    #[test]
+    fn preview_take_finishes_and_stops_scheduling_frames() {
+        let mut pill = PillState::new(vec![], true, true, None);
+        pill.preview = super::PillPreview::Motion;
+        let mut rt = Runtime::new(pill, pill_view, PILL_SURFACE_SIZE, Env::new(true, 1.0));
+        rt.poll = Some(pill_poll);
+        rt.frame(0.0);
+        for frame in 1..=200 {
+            rt.frame(1.0 / 60.0);
+            match frame {
+                30 => assert!(matches!(rt.state.status, HudStatus::Listening { .. })),
+                90 => assert!(matches!(rt.state.status, HudStatus::Transcribing)),
+                132 => assert!(matches!(rt.state.status, HudStatus::Success { .. })),
+                200 => assert!(matches!(rt.state.status, HudStatus::Idle)),
+                _ => {}
+            }
+        }
+        assert!(!rt.animating() && rt.next_wake().is_none());
     }
 
     #[test]

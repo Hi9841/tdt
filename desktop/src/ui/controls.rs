@@ -1,11 +1,8 @@
 //! Reusable Rune controls styled to TDT's dark theme.
 
 use crate::ui::theme;
-use rune::tok::motion;
-use rune::{col, el, icon, row, text, Color, Cursor, Cycle, DotCycle, DotCycleDot, El, Icon, Tx};
+use rune::{col, el, icon, row, text, Beat, Color, Cursor, El, Icon, Sequence, Tx};
 
-pub const ROW_PAD_X: f32 = 8.0;
-const CARD_PAD: f32 = 4.0;
 const BUTTON_HEIGHT: f32 = 28.0;
 
 pub static ICON_SETTINGS: Icon = Icon {
@@ -80,62 +77,26 @@ pub static ICON_ALERT_CIRCLE: Icon = Icon {
     body: r#"<circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M12 8v4M12 16h.01" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-const PULSE_STOPS: &[(f32, f32)] = &[(0.0, 0.3), (0.25, 0.8), (0.5, 1.0), (0.75, 0.8), (1.0, 0.3)];
-
-const THREE_DOTS: &[DotCycleDot] = &[
-    DotCycleDot {
-        x: 0.0,
-        y: 6.0,
-        size: 3.0,
-        radius: 1.5,
-        still: 0.7,
-        cycle: Some(Cycle {
-            period: 0.9,
-            phase: 0.0,
-            stops: PULSE_STOPS,
-            still: 0.7,
-            fps: 30.0,
-        }),
-    },
-    DotCycleDot {
-        x: 6.0,
-        y: 6.0,
-        size: 3.0,
-        radius: 1.5,
-        still: 0.7,
-        cycle: Some(Cycle {
-            period: 0.9,
-            phase: 0.18,
-            stops: PULSE_STOPS,
-            still: 0.7,
-            fps: 30.0,
-        }),
-    },
-    DotCycleDot {
-        x: 12.0,
-        y: 6.0,
-        size: 3.0,
-        radius: 1.5,
-        still: 0.7,
-        cycle: Some(Cycle {
-            period: 0.9,
-            phase: 0.36,
-            stops: PULSE_STOPS,
-            still: 0.7,
-            fps: 30.0,
-        }),
-    },
-];
-
-/// Three pulsing dots used in the transcribing pill and loading buttons.
+/// Use the render clock so the same frame is reproducible in a capture.
+/// Rune samples the three tracks without a poll and holds the first pose
+/// under Reduce Motion.
 pub fn pulsing_dots(color: Color) -> El {
-    el().size(15.0, 15.0).dot_cycle(DotCycle {
-        view: 15.0,
-        color,
-        fps: 30.0,
-        dots: THREE_DOTS,
-        essential: false,
-    })
+    const PULSE: &[Beat] = &[
+        Beat::new(0.0).opacity(0.55),
+        Beat::new(0.12).easing(theme::EASE_OUT),
+        Beat::new(0.36).opacity(0.35).easing(theme::EASE_IN_OUT),
+        Beat::new(0.54).opacity(0.55).easing(theme::EASE_IN_OUT),
+    ];
+    let mut dots = row().size(15.0, 12.0).gap(3.0).center();
+    for delay in [0.0, 0.18, 0.36] {
+        dots = dots.child(
+            el().size(3.0, 3.0)
+                .radius(1.5)
+                .fill(color)
+                .sequence(Sequence::new(PULSE).delay(delay).repeating()),
+        );
+    }
+    dots
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,6 +112,24 @@ pub enum Severity {
     Info,
     Success,
     Danger,
+}
+
+/// Pointer feedback stays on the hit target. Keyboard and accessibility
+/// activations apply the resulting state in the same frame.
+pub fn pressable<S: 'static>(control: El, action: impl Fn(&mut S, &mut Tx) + 'static) -> El {
+    control
+        .cursor(Cursor::Pointer)
+        .press_scale(0.97)
+        .press_motion(theme::PRESS, theme::EXIT)
+        .hover_motion(theme::EXIT, theme::EXIT)
+        .on_press(move |s: &mut S, tx: &mut Tx| {
+            if tx.press_clicks() == 0 {
+                tx.instant();
+            } else {
+                tx.motion_curve(theme::ENTER);
+            }
+            action(s, tx);
+        })
 }
 
 pub fn button<S: 'static>(
@@ -202,8 +181,7 @@ pub fn button<S: 'static>(
         .gap(6.0)
         .center()
         .radius(BUTTON_HEIGHT / 2.0)
-        .fill(fill)
-        .motion(motion::SNAPPY);
+        .fill(fill);
 
     if let Some(border_color) = border {
         btn = btn.border(1.0, border_color);
@@ -215,14 +193,14 @@ pub fn button<S: 'static>(
     btn = btn.child(text(label_str).font(theme::LABEL_SM).color(ink));
 
     if disabled {
-        btn.opacity(0.45).disabled(true)
+        btn.opacity(if loading { 0.7 } else { 0.45 }).disabled(true)
     } else {
-        btn.focusable(true)
-            .cursor(Cursor::Pointer)
-            .hover_fill(hover_fill)
-            .press_fill(press_fill)
-            .press_scale(0.97)
-            .on_press(on_press)
+        pressable(
+            btn.focusable(true)
+                .hover_fill(hover_fill)
+                .press_fill(press_fill),
+            on_press,
+        )
     }
 }
 
@@ -257,26 +235,25 @@ pub fn icon_button<S: 'static>(
     ink: Color,
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
-    row()
-        .key(key)
-        .role("button")
-        .label(tip)
-        .help(tip)
-        .size(BUTTON_HEIGHT, BUTTON_HEIGHT)
-        .center()
-        .radius(BUTTON_HEIGHT / 2.0)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(theme::hover())
-        .press_fill(theme::pressed())
-        .press_scale(0.94)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .motion(motion::SNAPPY)
-        .on_press(on_press)
-        .child(icon(glyph, 14.0).color(ink))
+    pressable(
+        row()
+            .key(key)
+            .role("button")
+            .label(tip)
+            .help(tip)
+            .size(BUTTON_HEIGHT, BUTTON_HEIGHT)
+            .center()
+            .radius(BUTTON_HEIGHT / 2.0)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(theme::hover())
+            .press_fill(theme::pressed())
+            .focusable(true),
+        on_press,
+    )
+    .child(icon(glyph, 14.0).color(ink))
 }
 
-/// Visual switch track and sliding spring knob.
+/// Visual switch track and sliding knob.
 pub fn switch_visual(key: &str, on: bool) -> El {
     let knob = el()
         .key(format!("{key}/knob"))
@@ -284,16 +261,15 @@ pub fn switch_visual(key: &str, on: bool) -> El {
         .radius(8.0)
         .fill(theme::text())
         .absolute(if on { 18.0 } else { 2.0 }, 2.0)
-        .motion(motion::SNAPPY);
+        .frame_motion(theme::SLIDE);
     el().key(format!("{key}/track"))
-        .size(36.0, 20.0)
+        .size(theme::TRAILING_SLOT, 20.0)
         .radius(10.0)
         .fill(if on {
             theme::accent()
         } else {
             theme::edge_strong()
         })
-        .motion(motion::SNAPPY)
         .child(knob)
 }
 
@@ -318,19 +294,23 @@ pub fn segmented_tabs<S: 'static>(
     for (idx, &(seg_key, label)) in labels.iter().enumerate() {
         let active = idx == active_index;
         let handler = on_select.clone();
-        let mut tab = row()
-            .key(format!("{key}/{seg_key}"))
-            .role("tab")
-            .label(label)
-            .checked(active)
-            .focusable(true)
-            .cursor(Cursor::Pointer)
-            .h(BUTTON_HEIGHT - 4.0)
-            .px(12.0)
-            .center()
-            .radius((BUTTON_HEIGHT - 4.0) / 2.0)
-            .motion(motion::SNAPPY)
-            .on_press(move |s: &mut S, tx: &mut Tx| handler(s, idx, tx));
+        let mut tab = pressable(
+            row()
+                .key(format!("{key}/{seg_key}"))
+                .role("tab")
+                .label(label)
+                .checked(active)
+                .focusable(true)
+                .h(BUTTON_HEIGHT - 4.0)
+                .px(12.0)
+                .center()
+                .radius((BUTTON_HEIGHT - 4.0) / 2.0)
+                .press_fill(theme::pressed()),
+            move |s: &mut S, tx: &mut Tx| {
+                tx.instant();
+                handler(s, idx, tx)
+            },
+        );
 
         if active {
             tab = tab
@@ -341,7 +321,6 @@ pub fn segmented_tabs<S: 'static>(
             tab = tab
                 .fill(Color::TRANSPARENT)
                 .hover_fill(theme::hover())
-                .press_fill(theme::pressed())
                 .child(text(label).font(theme::LABEL_SM).color(theme::muted()));
         }
         track = track.child(tab);
@@ -369,7 +348,7 @@ pub fn progress_bar(key: &'static str, done: u64, total: u64) -> El {
                 .h_full()
                 .radius(3.0)
                 .fill(theme::accent())
-                .motion(motion::SNAPPY),
+                .frame_motion(theme::PRESS),
         )
 }
 
@@ -383,7 +362,7 @@ pub fn inline_message(severity: Severity, message: impl Into<String>) -> El {
         .w_full()
         .items_start()
         .gap(8.0)
-        .px(10.0)
+        .px(theme::CONTENT_INSET)
         .py(8.0)
         .radius(theme::R_CHIP)
         .fill(accent.alpha(0.10))
@@ -435,7 +414,7 @@ pub fn recovery_alert<S: 'static>(
         .role("alert")
         .w_full()
         .gap(6.0)
-        .px(10.0)
+        .px(theme::CONTENT_INSET)
         .py(8.0)
         .radius(theme::R_SECTION)
         .fill(accent.alpha(0.10))
@@ -462,7 +441,7 @@ pub fn recovery_alert<S: 'static>(
 
 /// Content on a section card that is not a row, aligned with the row text.
 pub fn inset(child: El) -> El {
-    el().w_full().px(ROW_PAD_X).py(4.0).child(child)
+    el().w_full().px(theme::ROW_PAD_X).py(4.0).child(child)
 }
 
 pub fn group_label(title: impl Into<String>) -> El {
@@ -507,7 +486,7 @@ impl Section {
     pub fn build(self) -> El {
         let mut card = col()
             .w_full()
-            .padding(CARD_PAD)
+            .padding(theme::CARD_PAD)
             .radius(theme::R_SECTION)
             .fill(theme::raised())
             .border(1.0, theme::edge());
@@ -517,7 +496,7 @@ impl Section {
                 card = card.child(
                     el().w_full()
                         .h(1.0)
-                        .px(ROW_PAD_X)
+                        .px(theme::ROW_PAD_X)
                         .my(2.0)
                         .child(el().w_full().h(1.0).fill(theme::edge())),
                 );
@@ -528,7 +507,7 @@ impl Section {
         col()
             .w_full()
             .gap(6.0)
-            .child(el().pl(CARD_PAD + ROW_PAD_X).child(group_label(self.title)))
+            .child(el().pl(theme::CONTENT_INSET).child(group_label(self.title)))
             .child(card)
     }
 }
@@ -539,7 +518,7 @@ pub fn stat_tile(label: impl Into<String>, value: impl Into<String>, glyph: &'st
         .grow(1.0)
         .min_w(0.0)
         .gap(4.0)
-        .px(10.0)
+        .px(theme::CONTENT_INSET)
         .py(8.0)
         .radius(theme::R_CHIP)
         .fill(theme::well())
@@ -572,7 +551,7 @@ pub fn line_row(title: impl Into<String>, caption: impl Into<String>, trailing: 
         .center_y()
         .justify_between()
         .gap(12.0)
-        .px(ROW_PAD_X)
+        .px(theme::ROW_PAD_X)
         .py(8.0)
         .radius(theme::R_CHIP)
         .child(
@@ -607,17 +586,17 @@ pub fn clickable_row<S: 'static>(
     on_press: impl Fn(&mut S, &mut Tx) + 'static,
 ) -> El {
     let title_str = title.into();
-    line_row(title_str.clone(), caption, trailing)
-        .key(key)
-        .role("button")
-        .label(title_str)
-        .focusable(true)
-        .cursor(Cursor::Pointer)
-        .fill(Color::TRANSPARENT)
-        .hover_fill(theme::hover())
-        .press_fill(theme::pressed())
-        .motion(motion::SNAPPY)
-        .on_press(on_press)
+    pressable(
+        line_row(title_str.clone(), caption, trailing)
+            .key(key)
+            .role("button")
+            .label(title_str)
+            .focusable(true)
+            .fill(Color::TRANSPARENT)
+            .hover_fill(theme::hover())
+            .press_fill(theme::pressed()),
+        on_press,
+    )
 }
 
 /// Whole-row switch setting: clicking anywhere on the row toggles the switch.
