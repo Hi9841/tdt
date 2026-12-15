@@ -1,16 +1,26 @@
 //! Frozen UI states for visual capture. Active only when `TDT_PREVIEW_STATE` is set.
 
 use crate::config::{AppStats, HistoryItem};
-use crate::update::{Release, UpdatePhase};
 
-pub fn is_active() -> bool {
-    requested().is_some()
-}
-
-/// Native tray verification still uses isolated config, audio, and hotkeys.
-#[cfg(any(windows, target_os = "macos"))]
-pub fn wants_tray() -> bool {
-    is_active() && std::env::var_os("TDT_PREVIEW_TRAY").is_some()
+/// True when invoked with Rune's headless rendering/inspection CLI flags.
+pub fn is_headless_cli() -> bool {
+    std::env::args().any(|arg| {
+        matches!(
+            arg.as_str(),
+            "--snap"
+                | "--tree"
+                | "--script"
+                | "--list-scenes"
+                | "--list-windows"
+                | "--trace"
+                | "--strip"
+                | "--video"
+                | "--html"
+                | "--desktop"
+                | "--frames"
+                | "--first-pixels"
+        )
+    })
 }
 
 pub fn requested() -> Option<String> {
@@ -18,92 +28,6 @@ pub fn requested() -> Option<String> {
         .ok()
         .map(|value| value.trim().to_string())
         .filter(|value| !value.is_empty())
-}
-
-pub fn wants_panel() -> bool {
-    requested().is_some_and(|value| value.starts_with("panel."))
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Spec {
-    BubbleIdle,
-    BubbleHover,
-    BubbleListening { loud: bool },
-    BubbleTranscribing,
-    BubbleSuccess { pasted: bool },
-    BubbleError,
-    BubbleSetup,
-    BubbleNoSpeech,
-    BubbleCopyFailed,
-    BubblePasteFallback,
-    BubbleLimit,
-    PanelSetup,
-    PanelModelFailed,
-    PanelModelLoading,
-    PanelModelReady,
-    PanelRecovery,
-    PanelClearHistory,
-    PanelStatsEmpty,
-    PanelStatsHistory,
-    PanelStatsOverflow,
-    PanelStatsExpanded,
-    PanelStatsCopied,
-    PanelSettingsDefaults,
-    PanelSettingsAutoPasteOff,
-    PanelSettingsStartupOn,
-    PanelSettingsStartupError,
-    PanelSettingsHotkeyCapture,
-    PanelSettingsUpdateChecking,
-    PanelSettingsUpdateUpToDate,
-    PanelSettingsUpdateAvailable,
-    PanelSettingsUpdateDownloading,
-    PanelSettingsUpdateInstalling,
-    PanelSettingsUpdateFailed,
-}
-
-pub fn parse() -> Option<Spec> {
-    parse_name(requested()?.as_str())
-}
-
-pub fn parse_name(name: &str) -> Option<Spec> {
-    Some(match name {
-        "bubble.idle" => Spec::BubbleIdle,
-        "bubble.hover" => Spec::BubbleHover,
-        "bubble.listening.quiet" => Spec::BubbleListening { loud: false },
-        "bubble.listening.loud" => Spec::BubbleListening { loud: true },
-        "bubble.transcribing" => Spec::BubbleTranscribing,
-        "bubble.success.copied" => Spec::BubbleSuccess { pasted: false },
-        "bubble.success.pasted" => Spec::BubbleSuccess { pasted: true },
-        "bubble.error" => Spec::BubbleError,
-        "bubble.setup" => Spec::BubbleSetup,
-        "bubble.no-speech" => Spec::BubbleNoSpeech,
-        "bubble.copy-failed" => Spec::BubbleCopyFailed,
-        "bubble.paste-fallback" => Spec::BubblePasteFallback,
-        "bubble.limit" => Spec::BubbleLimit,
-        "panel.setup" => Spec::PanelSetup,
-        "panel.model.failed" => Spec::PanelModelFailed,
-        "panel.model.loading" => Spec::PanelModelLoading,
-        "panel.model.ready" => Spec::PanelModelReady,
-        "panel.recovery" => Spec::PanelRecovery,
-        "panel.history.clear" => Spec::PanelClearHistory,
-        "panel.stats.empty" => Spec::PanelStatsEmpty,
-        "panel.stats.history" => Spec::PanelStatsHistory,
-        "panel.stats.overflow" => Spec::PanelStatsOverflow,
-        "panel.stats.expanded" => Spec::PanelStatsExpanded,
-        "panel.stats.copied" => Spec::PanelStatsCopied,
-        "panel.settings.defaults" => Spec::PanelSettingsDefaults,
-        "panel.settings.autopaste.off" => Spec::PanelSettingsAutoPasteOff,
-        "panel.settings.startup.on" => Spec::PanelSettingsStartupOn,
-        "panel.settings.startup.error" => Spec::PanelSettingsStartupError,
-        "panel.settings.hotkey.capture" => Spec::PanelSettingsHotkeyCapture,
-        "panel.settings.update.checking" => Spec::PanelSettingsUpdateChecking,
-        "panel.settings.update.uptodate" => Spec::PanelSettingsUpdateUpToDate,
-        "panel.settings.update.available" => Spec::PanelSettingsUpdateAvailable,
-        "panel.settings.update.downloading" => Spec::PanelSettingsUpdateDownloading,
-        "panel.settings.update.installing" => Spec::PanelSettingsUpdateInstalling,
-        "panel.settings.update.failed" => Spec::PanelSettingsUpdateFailed,
-        _ => return None,
-    })
 }
 
 pub fn fixture_stats(count: usize) -> AppStats {
@@ -140,24 +64,4 @@ pub fn fixture_stats(count: usize) -> AppStats {
         last_latency_ms: 180,
         history,
     }
-}
-
-pub fn update_phase(spec: &Spec) -> Option<UpdatePhase> {
-    Some(match spec {
-        Spec::PanelSettingsUpdateChecking => UpdatePhase::Checking,
-        Spec::PanelSettingsUpdateUpToDate => UpdatePhase::UpToDate,
-        Spec::PanelSettingsUpdateAvailable => UpdatePhase::Available(Release::preview("0.4.1")),
-        Spec::PanelSettingsUpdateDownloading => UpdatePhase::Downloading {
-            done: 12_000_000,
-            total: 28_000_000,
-        },
-        Spec::PanelSettingsUpdateInstalling => UpdatePhase::Installing,
-        Spec::PanelSettingsUpdateFailed => UpdatePhase::Failed("Could not reach GitHub.".into()),
-        Spec::PanelSettingsDefaults
-        | Spec::PanelSettingsAutoPasteOff
-        | Spec::PanelSettingsStartupOn
-        | Spec::PanelSettingsStartupError
-        | Spec::PanelSettingsHotkeyCapture => UpdatePhase::Idle,
-        _ => return None,
-    })
 }

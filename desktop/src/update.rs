@@ -47,14 +47,7 @@ pub enum UpdatePhase {
 
 impl UpdatePhase {
     pub fn is_busy(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        if matches!(self, Self::ReadyToRestart(_)) {
-            return true;
-        }
-        matches!(
-            self,
-            Self::Checking | Self::Downloading { .. } | Self::Installing
-        )
+        self.is_loading() || matches!(self, Self::Downloading { .. })
     }
 
     pub fn is_loading(&self) -> bool {
@@ -114,14 +107,16 @@ impl Release {
         }
     }
 
-    #[cfg(any(target_os = "linux", target_os = "macos"))]
-    pub fn downloads_url(&self) -> &str {
-        &self.url
+    pub fn can_install(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.package.is_some();
+        #[cfg(not(target_os = "linux"))]
+        cfg!(windows)
     }
 
-    #[cfg(target_os = "linux")]
-    pub fn can_install(&self) -> bool {
-        self.package.is_some()
+    #[cfg(not(windows))]
+    pub fn downloads_url(&self) -> &str {
+        &self.url
     }
 }
 
@@ -368,8 +363,13 @@ fn latest_release() -> Result<Option<Release>, String> {
     let release: GitHubRelease = response
         .into_json()
         .map_err(|_| "GitHub sent an unexpected answer.".to_string())?;
+    windows_release(release, current_version())
+}
+
+#[cfg(windows)]
+fn windows_release(release: GitHubRelease, current: &str) -> Result<Option<Release>, String> {
     let version = release.tag_name.trim().trim_start_matches(['v', 'V']);
-    if !is_newer(version, current_version()) {
+    if !is_newer(version, current) {
         return Ok(None);
     }
     // A release that is still uploading has no setup yet.
@@ -390,15 +390,86 @@ fn latest_release() -> Result<Option<Release>, String> {
     }))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(not(windows))]
 fn latest_release() -> Result<Option<Release>, String> {
     let releases = fetch_releases("?per_page=100")?
         .map(|response| response.into_json::<Vec<GitHubRelease>>())
         .transpose()
         .map_err(|_| "GitHub sent an unexpected answer.")?
         .unwrap_or_default();
-    let kind = detect_linux_install_kind();
-    linux_release(releases, current_version(), std::env::consts::ARCH, &kind)
+    let arch = std::env::consts::ARCH;
+    #[cfg(target_os = "linux")]
+    return linux_release(
+        releases,
+        current_version(),
+        arch,
+        &detect_linux_install_kind(),
+    );
+    #[cfg(target_os = "macos")]
+    macos_release(releases, current_version(), arch)
+}
+
+#[cfg(any(not(windows), test))]
+impl GitHubRelease {
+    fn uploaded(&self, name: &str) -> Option<&GitHubAsset> {
+        self.assets
+            .iter()
+            .find(|a| a.name == name && a.state == "uploaded" && a.size > 0)
+    }
+}
+
+#[cfg(any(not(windows), test))]
+fn version(raw: &str) -> Option<[u64; 3]> {
+    let mut parts = raw.split('.');
+    let mut numbers = [0; 3];
+    for number in &mut numbers {
+        let part = parts.next()?;
+        if !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        *number = part.parse().ok()?;
+    }
+    parts.next().is_none().then_some(numbers)
+}
+
+#[cfg(any(not(windows), test))]
+fn newest_compatible(
+    releases: Vec<GitHubRelease>,
+    current: [u64; 3],
+    platform: &str,
+    tag_prefix: &str,
+    archive: impl Fn(&str) -> String,
+) -> Result<Option<(Release, GitHubRelease)>, String> {
+    let (latest, number, release) = releases
+        .into_iter()
+        .filter(|r| !r.draft && !r.prerelease)
+        .filter_map(|r| {
+            let tag = r.tag_name.strip_prefix(tag_prefix).unwrap_or(&r.tag_name);
+            let number = tag.trim_start_matches(['v', 'V']);
+            let parsed = version(number)?;
+            r.uploaded(&archive(number))?;
+            Some((parsed, number.to_owned(), r))
+        })
+        .max_by_key(|(parsed, ..)| *parsed)
+        .ok_or_else(|| format!("No compatible {platform} release found."))?;
+    Ok((latest > current).then(|| {
+        (
+            Release {
+                version: number,
+                url: format!(
+                    "https://github.com/{REPO}/releases/tag/{}",
+                    release.tag_name
+                ),
+                #[cfg(windows)]
+                size: 0,
+                #[cfg(windows)]
+                sha256: String::new(),
+                #[cfg(any(target_os = "linux", test))]
+                package: None,
+            },
+            release,
+        )
+    }))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -421,82 +492,23 @@ fn linux_release(
     arch: &str,
     kind: &LinuxInstallKind,
 ) -> Result<Option<Release>, String> {
-    fn version(raw: &str) -> Option<[u64; 3]> {
-        let mut parts = raw.split('.');
-        let mut numbers = [0; 3];
-        for number in &mut numbers {
-            let part = parts.next()?;
-            if !part.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            *number = part.parse().ok()?;
-        }
-        parts.next().is_none().then_some(numbers)
-    }
-
     let current = version(current).ok_or("Unexpected current TDT version.")?;
-    let (latest, release) = releases
-        .into_iter()
-        .filter(|release| !release.draft && !release.prerelease)
-        .filter_map(|release| {
-            let tag = &release.tag_name;
-            let number = tag.trim_start_matches(['v', 'V']);
-            let parsed = version(number)?;
-            let archive = format!("tdt-{number}-linux-{arch}.tar.gz");
-            let has_linux = release
-                .assets
-                .iter()
-                .any(|asset| asset.name == archive && asset.state == "uploaded" && asset.size > 0);
-            if !has_linux {
-                return None;
-            }
-            let package = linux_asset_name(number, arch, kind).and_then(|wanted| {
-                let asset = release.assets.iter().find(|asset| {
-                    asset.name == wanted && asset.state == "uploaded" && asset.size > 0
-                })?;
-                let sha256 = parse_sha256_digest(asset.digest.as_deref())?;
-                Some(LinuxPackage {
-                    url: asset.browser_download_url.clone(),
-                    size: asset.size,
-                    sha256,
-                    kind: kind.clone(),
-                })
-            });
-            Some((
-                parsed,
-                Release {
-                    version: number.to_string(),
-                    url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
-                    #[cfg(windows)]
-                    size: 0,
-                    #[cfg(windows)]
-                    sha256: String::new(),
-                    package,
-                },
-            ))
+    let Some((mut release, source)) = newest_compatible(releases, current, "Linux", "", |n| {
+        format!("tdt-{n}-linux-{arch}.tar.gz")
+    })?
+    else {
+        return Ok(None);
+    };
+    release.package = linux_asset_name(&release.version, arch, kind).and_then(|name| {
+        let asset = source.uploaded(&name)?;
+        Some(LinuxPackage {
+            url: asset.browser_download_url.clone(),
+            size: asset.size,
+            sha256: parse_sha256_digest(asset.digest.as_deref())?,
+            kind: kind.clone(),
         })
-        .max_by_key(|(number, _)| *number)
-        .ok_or("No compatible Linux release found.")?;
-    Ok((latest > current).then_some(release))
-}
-
-#[cfg(target_os = "macos")]
-fn latest_release() -> Result<Option<Release>, String> {
-    let releases = fetch_releases("?per_page=100")?
-        .map(|response| response.into_json::<Vec<GitHubRelease>>())
-        .transpose()
-        .map_err(|_| "GitHub sent an unexpected answer.")?
-        .unwrap_or_default();
-    macos_release(releases, current_version(), std::env::consts::ARCH)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn macos_arch_name(arch: &str) -> Option<&'static str> {
-    match arch {
-        "aarch64" => Some("arm64"),
-        "x86_64" => Some("x86_64"),
-        _ => None,
-    }
+    });
+    Ok(Some(release))
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -505,58 +517,16 @@ fn macos_release(
     current: &str,
     arch: &str,
 ) -> Result<Option<Release>, String> {
-    fn version(raw: &str) -> Option<[u64; 3]> {
-        let mut parts = raw.split('.');
-        let mut numbers = [0; 3];
-        for number in &mut numbers {
-            let part = parts.next()?;
-            if !part.bytes().all(|byte| byte.is_ascii_digit()) {
-                return None;
-            }
-            *number = part.parse().ok()?;
-        }
-        parts.next().is_none().then_some(numbers)
-    }
-
     let current = version(current).ok_or("Unexpected current TDT version.")?;
-    let Some(mac_arch) = macos_arch_name(arch) else {
-        return Ok(None);
+    let arch = match arch {
+        "aarch64" => "arm64",
+        "x86_64" => "x86_64",
+        _ => return Ok(None),
     };
-    let Some((latest, release)) = releases
-        .into_iter()
-        .filter(|release| !release.draft && !release.prerelease)
-        .filter_map(|release| {
-            let tag = &release.tag_name;
-            let stripped = tag.strip_prefix("macos-").unwrap_or(tag);
-            let number = stripped.trim_start_matches(['v', 'V']);
-            let parsed = version(number)?;
-            let dmg = format!("TDT-{number}-macos-{mac_arch}.dmg");
-            let has_macos = release
-                .assets
-                .iter()
-                .any(|asset| asset.name == dmg && asset.state == "uploaded" && asset.size > 0);
-            if !has_macos {
-                return None;
-            }
-            Some((
-                parsed,
-                Release {
-                    version: number.to_string(),
-                    url: format!("https://github.com/{REPO}/releases/tag/{tag}"),
-                    #[cfg(windows)]
-                    size: 0,
-                    #[cfg(windows)]
-                    sha256: String::new(),
-                    #[cfg(any(target_os = "linux", test))]
-                    package: None,
-                },
-            ))
-        })
-        .max_by_key(|(number, _)| *number)
-    else {
-        return Err("No compatible macOS release found.".into());
-    };
-    Ok((latest > current).then_some(release))
+    let latest = newest_compatible(releases, current, "macOS", "macos-", |n| {
+        format!("TDT-{n}-macos-{arch}.dmg")
+    })?;
+    Ok(latest.map(|(release, _)| release))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -875,6 +845,27 @@ mod tests {
             draft: false,
             prerelease: false,
             assets,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_upgrade_requires_a_newer_setup_with_a_checksum() {
+        let setup = || asset(ASSET, Some(&format!("sha256:{SAMPLE_SHA}")));
+        let candidate = || release("v0.9.26", vec![asset("SHA256SUMS.txt", None), setup()]);
+        let update = windows_release(candidate(), "0.9.25").unwrap().unwrap();
+        assert_eq!(update.version, "0.9.26");
+        assert_eq!(update.url, "https://example.invalid/TDT-Setup.exe");
+        assert_eq!(update.sha256, SAMPLE_SHA);
+        assert_eq!(windows_release(candidate(), "0.9.26").unwrap(), None);
+        assert_eq!(windows_release(candidate(), "0.9.27").unwrap(), None);
+        assert_eq!(
+            windows_release(release("v0.9.26", vec![]), "0.9.25").unwrap(),
+            None
+        );
+        for digest in [None, Some("sha256:bad")] {
+            let incomplete = release("v0.9.26", vec![asset(ASSET, digest)]);
+            assert!(windows_release(incomplete, "0.9.25").is_err());
         }
     }
 

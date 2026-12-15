@@ -45,7 +45,41 @@ pub enum KeyCapture {
 }
 
 impl GnomeShortcut {
-    pub fn from_gpui_keystroke(
+    pub fn from_rune_key(event: &rune::KeyEvent) -> KeyCapture {
+        use rune::Key;
+        let ctrl = event.mods.ctrl || (cfg!(not(target_os = "macos")) && event.mods.cmd);
+        let alt = event.mods.alt;
+        let shift = event.mods.shift;
+        let super_key = event.mods.logo;
+        let name: std::borrow::Cow<'_, str> = match &event.key {
+            Key::Modifier { .. } | Key::CapsLock | Key::NumLock | Key::ScrollLock => {
+                return KeyCapture::ModifierOnly;
+            }
+            Key::Command(' ') => "space".into(),
+            Key::Command(ch) => ch.to_string().into(),
+            Key::Text(s) if s == " " => "space".into(),
+            Key::Text(s) => s.as_str().into(),
+            Key::Enter => "enter".into(),
+            Key::Tab => "tab".into(),
+            Key::Backspace => "backspace".into(),
+            Key::Delete => "delete".into(),
+            Key::Insert => "insert".into(),
+            Key::Home => "home".into(),
+            Key::End => "end".into(),
+            Key::PageUp => "pageup".into(),
+            Key::PageDown => "pagedown".into(),
+            Key::Up => "up".into(),
+            Key::Down => "down".into(),
+            Key::Left => "left".into(),
+            Key::Right => "right".into(),
+            Key::Pause => "pause".into(),
+            Key::Function(n) => format!("f{n}").into(),
+            _ => return KeyCapture::Invalid,
+        };
+        Self::from_key_name(ctrl, alt, shift, super_key, &name)
+    }
+
+    pub fn from_key_name(
         ctrl: bool,
         alt: bool,
         shift: bool,
@@ -59,7 +93,7 @@ impl GnomeShortcut {
         if lower == "escape" {
             return KeyCapture::Invalid;
         }
-        let Some(keysym) = gpui_key_to_gtk_keysym(&lower) else {
+        let Some(keysym) = key_name_to_gtk_keysym(&lower) else {
             return KeyCapture::Invalid;
         };
         let binding = Self {
@@ -81,7 +115,7 @@ impl GnomeShortcut {
             return false;
         }
         let has_mod = self.ctrl || self.alt || self.shift || self.super_key;
-        has_mod || is_function_keysym(&self.keysym)
+        has_mod || function_number(&self.keysym).is_some()
     }
 
     /// Formats as a GTK accelerator string, such as `"<Control>semicolon"`.
@@ -190,167 +224,97 @@ fn is_modifier_key(lower: &str) -> bool {
     )
 }
 
-fn is_function_keysym(keysym: &str) -> bool {
-    keysym
-        .strip_prefix(['F', 'f'])
-        .and_then(|num| num.parse::<u8>().ok())
-        .is_some_and(|n| (1..=24).contains(&n))
+// Rune key name, GTK keysym, and keycap label.
+const NAMED_KEYS: &[(&str, &str, &str)] = &[
+    (";", "semicolon", ";"),
+    (":", "colon", ":"),
+    (",", "comma", ","),
+    (".", "period", "."),
+    ("<", "less", "<"),
+    (">", "greater", ">"),
+    ("/", "slash", "/"),
+    ("?", "question", "?"),
+    ("'", "apostrophe", "'"),
+    ("\"", "quotedbl", "\""),
+    ("[", "bracketleft", "["),
+    ("{", "braceleft", "{"),
+    ("]", "bracketright", "]"),
+    ("}", "braceright", "}"),
+    ("\\", "backslash", "\\"),
+    ("|", "bar", "|"),
+    ("`", "grave", "`"),
+    ("~", "asciitilde", "~"),
+    ("-", "minus", "-"),
+    ("_", "underscore", "_"),
+    ("=", "equal", "="),
+    ("+", "plus", "+"),
+    ("!", "exclam", "!"),
+    ("@", "at", "@"),
+    ("#", "numbersign", "#"),
+    ("$", "dollar", "$"),
+    ("%", "percent", "%"),
+    ("^", "asciicircum", "^"),
+    ("&", "ampersand", "&"),
+    ("*", "asterisk", "*"),
+    ("(", "parenleft", "("),
+    (")", "parenright", ")"),
+    ("space", "space", "Space"),
+    ("enter", "Return", "Enter"),
+    ("tab", "Tab", "Tab"),
+    ("backspace", "BackSpace", "Backspace"),
+    ("delete", "Delete", "Delete"),
+    ("insert", "Insert", "Insert"),
+    ("home", "Home", "Home"),
+    ("end", "End", "End"),
+    ("pageup", "Page_Up", "Page Up"),
+    ("pagedown", "Page_Down", "Page Down"),
+    ("up", "Up", "Up"),
+    ("down", "Down", "Down"),
+    ("left", "Left", "Left"),
+    ("right", "Right", "Right"),
+    ("pause", "Pause", "Pause"),
+];
+
+fn function_number(key: &str) -> Option<u8> {
+    key.strip_prefix(['F', 'f'])?
+        .parse()
+        .ok()
+        .filter(|n| (1..=24).contains(n))
 }
 
-fn gpui_key_to_gtk_keysym(lower: &str) -> Option<String> {
-    let mapped = match lower {
-        ";" => "semicolon",
-        ":" => "colon",
-        "," => "comma",
-        "." => "period",
-        "<" => "less",
-        ">" => "greater",
-        "/" => "slash",
-        "?" => "question",
-        "'" => "apostrophe",
-        "\"" => "quotedbl",
-        "[" => "bracketleft",
-        "{" => "braceleft",
-        "]" => "bracketright",
-        "}" => "braceright",
-        "\\" => "backslash",
-        "|" => "bar",
-        "`" => "grave",
-        "~" => "asciitilde",
-        "-" => "minus",
-        "_" => "underscore",
-        "=" => "equal",
-        "+" => "plus",
-        "!" => "exclam",
-        "@" => "at",
-        "#" => "numbersign",
-        "$" => "dollar",
-        "%" => "percent",
-        "^" => "asciicircum",
-        "&" => "ampersand",
-        "*" => "asterisk",
-        "(" => "parenleft",
-        ")" => "parenright",
-        "space" => "space",
-        "enter" | "return" => "Return",
-        "tab" => "Tab",
-        "backspace" => "BackSpace",
-        "delete" => "Delete",
-        "insert" => "Insert",
-        "home" => "Home",
-        "end" => "End",
-        "pageup" => "Page_Up",
-        "pagedown" => "Page_Down",
-        "up" => "Up",
-        "down" => "Down",
-        "left" => "Left",
-        "right" => "Right",
-        "pause" => "Pause",
-        other => {
-            if let Some(num) = other.strip_prefix('f') {
-                if let Ok(n) = num.parse::<u8>() {
-                    if (1..=24).contains(&n) {
-                        return Some(format!("F{n}"));
-                    }
-                }
-            }
-            let mut chars = other.chars();
-            if let (Some(ch), None) = (chars.next(), chars.next()) {
-                if ch.is_ascii_alphanumeric() {
-                    return Some(ch.to_ascii_lowercase().to_string());
-                }
-            }
-            return None;
-        }
-    };
-    Some(mapped.to_string())
+fn simple_keysym(key: &str) -> Option<String> {
+    if key.len() == 1 && key.as_bytes()[0].is_ascii_alphanumeric() {
+        return Some(key.to_ascii_lowercase());
+    }
+    function_number(key).map(|n| format!("F{n}"))
+}
+
+fn key_name_to_gtk_keysym(lower: &str) -> Option<String> {
+    let key = if lower == "return" { "enter" } else { lower };
+    simple_keysym(key).or_else(|| {
+        NAMED_KEYS
+            .iter()
+            .find(|(name, _, _)| *name == key)
+            .map(|(_, symbol, _)| symbol.to_string())
+    })
 }
 
 fn normalize_gtk_keysym(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let key = raw.trim();
+    if key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
         return None;
     }
-    if let Some(num) = trimmed.strip_prefix(['F', 'f']) {
-        if let Ok(n) = num.parse::<u8>() {
-            if (1..=24).contains(&n) {
-                return Some(format!("F{n}"));
-            }
-        }
-    }
-    let mut chars = trimmed.chars();
-    if let (Some(ch), None) = (chars.next(), chars.next()) {
-        if ch.is_ascii_alphanumeric() {
-            return Some(ch.to_ascii_lowercase().to_string());
-        }
-    }
-    if trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-    {
-        Some(trimmed.to_string())
-    } else {
-        None
-    }
+    Some(simple_keysym(key).unwrap_or_else(|| key.to_owned()))
 }
 
 fn keysym_label(keysym: &str) -> String {
-    match keysym.to_ascii_lowercase().as_str() {
-        "semicolon" => ";".into(),
-        "colon" => ":".into(),
-        "comma" => ",".into(),
-        "period" => ".".into(),
-        "less" => "<".into(),
-        "greater" => ">".into(),
-        "slash" => "/".into(),
-        "question" => "?".into(),
-        "apostrophe" => "'".into(),
-        "quotedbl" => "\"".into(),
-        "bracketleft" => "[".into(),
-        "braceleft" => "{".into(),
-        "bracketright" => "]".into(),
-        "braceright" => "}".into(),
-        "backslash" => "\\".into(),
-        "bar" => "|".into(),
-        "grave" => "`".into(),
-        "asciitilde" => "~".into(),
-        "minus" => "-".into(),
-        "underscore" => "_".into(),
-        "equal" => "=".into(),
-        "plus" => "+".into(),
-        "exclam" => "!".into(),
-        "at" => "@".into(),
-        "numbersign" => "#".into(),
-        "dollar" => "$".into(),
-        "percent" => "%".into(),
-        "asciicircum" => "^".into(),
-        "ampersand" => "&".into(),
-        "asterisk" => "*".into(),
-        "parenleft" => "(".into(),
-        "parenright" => ")".into(),
-        "space" => "Space".into(),
-        "return" => "Enter".into(),
-        "tab" => "Tab".into(),
-        "backspace" => "Backspace".into(),
-        "delete" => "Delete".into(),
-        "insert" => "Insert".into(),
-        "home" => "Home".into(),
-        "end" => "End".into(),
-        "page_up" => "Page Up".into(),
-        "page_down" => "Page Down".into(),
-        "up" => "Up".into(),
-        "down" => "Down".into(),
-        "left" => "Left".into(),
-        "right" => "Right".into(),
-        "pause" => "Pause".into(),
-        _ => {
-            if keysym.len() == 1 {
-                keysym.to_ascii_uppercase()
-            } else {
-                keysym.to_string()
-            }
-        }
+    if keysym.len() == 1 {
+        return keysym.to_ascii_uppercase();
     }
+    NAMED_KEYS
+        .iter()
+        .find(|(_, symbol, _)| symbol.eq_ignore_ascii_case(keysym))
+        .map_or_else(|| keysym.to_owned(), |(_, _, label)| label.to_string())
 }
 
 /// Formats the command executed by GNOME when the custom keybinding fires.
@@ -752,7 +716,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gpui_keystrokes_convert_to_gtk_accelerators_and_round_trip() {
+    fn keystrokes_convert_to_gtk_accelerators_and_round_trip() {
         let cases = [
             (
                 (true, false, false, false, ";"),
@@ -782,7 +746,7 @@ mod tests {
         ];
         for ((ctrl, alt, shift, super_key, key), accel, display, labels) in cases {
             let KeyCapture::Valid(shortcut) =
-                GnomeShortcut::from_gpui_keystroke(ctrl, alt, shift, super_key, key)
+                GnomeShortcut::from_key_name(ctrl, alt, shift, super_key, key)
             else {
                 panic!("expected valid shortcut for {key}");
             };
@@ -790,6 +754,32 @@ mod tests {
             assert_eq!(shortcut.display(), display);
             assert_eq!(shortcut.key_labels(), labels);
             assert_eq!(GnomeShortcut::from_gtk_accel(accel), Some(shortcut));
+        }
+    }
+
+    #[test]
+    fn rune_key_events_map_to_gnome_shortcuts() {
+        use rune::{Key, KeyEvent, Mods};
+
+        for (key, mods, accel) in [
+            (
+                Key::Command(';'),
+                Mods::CTRL | Mods::CMD,
+                "<Control>semicolon",
+            ),
+            (Key::Text(";".into()), Mods::CTRL, "<Control>semicolon"),
+            (
+                Key::Command(' '),
+                Mods::CTRL | Mods::SHIFT,
+                "<Control><Shift>space",
+            ),
+            (Key::Function(8), Mods::NONE, "F8"),
+        ] {
+            let KeyCapture::Valid(shortcut) = GnomeShortcut::from_rune_key(&KeyEvent { key, mods })
+            else {
+                panic!("expected {accel}");
+            };
+            assert_eq!(shortcut.to_gtk_accel(), accel);
         }
     }
 
@@ -804,15 +794,15 @@ mod tests {
     #[test]
     fn modifier_only_and_bare_letters_are_distinguished() {
         assert_eq!(
-            GnomeShortcut::from_gpui_keystroke(true, false, false, false, "control_l"),
+            GnomeShortcut::from_key_name(true, false, false, false, "control_l"),
             KeyCapture::ModifierOnly
         );
         assert_eq!(
-            GnomeShortcut::from_gpui_keystroke(false, false, false, false, "a"),
+            GnomeShortcut::from_key_name(false, false, false, false, "a"),
             KeyCapture::Invalid
         );
         assert_eq!(
-            GnomeShortcut::from_gpui_keystroke(true, false, false, false, "escape"),
+            GnomeShortcut::from_key_name(true, false, false, false, "escape"),
             KeyCapture::Invalid
         );
     }
@@ -881,5 +871,25 @@ mod tests {
         let (remaining, removed) = plan_disable_paths(&updated, &[TDT_KEYBINDING_PATH.to_string()]);
         assert_eq!(remaining, vec![other]);
         assert_eq!(removed, vec![TDT_KEYBINDING_PATH.to_string()]);
+    }
+
+    #[test]
+    fn rune_key_capture_distinguishes_modifiers_from_invalid_keys() {
+        use rune::{Key, KeyEvent, Modifier, Mods};
+
+        let capture = |key, mods| GnomeShortcut::from_rune_key(&KeyEvent { key, mods });
+        assert_eq!(
+            capture(
+                Key::Modifier {
+                    modifier: Modifier::ControlLeft,
+                    pressed: true
+                },
+                Mods::CTRL
+            ),
+            KeyCapture::ModifierOnly
+        );
+        for key in [Key::Escape, Key::Text("a".into())] {
+            assert_eq!(capture(key, Mods::NONE), KeyCapture::Invalid);
+        }
     }
 }

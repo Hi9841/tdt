@@ -1,8 +1,8 @@
 [package]
 name = "voice-stt-desktop"
-version = "0.9.24"
+version = "0.9.26"
 edition = "2021"
-description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and GPUI, with the Trit speech engine"
+description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and Rune, with the Trit speech engine"
 license = "PolyForm-Noncommercial-1.0.0"
 readme = "../README.md"
 repository = "https://github.com/Hi9841/tdt"
@@ -31,18 +31,17 @@ path = "src/bin/download_model.rs"
 name = "test-stability"
 path = "src/bin/test_stability.rs"
 
+[features]
+# Enable Rune's headless `--snap`, `--tree`, and `--script` tooling in release builds.
+tooling = ["rune/tooling"]
+
 [dependencies]
-# Ely pins this Zed revision. A crates.io gpui would be a different type universe.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "1a28cff4b409169bac058bca40dfbfeb7621d19b", default-features = false, features = ["stacker"] }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1a28cff4b409169bac058bca40dfbfeb7621d19b", features = ["font-kit"] }
-ely-gpui-component = { git = "https://git.zacharyzhang.com/ZacharyZhang-NY/Ely-GPUI-Components", rev = "2f8b2f687cd1e9b98a7cd29d4e882d09406fc547" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c63657a65d6f6cc33740e90e", default-features = false, features = ["accessibility", "embedded-fonts", "png", "metal-backend"] }
 cpal = "0.15"
 arboard = "3.4"
 crossbeam-channel = "0.5"
-# The hotkey channel: the UI loop awaits it, so a key press wakes the loop at once.
-async-channel = "2.5"
 parking_lot = "0.12"
-trit = { git = "https://github.com/Hi9841/trit", tag = "v0.23.0" }
+trit = { git = "https://github.com/Hi9841/trit", tag = "v0.24.0" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 directories = "5.0"
@@ -51,7 +50,7 @@ sha2 = "0.10"
 mimalloc = { version = "0.1", default-features = false }
 
 [target.'cfg(windows)'.dependencies]
-tray-icon = { version = "0.26", default-features = false }
+# Keep 0.58. These Win32 calls use that API. Rune and Trit use windows 0.62.
 windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",
@@ -62,38 +61,50 @@ windows = { version = "0.58", features = [
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_Media_Audio",
-    "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
-    "Win32_UI_HiDpi",
     "Win32_System_Com",
     "Win32_System_Registry",
     "Win32_System_TaskScheduler",
     "Win32_UI_Shell",
-    "Win32_Storage_FileSystem",
     "Win32_System_ProcessStatus"
 ] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-tray-icon = { version = "0.26", default-features = false }
 libc = "0.2"
-png = "0.17"
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSArray", "NSGeometry", "NSString", "NSThread"] }
-objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSColor", "NSEvent", "NSRunningApplication", "NSScreen", "NSWindow", "NSWorkspace"] }
-dispatch2 = "0.3"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "libc", "NSAccessibility", "NSRunningApplication", "NSWorkspace"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.4", features = ["wayland-data-control"] }
+async-channel = "2.5"
 futures-lite = "2.6"
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1a28cff4b409169bac058bca40dfbfeb7621d19b", features = ["wayland", "x11"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c63657a65d6f6cc33740e90e", default-features = false, features = ["accessibility", "embedded-fonts", "png", "dbus", "x11", "wayland-csd-frame"] }
 jiff = "0.2"
 zbus = "5.19"
+
+[patch.crates-io]
+winit = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c63657a65d6f6cc33740e90e" }
+sctk-adwaita = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c63657a65d6f6cc33740e90e" }
+parley_engine = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c63657a65d6f6cc33740e90e" }
+wgpu-hal = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c63657a65d6f6cc33740e90e" }
+naga = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c63657a65d6f6cc33740e90e" }
 
 [build-dependencies]
 embed-resource = "3.0"
 
+[lints.rust]
+dead_code = "deny"
+unreachable_code = "deny"
+unused_imports = "deny"
+unused_must_use = "deny"
+
 [lints.clippy]
-undocumented_unsafe_blocks = "warn"
+all = { level = "deny", priority = -1 }
+undocumented_unsafe_blocks = "deny"
+redundant_clone = "deny"
+unused_async = "deny"
+unnecessary_wraps = "deny"
+match_same_arms = "deny"
+needless_pass_by_value = "deny"
 
 [profile.release]
 opt-level = 3

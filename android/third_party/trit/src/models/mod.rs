@@ -14,8 +14,8 @@ pub mod package;
 pub mod parts;
 
 use families::{
-    canary, canary_qwen, fun_asr, granite_ctc, granite_nar, granite_speech, moonshine, moss,
-    parakeet, qwen3_asr, sensevoice, voxtral, voxtral_realtime, wav2vec2, whisper,
+    canary, canary_qwen, cohere_v2, fun_asr, granite_ctc, granite_nar, granite_speech, moonshine,
+    moss, parakeet, qwen3_asr, sensevoice, voxtral, voxtral_realtime, wav2vec2, whisper,
 };
 
 use crate::{BiasWeights, Device, Options, Precision, Segment, Spread};
@@ -98,7 +98,7 @@ const fn row<F: Family + 'static>(model_type: &'static str, name: &'static str) 
 }
 
 impl Row {
-    /// Tall products (Whisper): every core.
+    /// Use every core for the host encoder.
     const fn all_cores(self) -> Self {
         Self {
             spread: Spread::AllCores,
@@ -140,12 +140,15 @@ pub const HF_FILES: &[&str] = &["config.json", "tokenizer.json", "model.safetens
 /// its checkpoints go in `CATALOG`.
 pub const FAMILIES: &[Row] = &[
     row::<parakeet::Parakeet>("parakeet_tdt", "Parakeet")
+        .all_cores()
         .gpu_gain()
         .head(HeadKind::Transducer),
     row::<parakeet::Parakeet>("parakeet_rnnt", "Parakeet")
+        .all_cores()
         .gpu_gain()
         .head(HeadKind::Rnnt),
     row::<parakeet::Parakeet>("parakeet_ctc", "Parakeet")
+        .all_cores()
         .gpu_gain()
         .head(HeadKind::Ctc),
     row::<parakeet::Parakeet>("gigaam_rnnt", "GigaAM").head(HeadKind::Rnnt),
@@ -162,6 +165,7 @@ pub const FAMILIES: &[Row] = &[
     row::<moonshine::Moonshine>("moonshine", "Moonshine"),
     row::<moonshine::Moonshine>("moonshine_streaming", "Moonshine Streaming"),
     row::<canary::Canary>("canary", "Canary"),
+    row::<cohere_v2::CohereV2>("cohere_asr_v2", "Cohere Transcribe 2"),
     row::<wav2vec2::Wav2Vec2>("wav2vec2", "wav2vec 2.0").files(&[
         "config.json",
         "preprocessor_config.json",
@@ -199,7 +203,8 @@ pub const MODEL_TYPES: [&str; FAMILIES.len()] = {
 };
 
 pub struct Model {
-    row: &'static Row,
+    kind: &'static str,
+    spread: Spread,
     family: Box<dyn Family>,
 }
 
@@ -227,24 +232,35 @@ impl Model {
                 )
             })?;
         let device = crate::active_device(device, row.gpu_gain)?;
-        let _team = crate::cpu::enter(row.spread);
+        // With a resident Parakeet encoder only the small products remain
+        // on the host. Spreading those across caches costs extra CPU time.
+        let spread = if device == Device::Gpu && row.gpu_gain {
+            Spread::OneCache
+        } else {
+            row.spread
+        };
+        let _team = crate::cpu::enter(spread);
         let family = (row.load)(&files, &config, precision, device)?;
-        Ok(Self { row, family })
+        Ok(Self {
+            kind: row.model_type,
+            spread,
+            family,
+        })
     }
 
     pub fn kind(&self) -> &'static str {
-        self.row.model_type
+        self.kind
     }
 
     pub fn transcribe(&self, samples: &[f32], options: &Options) -> String {
         let options = self.resolved(options);
-        let _team = crate::cpu::enter(self.row.spread);
+        let _team = crate::cpu::enter(self.spread);
         self.family.transcribe(samples, &options)
     }
 
     pub fn segments(&self, samples: &[f32], options: &Options) -> Vec<Segment> {
         let options = self.resolved(options);
-        let _team = crate::cpu::enter(self.row.spread);
+        let _team = crate::cpu::enter(self.spread);
         self.family.segments(samples, &options)
     }
 

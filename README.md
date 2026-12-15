@@ -199,10 +199,11 @@ repository are in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
-TDT and Trit are under the [PolyForm Noncommercial License 1.0.0](LICENSE).
-You can use, change, and share them for any noncommercial purpose. You cannot
-sell them or use them to make money. Versions 0.3.2 and older were released
+TDT is under the [PolyForm Noncommercial License 1.0.0](LICENSE).
+You can use, change, and share it for any noncommercial purpose. You cannot
+sell it or use it to make money. Versions 0.3.2 and older were released
 under Apache-2.0 and stay under that license.
 
+Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.24.0/LICENSE).
 Model weights and third-party code have their own licenses. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before you share them.

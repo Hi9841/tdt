@@ -1,6 +1,6 @@
 use super::gnome;
 use super::portal::{self, ShortcutRequest, ShortcutStatus};
-use async_channel::{Receiver, Sender};
+use async_channel::Sender;
 use parking_lot::Mutex;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io;
@@ -63,9 +63,6 @@ pub fn wake_loop() {
         let _ = sender.try_send(HotkeyAction::Wake);
     }
 }
-
-pub fn begin_capture() {}
-pub fn end_capture() {}
 
 pub struct InstanceGuard {
     _lock: File,
@@ -159,9 +156,23 @@ pub fn handle_cli() -> bool {
 pub struct HotkeyListener;
 
 impl HotkeyListener {
-    pub fn start(restore_shortcut: bool) -> Result<(Self, Receiver<HotkeyAction>), String> {
+    pub fn start(
+        restore_shortcut: bool,
+        coordinator: crossbeam_channel::Sender<crate::CoordEvent>,
+    ) -> Result<Self, String> {
         let socket = LISTENER.lock().take().ok_or("No TDT shortcut listener.")?;
         let (sender, receiver) = async_channel::bounded(64);
+        // The portal awaits channel closure to release its D-Bus session.
+        std::thread::Builder::new()
+            .name("tdt-hotkey-bridge".into())
+            .spawn(move || {
+                while let Ok(action) = receiver.recv_blocking() {
+                    if coordinator.send(crate::CoordEvent::Hotkey(action)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|error| error.to_string())?;
         let commands = sender.clone();
         std::thread::Builder::new()
             .name("tdt-shortcuts".into())
@@ -186,7 +197,7 @@ impl HotkeyListener {
             }
         }
         *EVENTS.lock() = Some(sender);
-        Ok((Self, receiver))
+        Ok(Self)
     }
 }
 

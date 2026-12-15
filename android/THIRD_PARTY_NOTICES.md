@@ -9,7 +9,7 @@
 ## Trit (speech engine)
 
 - Source: https://github.com/Hi9841/trit
-- License: AGPL-3.0-only, or a paid commercial licence (from Trit 0.13.0; see Trit's `LICENSING.md`). Built from source into `libtdt_engine.so`, with mimalloc (MIT) and the Rust crates that Trit's `THIRD_PARTY_NOTICES.md` lists.
+- License: [MIT](third_party/trit/LICENSE). Built from source into `libtdt_engine.so`, with mimalloc (MIT) and the Rust crates that Trit's `THIRD_PARTY_NOTICES.md` lists.
 
 ## Voz (speech model and SDK)
 

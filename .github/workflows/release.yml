@@ -65,6 +65,22 @@ jobs:
     needs: [windows, linux, macos]
     runs-on: ubuntu-24.04
     steps:
+      - name: Check the files used by installed updaters
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          version="${tag#v}"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY"
+          sha256sum --check SHA256SUMS.txt SHA256SUMS-linux.txt SHA256SUMS-macos.txt
+          for file in TDT-Setup.exe "tdt-$version-linux-x86_64.tar.gz" \
+              "tdt_${version}-1_amd64.deb" "tdt-$version-1.x86_64.rpm" \
+              "tdt-$version-1-x86_64.pkg.tar.zst" "TDT-$version-macos-arm64.dmg" \
+              "TDT-$version-macos-arm64.zip"; do
+            test -s "$file"
+          done
+          sha256sum TDT-Setup.exe | diff --strip-trailing-cr - SHA256SUMS.txt
       - name: Publish release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:

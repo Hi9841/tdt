@@ -32,7 +32,7 @@ cargo build --release --manifest-path .\desktop\Cargo.toml --config "patch.'http
 
 | Folder | Contents |
 |---|---|
-| `desktop/` | The Windows app (Rust and GPUI) and the speech benchmark. |
+| `desktop/` | The desktop app (Rust and Rune) and the speech benchmark. |
 | `packaging/` | `TDT-Setup.exe` (install, update, uninstall) and its build script. |
 | `docs/` | The README images. `docs/images/capture.py` captures the app pictures again. |
 | `site/` | The TDT website. |

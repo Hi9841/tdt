@@ -1,8 +1,6 @@
 //! The app that gets the dictation: its name for the log, and whether the OS
 //! lets TDT type into it.
 
-use std::fmt;
-
 #[cfg(windows)]
 mod platform {
     use crate::integrity;
@@ -123,6 +121,23 @@ mod platform {
         }
     }
 
+    pub fn frontmost_pid() -> Option<i32> {
+        use objc2_app_kit::NSWorkspace;
+        let workspace = NSWorkspace::sharedWorkspace();
+        workspace
+            .frontmostApplication()
+            .map(|app| app.processIdentifier())
+    }
+
+    pub fn activate_pid(pid: i32) {
+        use objc2_app_kit::{NSApplicationActivationOptions, NSRunningApplication};
+        if let Some(app) = NSRunningApplication::runningApplicationWithProcessIdentifier(pid) {
+            #[allow(deprecated)]
+            let _ =
+                app.activateWithOptions(NSApplicationActivationOptions::ActivateIgnoringOtherApps);
+        }
+    }
+
     pub fn accessibility_trusted() -> bool {
         #[link(name = "ApplicationServices", kind = "framework")]
         extern "C" {
@@ -144,8 +159,6 @@ mod platform {
     }
 }
 
-#[cfg(target_os = "macos")]
-pub use platform::accessibility_trusted;
 pub use platform::Target;
-
-const _: fn(&Target, &mut fmt::Formatter<'_>) -> fmt::Result = <Target as fmt::Display>::fmt;
+#[cfg(target_os = "macos")]
+pub use platform::{accessibility_trusted, activate_pid, frontmost_pid};
