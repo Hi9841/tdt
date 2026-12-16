@@ -204,6 +204,6 @@ You can use, change, and share it for any noncommercial purpose. You cannot
 sell it or use it to make money. Versions 0.3.2 and older were released
 under Apache-2.0 and stay under that license.
 
-Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.24.0/LICENSE).
+Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.25.0/LICENSE).
 Model weights and third-party code have their own licenses. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before you share them.
