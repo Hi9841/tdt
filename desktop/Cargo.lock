@@ -3935,8 +3935,8 @@ dependencies = [
 
 [[package]]
 name = "trit"
-version = "0.25.0"
-source = "git+https://github.com/Hi9841/trit?tag=v0.25.0#bac6d271d95fd0625d8447395f9474061ee52158"
+version = "0.26.0"
+source = "git+https://github.com/Hi9841/trit?tag=v0.26.0#edb3043642260c2840383ad53773e3dad08aa39f"
 dependencies = [
  "block2 0.6.2",
  "bytemuck",
@@ -4059,7 +4059,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice-stt-desktop"
-version = "0.9.28"
+version = "0.9.29"
 dependencies = [
  "arboard",
  "async-channel",
