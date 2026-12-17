@@ -4,17 +4,19 @@
 use parking_lot::Mutex;
 use rune::{DisplayTarget, NativeDisplayId};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
 use windows::Win32::Graphics::Gdi::{
-    MonitorFromPoint, MonitorFromWindow, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
+    ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL,
 };
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_ALL, COINIT_MULTITHREADED,
 };
 use windows::Win32::UI::Shell::{IVirtualDesktopManager, VirtualDesktopManager};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetCursorPos, GetForegroundWindow, GetWindowLongW, GetWindowTextW,
-    GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow,
+    EnumWindows, GetClassNameW, GetClientRect, GetCursorPos, GetForegroundWindow, GetWindowLongW,
+    GetWindowTextW, GetWindowThreadProcessId, IsWindow, IsWindowVisible, SetForegroundWindow,
     SystemParametersInfoW, GWL_EXSTYLE, SPI_GETCLIENTAREAANIMATION,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
 };
@@ -205,12 +207,87 @@ fn find_pill_overlay_hwnd() -> Option<HWND> {
     ctx.found
 }
 
+fn fullscreen_on_pill_monitor(pill: HWND) -> bool {
+    // SAFETY: All output buffers live through the calls. Window handles can
+    // become stale between queries, in which case the queries fail.
+    unsafe {
+        let fg = GetForegroundWindow();
+        if fg.is_invalid() || is_own_window(fg) {
+            return false;
+        }
+        let monitor = MonitorFromWindow(pill, MONITOR_DEFAULTTONEAREST);
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let mut client = RECT::default();
+        let mut origin = POINT::default();
+        if !GetMonitorInfoW(monitor, &mut info).as_bool()
+            || GetClientRect(fg, &mut client).is_err()
+            || !ClientToScreen(fg, &mut origin).as_bool()
+            || !client_covers_monitor(origin, client, info.rcMonitor)
+        {
+            return false;
+        }
+        let mut class = [0u16; 64];
+        let len = GetClassNameW(fg, &mut class) as usize;
+        !matches!(
+            String::from_utf16_lossy(&class[..len]).as_str(),
+            "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
+        )
+    }
+}
+
+// A fullscreen app can retain its maximized flag. Only its client area counts.
+fn client_covers_monitor(origin: POINT, client: RECT, screen: RECT) -> bool {
+    origin.x <= screen.left
+        && origin.y <= screen.top
+        && origin.x + client.right >= screen.right
+        && origin.y + client.bottom >= screen.bottom
+}
+
+#[cfg(test)]
+#[test]
+fn fullscreen_uses_client_coverage_on_offset_monitor() {
+    let screen = RECT {
+        left: -1920,
+        top: 100,
+        right: 0,
+        bottom: 1180,
+    };
+    let origin = POINT { x: -1920, y: 100 };
+    let client = RECT {
+        right: 1920,
+        bottom: 1080,
+        ..Default::default()
+    };
+    assert!(client_covers_monitor(origin, client, screen));
+    let work_area = RECT {
+        bottom: 1040,
+        ..client
+    };
+    assert!(!client_covers_monitor(origin, work_area, screen));
+    assert!(!client_covers_monitor(POINT::default(), client, screen));
+}
+
 /// Moves the floating pill overlay to the active virtual desktop. Runs on a
 /// background thread so COM calls into Explorer never block the UI thread.
 pub fn follow_current_virtual_desktop() {
     let Some(hwnd) = find_pill_overlay_hwnd() else {
         return;
     };
+    // Cloaking keeps the pill discoverable and preserves Rune's show/hide
+    // state while the panel is open. Never activate the foreground app.
+    let cloak = BOOL::from(fullscreen_on_pill_monitor(hwnd));
+    // SAFETY: DWMWA_CLOAK takes a BOOL that lives through this call.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAK,
+            (&cloak as *const BOOL).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+    }
     // SAFETY: COM calls on this background thread. `ManuallyDrop` avoids an
     // RPC teardown hang at process exit after Windows stops COM threads.
     unsafe {
