@@ -7,8 +7,8 @@ Trit runs on the **CPU by default** (`Device::Cpu`, `--device cpu`,
 `device="cpu"`). GPU acceleration (CUDA, Vulkan, DirectX 12, Metal) is compiled in
 by default (`default = ["gpu"]`) so callers can opt in at runtime with
 `--device gpu`, `Device::Gpu`, `device="gpu"`, or `TRIT_DEVICE=gpu`, or choose
-`auto` (GPU for Parakeet when a hardware GPU is present, CPU fallback
-otherwise); see [GPU](#gpu). Pass `--no-default-features` for a smaller
+`auto` (GPU for Parakeet on a hardware GPU, for Whisper on CUDA, and for
+Cohere Transcribe 2 on CUDA or Metal; CPU otherwise); see [GPU](#gpu). Pass `--no-default-features` for a smaller
 CPU-only build with no GPU dependencies.
 Trit can also clean a raw transcript with Superwhisper S1-mini, and speak text
 with Kokoro-82M (28 English voices) or a VITS voice (Meta MMS-TTS).
@@ -687,8 +687,11 @@ file directly on later loads. Model files on disk stay untouched. `Trit` and
   without re-reading or reconverting source tensors (on Parakeet TDT 0.6B v3,
   warm loads drop from >1 s to under 100 ms).
 - Disk: the cache file matches the in-memory converted weight size (Redux
-  ~293 MB, Ultra ~725 MB). Old Trit versions and stale kernel-path caches are
-  cleaned up automatically; caches for other precisions stay.
+  ~293 MB, Ultra ~725 MB). When Trit writes a cache, it removes stale versions
+  and stale kernel paths. It keeps this version's other precisions and one
+  matching cache from the previous patch release, if present. Switching between
+  adjacent patches can therefore use twice the disk space for that model.
+  Each version reads only its own cache.
 - Integrity and safety: any source change or byte corruption invalidates the
   fingerprint or checksum and triggers a clean rebuild. On read-only folders,
   or on network, removable, or optical disks (Windows), Trit skips the cache
@@ -764,8 +767,9 @@ no other tool. The GPU path uses pure native Metal custom kernels (see
 Speech to text runs on the **CPU by default** (`Device::Cpu`, `--device cpu`,
 `device="cpu"`). GPU support is compiled in by default (`default = ["gpu"]`)
 so callers can opt in at runtime with `--device gpu`, `Device::Gpu`,
-`device="gpu"`, or `TRIT_DEVICE=gpu`, or choose `auto` (GPU for Parakeet when
-a hardware GPU is present, CPU fallback otherwise).
+`device="gpu"`, or `TRIT_DEVICE=gpu`, or choose `auto` (GPU for Parakeet on a
+hardware GPU, for Whisper on CUDA, and for Cohere Transcribe 2 on CUDA or
+Metal; CPU otherwise).
 
 - **Apple targets (macOS and iOS, `target_vendor = "apple"`):** Trit uses pure
   native Metal custom kernels in `src/gpu/metal/` (`objc2-metal`, zero `wgpu`,
@@ -822,7 +826,7 @@ Without the `gpu` feature the build has no GPU code: `Device::Cpu` and
 |---|---|
 | `cpu` (default) | Every product runs on the CPU |
 | `gpu` | Dense, int8, and ternary products run on the GPU. The load fails when the computer has no hardware GPU adapter (software adapters such as Microsoft Basic Render Driver are rejected), or when built with `--no-default-features` |
-| `auto` | GPU for the Parakeet families when a hardware GPU adapter is present, CPU for all other families and when no hardware GPU adapter is available |
+| `auto` | GPU for a family with a resident GPU path on the active backend: the Parakeet families on any hardware GPU adapter, Whisper on CUDA, and Cohere Transcribe 2 on CUDA or Metal. CPU for all other families and backends, and when no hardware GPU adapter is available |
 
 `TRIT_DEVICE` (`cpu`, `gpu`, or `auto`) overrides the device of a load.
 Set `WGPU_BACKEND=vulkan` or, on Windows, `WGPU_BACKEND=dx12` to select a wgpu backend.
@@ -833,8 +837,8 @@ A GPU error does not stop a call: Trit runs that call on the CPU and writes
 one line to stderr, or to the function of `set_log`. After 3 failures in
 sequence, all later calls of the process use the CPU.
 
-`auto` keeps the other families on the CPU until GPU execution is qualified
-across adapters and operating systems. Before the resident audio encoder,
+`auto` keeps a family on the CPU until a resident GPU path for it is
+qualified on the active backend. Before the resident audio encoder,
 per-product transfers on an RTX 4090 (Vulkan) against a Ryzen 7950X3D over 3
 clips of 5 s (2026-11-09) ran slower than the CPU (Whisper tiny 89 ms versus
 51 ms, base.en 176 versus 90 ms, large-v3-turbo 2030 versus 795 ms). When
@@ -958,6 +962,7 @@ Notes:
 | `TRIT_CLEANUP_MODEL` | The S1-mini folder, when the caller names none |
 | `TRIT_VOICE` | The voice folder, when the caller names none (else Kokoro, then MMS-TTS) |
 | `TRIT_THREADS` | The worker count; turns pinning off |
+| `TRIT_CPU_MEGA` | Set to `0` or `false` to disable persistent CPU worker sessions in FastConformer and the shared causal language model. Cohere Transcribe 2 has its own encoder and ignores this setting. Trit reads this setting once per process. |
 | `TRIT_FAST_CORES` | `1`: on a Windows hybrid CPU, the team uses only the cores of the highest efficiency class (4 or more) |
 | `TRIT_DEVICE` | `cpu` (default), `gpu`, or `auto`. Overrides the device of a load |
 | `TRIT_GPU_BACKEND` | `cuda` or `wgpu` on non-Apple targets. Selects the backend when GPU execution is requested |
