@@ -40,7 +40,7 @@ rune = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c6365
 cpal = "0.15"
 arboard = "3.4"
 crossbeam-channel = "0.5"
-parking_lot = "0.12"
+parking_lot = "0.13"
 trit = { git = "https://github.com/Hi9841/trit", tag = "v0.27.3" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
