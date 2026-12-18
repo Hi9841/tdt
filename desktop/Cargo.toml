@@ -79,7 +79,7 @@ arboard = { version = "3.4", features = ["wayland-data-control"] }
 async-channel = "2.5"
 futures-lite = "2.6"
 rune = { git = "https://github.com/anomalyco/rune", rev = "6dd4bffa34bd4b18c63657a65d6f6cc33740e90e", default-features = false, features = ["accessibility", "embedded-fonts", "png", "dbus", "x11", "wayland-csd-frame"] }
-jiff = "0.2"
+jiff = "1.1"
 zbus = "5.19"
 
 [patch.crates-io]
