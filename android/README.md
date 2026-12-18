@@ -41,7 +41,9 @@ Release APKs contain only arm64-v8a. x86_64 emulators with Android 11 or later r
 
 ## Install
 
-TDT needs an arm64 phone with Android 10 or later. Use the signed release APK (`dist/TDT-X.Y.Z-arm64.apk`). It installs over an earlier TDT release and keeps the model.
+TDT needs an arm64 phone with Android 10 or later. Use the signed release APK (`dist/TDT-X.Y.Z-arm64.apk`).
+
+**Version 0.6.13 requires a clean install when upgrading from an older release.** The signing key changed. Save anything you need before uninstalling the old app. Uninstalling removes local app data, settings, and downloaded models. Install either APK and download your model again.
 
 The surest way is USB:
 
