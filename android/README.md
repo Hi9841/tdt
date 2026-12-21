@@ -2,7 +2,7 @@
 
 Talk, don't type, on Android. A small bubble slides out beside your own keyboard in any text field. Tap it to talk and tap again to stop, or hold it while you talk. The words go in at the cursor.
 
-Speech stays on the phone. TDT runs Parakeet Redux, the same model as [TDT desktop](https://github.com/Hi9841/tdt), on the same engine, [Trit](https://github.com/Hi9841/trit). On phones with 6 GB of memory or more, you can pick [Voz](https://desertant.com/models/voz/) by Desert Ant Labs instead (25 languages, 1.25 GB). The network is used only to download the model you pick.
+Speech stays on the phone. TDT uses [Trit](https://github.com/Hi9841/trit) for both speech models. New installations use Parakeet Unified English by default. An update keeps your previous model. If you switch to a new model, the picker only offers the two current models.
 
 ## Build
 
@@ -57,14 +57,14 @@ Without a cable: copy the APK to the phone, open it in Files, and allow the inst
 
 ## Use
 
-1. Open TDT, pick a speech model, and download it (179 MB for Parakeet Redux).
+1. Open TDT. Download **Parakeet Unified English** (731 MB) or **Parakeet TDT v3 INT8** (2.51 GB).
 2. Tap **Allow microphone**.
 3. Tap **Open Accessibility** and turn on **TDT bubble**. If Android says the setting is restricted, open **App info**, tap the menu, choose **Allow restricted settings**, and try again.
 4. Tap any text field. The bubble appears beside the keyboard.
 
 Drag the bubble to either edge. Drag it to the bottom of the screen to hide it for 10 minutes.
 
-With Parakeet Redux, add names and terms to the **Dictionary**, one per line, spelled as you want them written. TDT ships no terms of its own.
+Add names and terms to the **Dictionary**, one per line. Use the spelling you want in your text. TDT ships no terms of its own.
 
 ## Test
 

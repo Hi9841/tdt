@@ -88,3 +88,21 @@ impl Watch {
         Some(parse(&text))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabling_and_reenabling_restores_unchanged_terms() {
+        let path = std::env::temp_dir().join(format!("tdt-terms-{}.txt", std::process::id()));
+        std::fs::write(&path, "# test\nExample").unwrap();
+        let mut watch = Watch::default();
+        let terms = watch.changed_terms(Some(&path)).unwrap();
+        assert_eq!(terms, ["Example"]);
+        assert_eq!(watch.changed_terms(None), Some(vec![]));
+        assert_eq!(watch.changed_terms(None), None);
+        assert_eq!(watch.changed_terms(Some(&path)), Some(terms));
+        std::fs::remove_file(path).unwrap();
+    }
+}

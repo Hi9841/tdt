@@ -72,8 +72,8 @@ impl DownloadProgress {
     }
 }
 
-/// Cohere Transcribe 2 in Q8_0 for local inference.
-pub const DEFAULT_MODEL_ID: &str = "cohere-transcribe-2-q8";
+pub const DEFAULT_MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
+const COHERE_ID: &str = "cohere-transcribe-2-q8";
 
 const REDUX_FILES: &[ModelFile] = &[
     ModelFile {
@@ -130,16 +130,33 @@ const COHERE_FILES: &[ModelFile] = &[ModelFile {
     sha256: "5541edf296d1c2eac72aa299d653ad750dc1161c8986e1a3df560c3f1507d9ca",
 }];
 
+// Trit's Parakeet v3 benchmark loads NVIDIA's checkpoint with Auto. This
+// quantizes the encoder to int8 while preserving the decoder's mixed precision.
+const V3_FILES: &[ModelFile] = &[
+    ModelFile {
+        name: "config.json",
+        sha256: "E747B85E1BDFD300C8B8AC63BAC8DD5221F8FE9BC275B48D06C735FCD6971B6E",
+    },
+    ModelFile {
+        name: "model.safetensors",
+        sha256: "3A2026366188C8C68598EDBBFF92F8D11590A08E0AE2E6775544E7B07D6A5E11",
+    },
+    ModelFile {
+        name: "tokenizer.json",
+        sha256: "BD321B096832A3F270BD3B2A88823957920F1A5C5ADA71114A26EA729D0CBE91",
+    },
+];
+
 pub const CATALOG: &[ModelSpec] = &[
     ModelSpec {
         id: DEFAULT_MODEL_ID,
-        label: "Cohere Transcribe 2 Q8",
-        size_label: "2.35 GB",
-        size_bytes: 2_352_361_856,
-        hf_repo: "Glimpse-Dictation/Cohere-Transcribe-2.0-gguf",
-        revision: "7218fde3c8766bdbc0bea5e1f9c34af6c76d1d85",
+        label: "Parakeet TDT v3 INT8",
+        size_label: "2.51 GB",
+        size_bytes: 2_509_472_233,
+        hf_repo: "nvidia/parakeet-tdt-0.6b-v3",
+        revision: "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
         dir_name: DEFAULT_MODEL_ID,
-        files: COHERE_FILES,
+        files: V3_FILES,
         precision: trit::Precision::Auto,
         end_quiet_samples: 0,
     },
@@ -161,7 +178,42 @@ pub const CATALOG: &[ModelSpec] = &[
         // sets stayed the same: clean 56 to 56, other 102 to 101, tech 18 to 16.
         end_quiet_samples: 480 * crate::SAMPLE_RATE / 1000,
     },
+    ModelSpec {
+        id: COHERE_ID,
+        label: "Cohere Transcribe 2 Q8",
+        size_label: "2.35 GB",
+        size_bytes: 2_352_361_856,
+        hf_repo: "Glimpse-Dictation/Cohere-Transcribe-2.0-gguf",
+        revision: "7218fde3c8766bdbc0bea5e1f9c34af6c76d1d85",
+        dir_name: COHERE_ID,
+        files: COHERE_FILES,
+        precision: trit::Precision::Auto,
+        end_quiet_samples: 0,
+    },
+    ModelSpec {
+        id: "parakeet-tdt-0.6b-v3-q8_0",
+        label: "Parakeet TDT v3 Q8_0",
+        size_label: "740 MB",
+        size_bytes: 739_508_576,
+        hf_repo: "handy-computer/parakeet-tdt-0.6b-v3-gguf",
+        revision: "d8d8c32cb2017c57e5307767343e97870f8a7f53",
+        dir_name: "parakeet-tdt-0.6b-v3-q8_0",
+        files: &[ModelFile {
+            name: "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+            sha256: "5859F77944EFCD8EAFA23A6350731960B2B55B2203DF51F319665C807D802CC7",
+        }],
+        // Keep the original Q8_0 groups and scales on either device.
+        precision: trit::Precision::Auto,
+        end_quiet_samples: 0,
+    },
 ];
+
+/// The full catalog also resolves older preferences and explicit benchmark IDs.
+pub fn picker_models() -> impl Iterator<Item = &'static ModelSpec> {
+    CATALOG
+        .iter()
+        .filter(|model| matches!(model.id, DEFAULT_MODEL_ID | UNIFIED_ID))
+}
 
 /// Ids of models TDT no longer offers, and the model that replaces each.
 /// Any other unknown id resolves to `DEFAULT`.
@@ -174,7 +226,7 @@ pub fn by_id(id: &str) -> Option<&'static ModelSpec> {
 }
 
 /// A known id, else its replacement (Parakeet Ultra: Unified English), else
-/// Cohere Transcribe 2 Q8 (including for saved Parakeet Redux selections).
+/// the default for new installs.
 pub fn resolve(id: &str) -> &'static ModelSpec {
     by_id(id)
         .or_else(|| {
@@ -187,6 +239,18 @@ pub fn resolve(id: &str) -> &'static ModelSpec {
 }
 
 impl ModelSpec {
+    pub fn load_options(&self, device: trit::Device) -> trit::LoadOptions {
+        trit::LoadOptions {
+            device,
+            precision: self.precision,
+            cache: true,
+        }
+    }
+
+    pub(super) fn is_parakeet_v3(&self) -> bool {
+        matches!(self.id, DEFAULT_MODEL_ID | "parakeet-tdt-0.6b-v3-q8_0")
+    }
+
     pub fn dir_in(&self, root: &Path) -> PathBuf {
         root.join(self.dir_name)
     }
@@ -531,7 +595,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn redux_selection_migrates_to_cohere() {
+    fn picker_limits_choices_without_breaking_saved_ids() {
+        assert_eq!(
+            picker_models().map(|spec| spec.id).collect::<Vec<_>>(),
+            [DEFAULT_MODEL_ID, UNIFIED_ID]
+        );
+        assert_eq!(DEFAULT.id, DEFAULT_MODEL_ID);
+        assert_eq!(resolve("unknown").id, DEFAULT_MODEL_ID);
+        for id in [COHERE_ID, "parakeet-tdt-0.6b-v3-q8_0"] {
+            assert_eq!(resolve(id).id, id);
+        }
+    }
+
+    #[test]
+    fn resolve_retired_models() {
         assert!(by_id("parakeet-redux").is_none());
         assert_eq!(resolve("parakeet-redux").id, DEFAULT_MODEL_ID);
         assert_eq!(resolve(UNIFIED_ID).id, UNIFIED_ID);

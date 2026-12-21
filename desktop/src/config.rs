@@ -71,6 +71,7 @@ fn salvage_config(content: &str) -> Option<AppConfig> {
     Some(AppConfig {
         auto_paste: json_field(object, "auto_paste").unwrap_or(defaults.auto_paste),
         remove_fillers: json_field(object, "remove_fillers").unwrap_or(defaults.remove_fillers),
+        use_dictionary: json_field(object, "use_dictionary").unwrap_or(defaults.use_dictionary),
         check_updates: json_field(object, "check_updates").unwrap_or(defaults.check_updates),
         hotkey: json_field(object, "hotkey").unwrap_or(defaults.hotkey),
         #[cfg(target_os = "linux")]
@@ -132,6 +133,8 @@ pub struct AppConfig {
     pub auto_paste: bool,
     /// Drop "um", "uh", and similar sounds from transcripts.
     pub remove_fillers: bool,
+    /// Apply saved spellings on the next take without modifying the dictionary file.
+    pub use_dictionary: bool,
     /// Look for a new release at start, every hour, and when the panel opens.
     pub check_updates: bool,
     pub hotkey: String,
@@ -150,6 +153,7 @@ impl Default for AppConfig {
         Self {
             auto_paste: cfg!(windows),
             remove_fillers: true,
+            use_dictionary: true,
             check_updates: true,
             hotkey: crate::hotkey::HotkeyBinding::DEFAULT.display(),
             #[cfg(target_os = "linux")]
@@ -368,6 +372,22 @@ mod tests {
         assert!(!parsed.use_gpu);
         assert!(!parsed.auto_paste);
         assert_eq!(parsed.model_id, "parakeet-redux");
+        assert!(parsed.use_dictionary);
+    }
+
+    #[test]
+    fn disabled_dictionary_survives_reload_and_salvage() {
+        let config = AppConfig {
+            use_dictionary: false,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&config).unwrap();
+        assert!(
+            !serde_json::from_str::<AppConfig>(&text)
+                .unwrap()
+                .use_dictionary
+        );
+        assert!(!super::salvage_config(&text).unwrap().use_dictionary);
     }
 
     #[test]

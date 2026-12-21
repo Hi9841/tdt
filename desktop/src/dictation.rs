@@ -54,6 +54,7 @@ impl LiveTake {
     fn start(
         handle: CaptureHandle,
         engine: Option<Arc<SttEngine>>,
+        use_dictionary: bool,
         typing_generation: u64,
         on_result: impl FnOnce(Result<LiveTranscript, TakeError>, u64) + Send + 'static,
     ) -> Self {
@@ -74,7 +75,7 @@ impl LiveTake {
             std::thread::spawn(move || {
                 let _done = EngineDone(engine_done);
                 priority::raise_thread();
-                let result = engine.transcribe_live_reporting(&rx);
+                let result = engine.transcribe_live_with_dictionary(&rx, use_dictionary);
                 if !discard.load(Ordering::SeqCst) {
                     on_result(result, typing_generation.load(Ordering::SeqCst));
                 }
@@ -587,6 +588,7 @@ impl Dictation {
         self.take = Some(LiveTake::start(
             handle,
             self.engine.get(),
+            settings.get(|config| config.use_dictionary),
             generation,
             move |result, _generation| {
                 match result {

@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
-use trit::{BiasWeights, Cancel, LoadOptions, Trit};
+use trit::{BiasWeights, Cancel, Trit};
 
 /// Idle time after a dictation before its memory goes back to the system.
 /// Long enough that normal pauses between takes keep the warm buffer pool.
@@ -716,10 +716,7 @@ impl std::fmt::Display for Latency {
 /// loads on first use.
 pub struct SttEngine {
     model_dir: PathBuf,
-    /// How Trit holds this model's weights (`ModelSpec::precision`).
-    precision: trit::Precision,
-    /// `ModelSpec::end_quiet_samples`.
-    end_quiet: usize,
+    spec: ModelSpec,
     /// Device requested for this engine (`Device::Cpu` by default).
     device: trit::Device,
     /// GPU adapter description captured when prepared on GPU.
@@ -740,8 +737,7 @@ impl SttEngine {
     pub fn new_with_device(model_dir: &Path, spec: &ModelSpec, device: trit::Device) -> Self {
         Self {
             model_dir: model_dir.to_path_buf(),
-            precision: spec.precision,
-            end_quiet: spec.end_quiet_samples,
+            spec: *spec,
             device,
             gpu_adapter: Mutex::new(None),
             native: Mutex::new(None),
@@ -760,16 +756,7 @@ impl SttEngine {
 
     /// Creates an unloaded copy of this engine configuration targeting `device`.
     pub fn with_device(&self, device: trit::Device) -> Self {
-        Self {
-            model_dir: self.model_dir.clone(),
-            precision: self.precision,
-            end_quiet: self.end_quiet,
-            device,
-            gpu_adapter: Mutex::new(None),
-            native: Mutex::new(None),
-            loading: Mutex::new(()),
-            dictionary: Mutex::new(dictionary::Watch::default()),
-        }
+        Self::new_with_device(&self.model_dir, &self.spec, device)
     }
 
     pub fn prepare(&self) -> Result<(), String> {
@@ -788,11 +775,7 @@ impl SttEngine {
         // The cache maps the converted weights from a file next to the
         // model, so they count as file memory, not TDT's private memory.
         let started = Instant::now();
-        let options = LoadOptions {
-            device: self.device,
-            cache: true,
-            precision: self.precision,
-        };
+        let options = self.spec.load_options(self.device);
         let engine =
             engine_call(|| Trit::load_reporting(&self.model_dir, &options, progress))
                 .map_err(|_| "The speech engine failed while loading the model.".to_string())??;
@@ -805,6 +788,12 @@ impl SttEngine {
             || std::env::var("TRIT_DEVICE")
                 .ok()
                 .is_some_and(|name| name.eq_ignore_ascii_case("gpu"));
+        if gpu_requested && self.spec.is_parakeet_v3() {
+            // 5 s gives about 63 encoder frames, above the 48-frame Metal
+            // threshold. Pay the first GPU dispatch cost before a real take.
+            let silence = vec![0.0; 5 * crate::SAMPLE_RATE];
+            transcribe_samples(&engine, &silence, None)?;
+        }
         *self.gpu_adapter.lock() = if gpu_requested {
             trit::gpu_adapter().ok()
         } else {
@@ -845,12 +834,18 @@ impl SttEngine {
     }
 
     /// Applies the user's dictionary file when it changed.
-    fn refresh_dictionary(&self) {
+    fn refresh_dictionary(&self, enabled: bool) {
         let native = self.native.lock().clone();
         let Some(engine) = native else {
             return;
         };
-        let path = dictionary::user_file();
+        // Passing no path clears any terms from an earlier take. The next
+        // enabled take sees the file again even when its timestamp is unchanged.
+        let path = if enabled {
+            dictionary::user_file()
+        } else {
+            None
+        };
         // Scope the guard so it drops before the Trit call under it.
         let terms = { self.dictionary.lock().changed_terms(path.as_deref()) };
         if let Some(terms) = terms {
@@ -880,6 +875,14 @@ impl SttEngine {
         &self,
         rx: &Receiver<LiveAudio>,
     ) -> Result<LiveTranscript, TakeError> {
+        self.transcribe_live_with_dictionary(rx, true)
+    }
+
+    pub fn transcribe_live_with_dictionary(
+        &self,
+        rx: &Receiver<LiveAudio>,
+        use_dictionary: bool,
+    ) -> Result<LiveTranscript, TakeError> {
         let _dictation = Dictation::start();
         await_quiet_worker();
         let faults_before = process_page_faults();
@@ -893,7 +896,7 @@ impl SttEngine {
         } else {
             prepare_start.elapsed().as_millis() as u64
         };
-        self.refresh_dictionary();
+        self.refresh_dictionary(use_dictionary);
         let native = self.native.lock().clone();
         let engine = native.ok_or("The speech model is not loaded.")?;
         // Prefetch mapped weights sequentially at t = 0 on a helper thread so
@@ -905,7 +908,7 @@ impl SttEngine {
                 let _ = engine_call(|| prefetch_engine.prefetch_weights());
             });
         }
-        let mut state = CaptureState::new(self.end_quiet);
+        let mut state = CaptureState::new(self.spec.end_quiet_samples);
         let mut last_any = Instant::now();
         // The audio of the final text while the user stays quiet, and the
         // active background read (either a lossless quiet read or a rolling
@@ -1025,7 +1028,7 @@ impl SttEngine {
                             &state.text,
                             heard,
                             point.window,
-                            self.end_quiet,
+                            self.spec.end_quiet_samples,
                         ) {
                             // Record `read_point` only once the slot is claimed, so a
                             // busy slot retries on the next chunk instead of skipping
@@ -1053,7 +1056,7 @@ impl SttEngine {
                             &state.text,
                             &state.captured,
                             state.window,
-                            self.end_quiet,
+                            self.spec.end_quiet_samples,
                         ) {
                             last_rolling_heard = state.captured.len();
                             active = Some(ActiveRead::Rolling {
@@ -1139,7 +1142,7 @@ impl SttEngine {
                             &text,
                             &captured[..point.heard],
                             window,
-                            self.end_quiet,
+                            self.spec.end_quiet_samples,
                             None,
                         )?
                     }
@@ -1157,7 +1160,14 @@ impl SttEngine {
                     (rolling_text, 0, fallback)
                 } else {
                     await_quiet_worker();
-                    read_rest(&engine, &text, &captured, window, self.end_quiet, None)?
+                    read_rest(
+                        &engine,
+                        &text,
+                        &captured,
+                        window,
+                        self.spec.end_quiet_samples,
+                        None,
+                    )?
                 }
             }
         };
@@ -1167,7 +1177,9 @@ impl SttEngine {
         if text.is_empty() {
             if let Some(boosted) = boost_quiet_speech(&captured) {
                 boost_retry = true;
-                if let Ok(boosted_text) = read_end(&engine, &boosted, self.end_quiet, None) {
+                if let Ok(boosted_text) =
+                    read_end(&engine, &boosted, self.spec.end_quiet_samples, None)
+                {
                     text = boosted_text;
                 }
             }
@@ -1428,6 +1440,26 @@ mod tests {
             finish_rolling_read(None, empty, Duration::ZERO, 0, 16_000, &mut wait_ms),
             None
         );
+    }
+
+    #[test]
+    fn parakeet_v3_device_switch_keeps_the_checkpoint_and_precision() {
+        for id in ["parakeet-tdt-0.6b-v3", "parakeet-tdt-0.6b-v3-q8_0"] {
+            let spec = super::super::models::by_id(id).unwrap();
+            let dir = spec.dir_in(Path::new("models"));
+            let cpu = SttEngine::new(&dir, spec);
+            let gpu = cpu.with_device(trit::Device::Gpu);
+            for engine in [&cpu, &gpu, &gpu.with_device(trit::Device::Cpu)] {
+                assert_eq!(engine.model_dir, dir);
+                assert_eq!(engine.spec.id, id);
+                assert!(engine.spec.is_parakeet_v3());
+                let load = engine.spec.load_options(engine.device());
+                assert_eq!(load.device, engine.device());
+                assert!(load.cache);
+                assert_eq!(engine.spec.precision, trit::Precision::Auto);
+                assert_eq!(engine.spec.end_quiet_samples, 0);
+            }
+        }
     }
 
     #[test]
