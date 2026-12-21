@@ -43,13 +43,13 @@ Release APKs contain only arm64-v8a. x86_64 emulators with Android 11 or later r
 
 TDT needs an arm64 phone with Android 10 or later. Use the signed release APK (`dist/TDT-X.Y.Z-arm64.apk`).
 
-**You can update from 0.6.13 in place.** Versions before 0.6.13 require a clean install because the signing key changed. Save anything you need before uninstalling the old app. Uninstalling removes local app data, settings, and downloaded models. Install either APK and download your model again.
+**You can update from 0.6.13 or 0.6.14 in place.** Versions before 0.6.13 require a clean install because the signing key changed. Save anything you need before uninstalling the old app. Uninstalling removes local app data, settings, and downloaded models. Install either APK and download your model again.
 
 The surest way is USB:
 
 1. On the phone, open **Settings > About phone** and tap **Build number** 7 times. Then open **Settings > System > Developer options** and turn on **USB debugging**.
 2. Connect the phone to the computer with a USB cable and accept the prompt on the phone.
-3. On the computer: `adb install -r dist/TDT-0.6.14-arm64.apk`
+3. On the computer: `adb install -r dist/TDT-0.6.15-arm64.apk`
 
 Wireless debugging works the same without a cable (Android 11+): in **Developer options > Wireless debugging**, tap **Pair device with pairing code**, run `adb pair <ip>:<pairing port> <code>`, then `adb devices` (adb finds the connect port by itself after pairing) and `adb install -r`.
 

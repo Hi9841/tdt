@@ -1,6 +1,6 @@
 [package]
 name = "voice-stt-desktop"
-version = "0.9.34"
+version = "0.9.35"
 edition = "2021"
 description = "TDT (Talk Don't Type), native offline speech-to-text built with Rust and Rune, with the Trit speech engine"
 license = "PolyForm-Noncommercial-1.0.0"
