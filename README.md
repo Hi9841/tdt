@@ -28,7 +28,7 @@
 - **Private.** TDT records and transcribes on your computer. It uses the
   network only to download a model and to look for updates.
 - **Offline models.** [Trit](https://github.com/Hi9841/trit), TDT's Rust
-  speech engine, runs Cohere Transcribe 2 Q8 and Parakeet Unified English
+  speech engine, runs Parakeet TDT v3 INT8 and Parakeet Unified English
   on your computer.
 - **Small.** TDT-Setup.exe is about 8 MB. It needs no admin rights and no
   Python.
@@ -40,7 +40,7 @@
 1. Download `TDT-Setup.exe` from the
    [latest release](https://github.com/Hi9841/tdt/releases/latest) and run it.
    Setup installs TDT for the current user and opens it.
-2. Open Settings and download **Cohere Transcribe 2 Q8** (2.35 GB).
+2. In **Settings > Speech model**, download **Parakeet TDT v3 INT8** or **Parakeet Unified English**.
 
 To uninstall, use Windows Settings > Apps. Your models and your dictionary
 stay.
@@ -56,7 +56,7 @@ For Apple Silicon Macs running macOS 13 or later:
    first launch. Open **System Settings > Privacy & Security** and click
    **Open Anyway**, or run `xattr -cr /Applications/TDT.app`.
 3. Allow **Microphone**, **Input Monitoring**, and **Accessibility** access for
-   **TDT.app** when prompted, then open Settings and download **Cohere Transcribe 2 Q8**.
+   **TDT.app** when prompted. In **Settings > Speech model**, download a model.
 
 ### Linux
 
@@ -149,15 +149,17 @@ the end of your last word, the model, and the delivery.
 
 | Setting | What it does |
 |---|---|
-| Model | **Cohere Transcribe 2 Q8** (2.35 GB, the default) or **Parakeet Unified English** (731 MB). TDT transcribes English. Existing Parakeet Redux selections will prompt for the Cohere download. |
+| Speech model | Choose **Parakeet TDT v3 INT8** (2.51 GB, desktop default) or **Parakeet Unified English** (731 MB). A check mark shows the active model. |
+| Use GPU | Run the selected model on the GPU. The model files and precision stay the same when you switch devices. |
+| Use dictionary | Apply your saved terms. Turn this off for the Parakeet v3 CUDA decoder. Your dictionary file stays intact. |
 | Remove filler words | Removes "um", "uh", "erm", and "hmm". Words that can carry meaning, such as "like", stay. On by default. |
-| Dictionary | Names and terms that TDT must spell your way. See [Dictionary](#dictionary). |
+| Saved terms | Edit the names and terms in your [dictionary](#dictionary). |
 | Start with Windows | Opens TDT when you sign in. |
 | Check for updates automatically | Looks for a new release at start and every hour. **Update now** downloads, verifies, and installs the new package (or opens the release downloads if no supported installer is present). |
 
 ## Dictionary
 
-Select **Edit** next to **Dictionary** in Settings. TDT opens
+Select **Edit** next to **Saved terms** in Settings. TDT opens
 `%LOCALAPPDATA%\TDT\dictionary.txt`. Write one word or name on each line,
 spelled the way you want it, and save. The next dictation uses it.
 

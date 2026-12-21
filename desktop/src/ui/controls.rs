@@ -110,7 +110,6 @@ pub enum ButtonVariant {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Severity {
     Info,
-    Success,
     Danger,
 }
 
@@ -355,7 +354,6 @@ pub fn progress_bar(key: &'static str, done: u64, total: u64) -> El {
 pub fn inline_message(severity: Severity, message: impl Into<String>) -> El {
     let (accent, glyph) = match severity {
         Severity::Info => (theme::link(), &ICON_INFO),
-        Severity::Success => (theme::success(), &ICON_CHECK_CIRCLE),
         Severity::Danger => (theme::danger(), &ICON_ALERT_CIRCLE),
     };
     row()
@@ -467,12 +465,6 @@ pub fn section(title: impl Into<String>) -> Section {
 impl Section {
     pub fn row(mut self, element: El) -> Self {
         self.children.push((element, true));
-        self
-    }
-
-    pub fn rows(mut self, elements: impl IntoIterator<Item = El>) -> Self {
-        self.children
-            .extend(elements.into_iter().map(|element| (element, true)));
         self
     }
 

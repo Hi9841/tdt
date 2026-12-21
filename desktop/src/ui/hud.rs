@@ -19,7 +19,7 @@ use rune::{
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
-use voice_stt_desktop::stt::{models, DownloadPhase, EngineSlot, ErrorKind, SttEngine, CATALOG};
+use voice_stt_desktop::stt::{models, DownloadPhase, EngineSlot, ErrorKind, SttEngine};
 
 /// Logical dimensions of the transparent floating pill overlay surface.
 pub const PILL_SURFACE_SIZE: (f32, f32) = (396.0, 96.0);
@@ -718,7 +718,6 @@ pub struct PanelState {
     active_use_gpu: bool,
     gpu_adapter: Option<String>,
     model_progress_drawn: u32,
-    model_ready_note: Option<&'static str>,
     preview: bool,
     pub keep_running_on_close: bool,
     pub restore_focus_on_close: bool,
@@ -753,8 +752,7 @@ impl PanelState {
             .as_ref()
             .is_some_and(|engine| engine.device() == trit::Device::Gpu);
         let gpu_adapter = live_engine.as_ref().and_then(|engine| engine.gpu_adapter());
-        let installed_models = CATALOG
-            .iter()
+        let installed_models = models::picker_models()
             .filter(|model| models::find_dir(model, config.model_dir.as_deref()).is_some())
             .map(|model| model.id.to_string())
             .collect();
@@ -800,7 +798,6 @@ impl PanelState {
             active_use_gpu,
             gpu_adapter,
             model_progress_drawn: 0,
-            model_ready_note: None,
             preview: is_preview,
             keep_running_on_close,
             restore_focus_on_close: false,
@@ -828,7 +825,6 @@ impl PanelState {
         self.clear_history_pending = false;
         self.active_model = Some(models::DEFAULT_MODEL_ID.into());
         self.cancel_load();
-        self.model_ready_note = None;
         self.selected_use_gpu = false;
         self.active_use_gpu = false;
         self.gpu_adapter = None;
@@ -1014,8 +1010,6 @@ impl PanelState {
         if let Some(old) = self.stt_engine.swap(Some(engine)) {
             release_engine(old);
         }
-        self.model_ready_note =
-            (self.active_model.as_deref() != Some(load.id)).then(|| models::resolve(load.id).label);
         self.active_model = Some(load.id.into());
         self.active_use_gpu = load.use_gpu;
         self.model_error = None;
@@ -1070,8 +1064,7 @@ impl PanelState {
             self.installed_models.push(id.clone());
         }
         if self.selected_model == id {
-            let use_gpu = self.selected_use_gpu;
-            self.install_engine(&id, use_gpu);
+            self.select_model(&id);
         }
         true
     }
@@ -1086,7 +1079,6 @@ impl PanelState {
             return;
         }
         self.selected_use_gpu = on;
-        self.model_ready_note = None;
 
         if self.preview {
             self.cancel_load();
@@ -1097,6 +1089,12 @@ impl PanelState {
             return;
         }
 
+        // A download does not change the engine that the GPU switch controls.
+        if self.loading().is_none() {
+            if let Some(active) = &self.active_model {
+                self.selected_model.clone_from(active);
+            }
+        }
         let spec = models::resolve(&self.selected_model);
         let installed = models::find_dir(spec, self.model_dir().as_deref()).is_some();
         if !installed || self.is_active_model(spec.id, on) {
@@ -1141,7 +1139,6 @@ impl PanelState {
         let request = Arc::downgrade(&load);
         self.pending = Some(PendingModel::Loading(load));
         self.model_error = None;
-        self.model_ready_note = None;
         self.model_progress_drawn = 0;
         let device = if use_gpu {
             trit::Device::Gpu
@@ -1189,7 +1186,6 @@ impl PanelState {
         }
         let spec = models::resolve(id);
         self.selected_model = spec.id.to_string();
-        self.model_ready_note = None;
         let installed = self.installed_models.iter().any(|id| id == spec.id);
         if installed && !self.is_active_model(spec.id, self.selected_use_gpu) {
             self.install_engine(spec.id, self.selected_use_gpu);
@@ -1199,32 +1195,35 @@ impl PanelState {
         }
     }
 
-    fn start_model_download(&mut self) {
-        if self.preview || self.loading().is_some() {
+    fn start_model_download(&mut self, id: &str) {
+        if self.preview
+            || self.pending.is_some()
+            || matches!(
+                *self.model_phase.lock(),
+                DownloadPhase::Downloading { .. } | DownloadPhase::Ready { .. }
+            )
+        {
             return;
         }
-        if let DownloadPhase::Downloading { id, .. } = &*self.model_phase.lock() {
-            if id != &self.selected_model {
-                self.model_error = Some("Wait for the current download to finish.".into());
-            }
-            return;
-        }
-        let spec = models::resolve(&self.selected_model);
+        self.model_error = None;
+        let spec = models::resolve(id);
         if models::find_dir(spec, self.model_dir().as_deref()).is_some() {
-            let use_gpu = self.selected_use_gpu;
-            self.install_engine(spec.id, use_gpu);
+            if !self.installed_models.iter().any(|id| id == spec.id) {
+                self.installed_models.push(spec.id.into());
+            }
+            *self.model_phase.lock() = DownloadPhase::Idle;
+            self.select_model(spec.id);
             return;
         }
+        self.selected_model = spec.id.into();
         let dest = models::install_dir(spec);
-        let id = spec.id.to_string();
         let phase = Arc::clone(&self.model_phase);
         let app_handle = self.app_handle.clone();
         *phase.lock() = DownloadPhase::Downloading {
-            id: id.clone(),
+            id: spec.id.into(),
             progress: models::DownloadProgress::start(spec),
         };
         std::thread::spawn(move || {
-            let spec = models::resolve(&id);
             let result = models::download(spec, &dest, |progress| {
                 *phase.lock() = DownloadPhase::Downloading {
                     id: spec.id.to_string(),
@@ -2002,6 +2001,135 @@ fn render_stats_tab(s: &PanelState) -> El {
     )
 }
 
+fn render_model_section(s: &PanelState) -> El {
+    let phase = s.model_phase.lock().clone();
+    let switching = s.loading().filter(|load| load.use_gpu != s.active_use_gpu);
+    let gpu_sub = if s.active_model.is_none() && s.loading().is_none() {
+        "Applies when you load a model.".to_string()
+    } else {
+        gpu_row_subtitle(
+            switching.map(|load| load.use_gpu),
+            s.active_use_gpu,
+            s.gpu_adapter.as_deref(),
+        )
+    };
+    let mut section = controls::section("Speech model").row(controls::switch_row(
+        "use_gpu_row",
+        "Use GPU",
+        gpu_sub,
+        s.selected_use_gpu,
+        |s: &mut PanelState, _| s.set_use_gpu(!s.selected_use_gpu),
+    ));
+
+    // Older installations can keep dictating until the user changes models.
+    if let Some(id) = s
+        .active_model
+        .as_deref()
+        .filter(|id| !models::picker_models().any(|m| m.id == *id))
+    {
+        section = section.note(controls::inset(controls::inline_message(
+            Severity::Info,
+            format!("{} is active.", models::resolve(id).label),
+        )));
+    }
+
+    for spec in models::picker_models() {
+        let id = spec.id;
+        let active = s.active_model.as_deref() == Some(id);
+        let installed = s.installed_models.iter().any(|known| known == id);
+        let key = format!("model_row:{id}");
+        let description = if id == models::UNIFIED_ID {
+            "English only, INT8"
+        } else {
+            "Fast dictation"
+        };
+        let caption = format!("{description} · {}", spec.size_label);
+        let model_row = if active {
+            controls::line_row(
+                spec.label,
+                format!("Active · {description}"),
+                icon(&controls::ICON_CHECK_CIRCLE, 18.0)
+                    .color(theme::success())
+                    .key(format!("active_model:{id}")),
+            )
+            .key(key)
+        } else if s.loading().is_some_and(|load| load.id == id) {
+            controls::line_row(
+                spec.label,
+                "Loading model",
+                text(format!("{}%", s.model_progress_drawn / 10))
+                    .font(theme::META)
+                    .color(theme::muted()),
+            )
+            .key(key)
+        } else if installed {
+            controls::clickable_row(
+                key,
+                spec.label,
+                format!("Installed · {description}"),
+                text("Use").font(theme::LABEL_SM).color(theme::accent()),
+                move |s: &mut PanelState, _| s.select_model(id),
+            )
+        } else {
+            let (label, downloading) = match &phase {
+                DownloadPhase::Downloading {
+                    id: target,
+                    progress,
+                } if target == id => (
+                    format!("{}%", models::percent(progress.done, progress.total)),
+                    true,
+                ),
+                DownloadPhase::Failed { id: target, .. } if target == id => ("Retry".into(), false),
+                _ => ("Download".into(), false),
+            };
+            let disabled = s.pending.is_some()
+                || matches!(
+                    phase,
+                    DownloadPhase::Downloading { .. } | DownloadPhase::Ready { .. }
+                );
+            controls::line_row(
+                spec.label,
+                caption,
+                controls::button(
+                    format!("download_model:{id}"),
+                    label,
+                    ButtonVariant::Secondary,
+                    disabled,
+                    downloading,
+                    move |s: &mut PanelState, _| s.start_model_download(id),
+                )
+                .label(format!("Download {}", spec.label)),
+            )
+            .key(key)
+        };
+        section = section.row(model_row);
+    }
+    match &phase {
+        DownloadPhase::Downloading { progress, .. } => {
+            section = section.note(controls::inset(controls::progress_bar(
+                "model_progress",
+                progress.done,
+                progress.total,
+            )));
+        }
+        DownloadPhase::Failed { message, .. } => {
+            section = section.note(controls::inset(controls::inline_message(
+                Severity::Danger,
+                message.clone(),
+            )));
+        }
+        _ => {}
+    }
+    if s.loading().is_some() {
+        section = section.note(controls::inset(controls::progress_bar(
+            "model_load",
+            u64::from(s.model_progress_drawn),
+            1000,
+        )));
+    }
+    section.build()
+}
+
 fn render_settings_tab(s: &PanelState) -> El {
     // --- Dictation section ---
     let mut dictation = controls::section("Dictation");
@@ -2090,7 +2218,9 @@ fn render_settings_tab(s: &PanelState) -> El {
         }
     }
 
-    let remove_fillers = s.settings.get(|config| config.remove_fillers);
+    let (remove_fillers, use_dictionary) = s
+        .settings
+        .get(|config| (config.remove_fillers, config.use_dictionary));
     dictation = dictation
         .row(controls::switch_row(
             "fillers_row",
@@ -2106,10 +2236,23 @@ fn render_settings_tab(s: &PanelState) -> El {
                 s.save_setting(|config| config.remove_fillers = on);
             },
         ))
+        .row(controls::switch_row(
+            "use_dictionary_row",
+            "Use dictionary",
+            if use_dictionary {
+                "Favor your saved names and terms."
+            } else {
+                "Your terms are saved but inactive."
+            },
+            use_dictionary,
+            |s: &mut PanelState, _| {
+                s.save_setting(|config| config.use_dictionary = !config.use_dictionary);
+            },
+        ))
         .row(controls::clickable_row(
             "dictionary_row",
-            "Dictionary",
-            "Names and terms TDT should spell your way.",
+            "Saved terms",
+            "One name or phrase per line.",
             controls::secondary_button("dictionary_btn", "Edit", |s: &mut PanelState, _| {
                 s.open_dictionary();
             }),
@@ -2120,189 +2263,6 @@ fn render_settings_tab(s: &PanelState) -> El {
         dictation = dictation.note(controls::inset(controls::inline_message(
             Severity::Danger,
             error.clone(),
-        )));
-    }
-
-    // --- Model section ---
-    let spec = models::resolve(&s.selected_model);
-    let installed = s.installed_models.iter().any(|id| id == spec.id);
-    let loading_model_switch = s
-        .loading()
-        .is_some_and(|loading| loading.id == spec.id && s.active_model.as_deref() != Some(spec.id));
-    let gpu_switching_to = s
-        .loading()
-        .filter(|loading| {
-            loading.use_gpu != s.active_use_gpu || s.active_model.as_deref() == Some(loading.id)
-        })
-        .map(|loading| loading.use_gpu);
-
-    let model_phase = s.model_phase.lock().clone();
-    let downloading = matches!(
-        &model_phase,
-        DownloadPhase::Downloading { id, .. } if id == spec.id
-    );
-    let model_sub = match &model_phase {
-        DownloadPhase::Downloading { id, progress } if id == spec.id => format!(
-            "Downloading {} ({} of {}).",
-            models::file_label(&progress.file),
-            progress.file_index,
-            progress.file_count
-        ),
-        DownloadPhase::Failed { id, message } if id == spec.id => message.clone(),
-        _ if loading_model_switch => {
-            let percent = s.model_progress_drawn / 10;
-            match s
-                .active_model
-                .as_deref()
-                .filter(|active| *active != spec.id)
-            {
-                Some(active) => format!(
-                    "Loading, {percent}%. {} runs until it is ready.",
-                    models::resolve(active).label
-                ),
-                None => format!("Loading, {percent}%."),
-            }
-        }
-        _ if s.active_model.as_deref() == Some(spec.id) => "Active".to_string(),
-        _ if installed => "Installed, not in use".to_string(),
-        _ => "Not downloaded".to_string(),
-    };
-
-    let model_rows = CATALOG.iter().map(|option| {
-        let selected = option.id == spec.id;
-        let status = if selected {
-            model_sub.clone()
-        } else if s.installed_models.iter().any(|id| id == option.id) {
-            "Installed".to_string()
-        } else {
-            "Not downloaded".to_string()
-        };
-        let mut mark = row().size(theme::TRAILING_SLOT, 20.0).center();
-        if selected {
-            mark = mark.child(icon(&controls::ICON_CHECK, 14.0).color(theme::accent()));
-        }
-        let option_id = option.id;
-        controls::clickable_row(
-            format!("model_row:{option_id}"),
-            option.label,
-            format!("{} · {status}", option.size_label),
-            mark,
-            move |s: &mut PanelState, _| {
-                if s.selected_model != option_id {
-                    s.select_model(option_id);
-                }
-            },
-        )
-    });
-
-    let download_action = match &model_phase {
-        DownloadPhase::Downloading { id, progress } if id == spec.id => {
-            format!("{}%", models::percent(progress.done, progress.total))
-        }
-        DownloadPhase::Failed { id, .. } if id == spec.id => "Try again".to_string(),
-        _ => "Download".to_string(),
-    };
-    let show_download =
-        !installed || matches!(&model_phase, DownloadPhase::Failed { id, .. } if id == spec.id);
-    let model_meter = match &model_phase {
-        DownloadPhase::Downloading { id, progress } if id == spec.id => Some(
-            controls::progress_bar("model_progress", progress.done, progress.total),
-        ),
-        _ if loading_model_switch => Some(controls::progress_bar(
-            "model_load",
-            u64::from(s.model_progress_drawn),
-            1000,
-        )),
-        _ => None,
-    };
-    let ready_note = s
-        .model_ready_note
-        .filter(|_| s.active_model.as_deref() == Some(spec.id))
-        .map(|label| format!("{label} is loaded and ready."));
-    let running_note = if !loading_model_switch {
-        s.active_model
-            .as_ref()
-            .filter(|active| active.as_str() != s.selected_model)
-            .map(|active| {
-                if installed {
-                    format!("{} is still running.", models::resolve(active).label)
-                } else {
-                    format!(
-                        "{} keeps running until you download this model.",
-                        models::resolve(active).label
-                    )
-                }
-            })
-    } else {
-        None
-    };
-    let show_activate = installed
-        && (s.active_model.as_deref() != Some(spec.id) || s.active_use_gpu != s.selected_use_gpu)
-        && s.loading().is_none();
-
-    let mut model_section = controls::section("Model").rows(model_rows);
-    if let Some(note) = running_note {
-        model_section = model_section.note(controls::inset(controls::inline_message(
-            Severity::Info,
-            note,
-        )));
-    }
-    let has_model_meter = model_meter.is_some();
-    if let Some(meter) = model_meter {
-        model_section = model_section.note(controls::inset(meter));
-    }
-    if let Some(note) = ready_note {
-        model_section = model_section.note(controls::inset(controls::inline_message(
-            Severity::Success,
-            note,
-        )));
-    }
-    if show_activate || show_download {
-        let mut actions = row().flex_wrap().gap(8.0);
-        if show_activate {
-            actions = actions.child(controls::secondary_button(
-                "activate_model",
-                "Use this model",
-                |s: &mut PanelState, _| {
-                    let id = s.selected_model.clone();
-                    let use_gpu = s.selected_use_gpu;
-                    s.install_engine(&id, use_gpu);
-                },
-            ));
-        }
-        if show_download {
-            actions = actions.child(controls::button(
-                "download_model_btn",
-                download_action,
-                ButtonVariant::Secondary,
-                downloading,
-                downloading,
-                |s: &mut PanelState, _| s.start_model_download(),
-            ));
-        }
-        model_section = model_section.note(controls::inset(actions));
-    }
-
-    let gpu_adapter = s
-        .active_use_gpu
-        .then_some(s.gpu_adapter.as_deref())
-        .flatten();
-    let gpu_sub = gpu_row_subtitle(gpu_switching_to, s.selected_use_gpu, gpu_adapter);
-    model_section = model_section.row(controls::switch_row(
-        "use_gpu_row",
-        "Use GPU",
-        gpu_sub,
-        s.selected_use_gpu,
-        |s: &mut PanelState, _| {
-            let on = !s.selected_use_gpu;
-            s.set_use_gpu(on);
-        },
-    ));
-    if gpu_switching_to.is_some() && !has_model_meter {
-        model_section = model_section.note(controls::inset(controls::progress_bar(
-            "gpu_load",
-            u64::from(s.model_progress_drawn),
-            1000,
         )));
     }
 
@@ -2441,7 +2401,7 @@ fn render_settings_tab(s: &PanelState) -> El {
         .w_full()
         .gap(theme::GAP_SECTION + 4.0)
         .child(dictation.build())
-        .child(model_section.build());
+        .child(render_model_section(s));
 
     if let Some(error) = &s.model_error {
         page = page.child(controls::inline_message(Severity::Danger, error.clone()));
@@ -2632,11 +2592,8 @@ pub const PANEL_SCENES: &[SceneEntry<PanelState>] = scenes!(s;
     },
     "panel.model.failed" => {
         *s.model_phase.lock() = DownloadPhase::Failed {
-            id: s.selected_model.clone(),
-            message: format!(
-                "Download failed. Check your connection and try again. {} is still active.",
-                models::DEFAULT.label
-            ),
+            id: PREVIEW_OTHER_MODEL.into(),
+            message: "Download failed. Check your connection and try again.".into(),
         };
     },
     "panel.model.loading" => {
@@ -2653,7 +2610,6 @@ pub const PANEL_SCENES: &[SceneEntry<PanelState>] = scenes!(s;
         s.installed_models.push(PREVIEW_OTHER_MODEL.into());
         s.selected_model = PREVIEW_OTHER_MODEL.into();
         s.active_model = Some(PREVIEW_OTHER_MODEL.into());
-        s.model_ready_note = Some(models::resolve(PREVIEW_OTHER_MODEL).label);
     },
     "panel.recovery" => s.set_error(
         "Microphone disconnected. Connect a microphone, check Windows microphone access, then choose Retry microphone.".into(),
@@ -2710,7 +2666,7 @@ fn gpu_row_subtitle(
             Some(adapter) => format!("Running on GPU ({adapter})."),
             None => "Running on GPU.".to_string(),
         },
-        None => "Running on CPU. Turn on to run speech on your GPU.".to_string(),
+        None => "Running on CPU.".to_string(),
     }
 }
 
@@ -2834,10 +2790,7 @@ mod tests {
             "Running on GPU (NVIDIA GeForce RTX 4090, Dx12, f16)."
         );
         assert_eq!(gpu_row_subtitle(None, true, None), "Running on GPU.");
-        assert_eq!(
-            gpu_row_subtitle(None, false, None),
-            "Running on CPU. Turn on to run speech on your GPU."
-        );
+        assert_eq!(gpu_row_subtitle(None, false, None), "Running on CPU.");
     }
 
     #[test]
@@ -2883,6 +2836,7 @@ mod tests {
         let mut panel = test_panel(None);
         panel.active_tab = SettingsTab::Settings;
         let initial_fillers = panel.settings.get(|config| config.remove_fillers);
+        let initial_dictionary = panel.settings.get(|config| config.use_dictionary);
         let initial_gpu = panel.selected_use_gpu;
 
         let mut rt = panel_runtime(panel);
@@ -2894,9 +2848,71 @@ mod tests {
             !initial_fillers
         );
 
+        rt.click("use_dictionary_row");
+        assert_eq!(
+            rt.state.settings.get(|config| config.use_dictionary),
+            !initial_dictionary
+        );
+
+        // The model list can put the GPU switch below the viewport.
+        let (x, y) = rt.find("use_gpu_row").unwrap();
+        rt.wheel(x, PANEL_HEIGHT / 2.0, PANEL_HEIGHT / 2.0 - y);
+        rt.frame(0.1);
+        assert!(rt.find("model_row:parakeet-tdt-0.6b-v3").is_some());
+        assert!(rt.find("model_row:parakeet-unified-en").is_some());
+        assert!(rt.find("model_row:parakeet-tdt-0.6b-v3-q8_0").is_none());
+        assert!(rt.find("model_row:cohere-transcribe-2-q8").is_none());
+        let selected = rt.state.selected_model.clone();
         rt.click("use_gpu_row");
+        assert_eq!(rt.state.selected_model, selected);
         assert_eq!(rt.state.selected_use_gpu, !initial_gpu);
         assert_eq!(rt.state.active_use_gpu, !initial_gpu);
+    }
+
+    #[test]
+    fn picker_marks_only_the_active_model_and_preserves_the_device() {
+        let mut panel = test_panel(None);
+        panel.reset_preview();
+        panel.active_use_gpu = true;
+        panel.selected_use_gpu = true;
+        let mut rt = panel_runtime(panel);
+        rt.frame(0.0);
+        assert!(rt.find("active_model:parakeet-tdt-0.6b-v3").is_some());
+        assert!(rt.find("download_model:parakeet-unified-en").is_some());
+        assert!(rt.find("active_model:parakeet-unified-en").is_none());
+        rt.update(|s, _| s.installed_models.push(super::models::UNIFIED_ID.into()));
+        rt.frame(0.1);
+        let row = "model_row:parakeet-unified-en";
+        let (x, y) = rt.find(row).unwrap();
+        rt.wheel(x, PANEL_HEIGHT / 2.0, PANEL_HEIGHT / 2.0 - y);
+        rt.frame(0.1);
+        rt.click(row);
+        assert_eq!(
+            rt.state.active_model.as_deref(),
+            Some(super::models::UNIFIED_ID)
+        );
+        rt.frame(0.3);
+        assert!(rt.find("active_model:parakeet-unified-en").is_some());
+        assert!(rt.find("active_model:parakeet-tdt-0.6b-v3").is_none());
+        assert!(rt.state.active_use_gpu);
+    }
+
+    #[test]
+    fn a_completed_download_does_not_override_a_later_choice() {
+        let mut panel = test_panel(None);
+        panel.reset_preview();
+        *panel.model_phase.lock() = super::DownloadPhase::Ready {
+            id: super::models::UNIFIED_ID.into(),
+        };
+        assert!(panel.take_ready_model());
+        assert_eq!(
+            panel.active_model.as_deref(),
+            Some(super::models::DEFAULT_MODEL_ID)
+        );
+        assert!(panel
+            .installed_models
+            .iter()
+            .any(|id| id == super::models::UNIFIED_ID));
     }
 
     #[test]

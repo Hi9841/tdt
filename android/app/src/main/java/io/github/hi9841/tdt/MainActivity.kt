@@ -129,9 +129,10 @@ private fun HomeScreen(app: TdtApp) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var selected by remember { mutableStateOf(app.settings.model) }
+    val memory = remember { totalMemory(context) }
     val files = remember { mutableStateMapOf<SpeechModel, Files>() }
     LaunchedEffect(Unit) {
-        for (model in SpeechModel.entries) {
+        for (model in (SpeechModel.choices + selected).distinct()) {
             files[model] = if (app.engineFor(model).isInstalled()) Files.Installed else Files.Missing
         }
     }
@@ -189,6 +190,7 @@ private fun HomeScreen(app: TdtApp) {
                     files = files[selected] ?: Files.Checking,
                     canRecord = canRecord,
                     bubbleOn = bubbleOn,
+                    fits = memory >= selected.minMemoryBytes,
                     onDownload = { ask(selected) },
                     onMicrophone = { micPermission.launch(Manifest.permission.RECORD_AUDIO) },
                     modifier = Modifier.enter(1),
@@ -197,8 +199,7 @@ private fun HomeScreen(app: TdtApp) {
             if (installed) TryCard(app, canRecord, { micPermission.launch(Manifest.permission.RECORD_AUDIO) }, Modifier.enter(2))
             if (ready && BuildConfig.BUBBLE) TipsCard(Modifier.enter(3))
             Section("Speech model", Modifier.enter(4)) {
-                val memory = remember { totalMemory(context) }
-                SpeechModel.entries.forEach { model ->
+                SpeechModel.choices.forEach { model ->
                     ModelCard(
                         model = model,
                         files = files[model] ?: Files.Checking,
@@ -316,6 +317,7 @@ private fun Section(title: String, modifier: Modifier, content: @Composable Colu
 private fun SetupCard(
     selected: SpeechModel,
     files: Files,
+    fits: Boolean,
     canRecord: Boolean,
     bubbleOn: Boolean,
     onDownload: () -> Unit,
@@ -336,7 +338,11 @@ private fun SetupCard(
                     if (files is Files.Failed) {
                         Text(files.message, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                     }
-                    PrimaryButton("Download · ${selected.megabytes} MB", onDownload)
+                    if (fits) {
+                        PrimaryButton("Download · ${selected.megabytes} MB", onDownload)
+                    } else {
+                        Text("This model needs more memory than this phone has.")
+                    }
                 }
             }
         }

@@ -2,6 +2,8 @@ package io.github.hi9841.tdt
 
 import android.content.Context
 import io.github.hi9841.tdt.engine.SpeechModel
+import io.github.hi9841.tdt.model.ModelPack
+import io.github.hi9841.tdt.model.ModelStore
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -36,6 +38,8 @@ class History(context: Context) {
 /** User settings. */
 class Settings(context: Context) {
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+    // Older installs used Redux without writing a preference until the first switch.
+    private val hasRedux by lazy { ModelStore(context, ModelPack.Redux).isInstalled() }
 
     var removeFillers: Boolean
         get() = prefs.getBoolean("remove_fillers", true)
@@ -47,7 +51,10 @@ class Settings(context: Context) {
         set(value) = prefs.edit().putBoolean("sounds", value).apply()
 
     var model: SpeechModel
-        get() = SpeechModel.entries.firstOrNull { it.name == prefs.getString("model", null) } ?: SpeechModel.Redux
+        get() {
+            val saved = prefs.getString("model", null)
+            return SpeechModel.resolve(saved, saved == null && hasRedux)
+        }
         set(value) = prefs.edit().putString("model", value.name).apply()
 
     /** Names and terms the user added, one per entry. TDT ships none. */

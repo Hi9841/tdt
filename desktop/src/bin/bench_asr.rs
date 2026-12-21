@@ -8,6 +8,9 @@
 //! `--gap` waits this long before each clip. Real takes come after idle time:
 //! the memory goes back to the system after 5 s, and the cores sleep.
 //! `--native` runs TDT's Rust engine on each whole clip instead of the app path.
+//! `--model ID` selects a catalog entry for either path. Native defaults to Redux.
+//! `--device cpu|gpu` selects the same backend as Settings.
+//! `--no-dictionary` disables saved terms for the app path.
 //! `--whole` keeps the quiet after the last word. Noise-only and quiet-speech
 //! clips are under the trim level, so the trim would cut them to 150 ms.
 //! `--chunk-ms` sets the length of the chunks that the app path gets (100 ms
@@ -43,6 +46,9 @@ struct Clip {
 }
 
 struct Options {
+    model: Option<&'static ModelSpec>,
+    device: trit::Device,
+    use_dictionary: bool,
     dir: PathBuf,
     realtime: bool,
     native: bool,
@@ -54,6 +60,11 @@ struct Options {
 
 fn parse_options() -> Options {
     let mut options = Options {
+        model: None,
+        device: std::env::var("TRIT_DEVICE").map_or(trit::Device::Cpu, |d| {
+            trit::Device::parse(&d.to_ascii_lowercase()).expect("Invalid TRIT_DEVICE")
+        }),
+        use_dictionary: true,
         dir: std::env::var_os("LOCALAPPDATA").map_or_else(
             || std::env::temp_dir().join("tdt-bench-audio"),
             |l| PathBuf::from(l).join("Temp").join("tdt-bench-audio"),
@@ -68,9 +79,21 @@ fn parse_options() -> Options {
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--model" => {
+                let name = args.next().expect("--model needs a catalog id");
+                options.model = Some(
+                    voice_stt_desktop::stt::models::by_id(&name)
+                        .unwrap_or_else(|| panic!("Unknown model {name}")),
+                );
+            }
+            "--device" => {
+                let name = args.next().expect("--device needs cpu or gpu");
+                options.device = trit::Device::parse(&name).expect("Invalid device");
+            }
             "--dir" => options.dir = args.next().map(PathBuf::from).unwrap_or(options.dir),
             "--realtime" => options.realtime = true,
             "--native" => options.native = true,
+            "--no-dictionary" => options.use_dictionary = false,
             "--whole" => options.whole = true,
             "--gap" => {
                 let seconds = args.next().and_then(|gap| gap.parse().ok()).unwrap_or(0);
@@ -209,6 +232,10 @@ fn feed(clip: &Clip, realtime: bool, chunk_ms: u64) -> crossbeam_channel::Receiv
 fn bench_model(spec: &ModelSpec, clips: &[Clip], options: &Options) {
     println!("\nModel: {} ({})", spec.label, spec.id);
     let Some(model_dir) = find_dir(spec, None) else {
+        if options.model.is_some() {
+            eprintln!("Model {} is missing.", spec.id);
+            std::process::exit(1);
+        }
         println!("Skipped: model directory not found.");
         return;
     };
@@ -217,15 +244,17 @@ fn bench_model(spec: &ModelSpec, clips: &[Clip], options: &Options) {
     println!("Folder: {}", model_dir.display());
 
     let t0 = Instant::now();
-    let engine = SttEngine::new(&model_dir, spec);
+    let engine = SttEngine::new_with_device(&model_dir, spec, options.device);
     if let Err(e) = engine.prepare() {
-        println!("Failed to prepare engine: {e}");
-        return;
+        eprintln!("Failed to prepare engine: {e}");
+        std::process::exit(1);
     }
     println!("Init: {} ms", t0.elapsed().as_millis());
 
     for run in 1..=options.repeat {
         let mut latencies = Vec::new();
+        let mut busy = Duration::ZERO;
+        let mut audio = 0.0_f64;
         let mut errors = 0;
         let mut format_errors = 0;
         let mut reference_words = 0;
@@ -234,8 +263,11 @@ fn bench_model(spec: &ModelSpec, clips: &[Clip], options: &Options) {
         for clip in clips {
             std::thread::sleep(options.gap);
             let rx = feed(clip, options.realtime, options.chunk_ms);
-            match engine.transcribe_live_reporting(&rx) {
+            let started = Instant::now();
+            match engine.transcribe_live_with_dictionary(&rx, options.use_dictionary) {
                 Ok(res) => {
+                    busy += started.elapsed();
+                    audio += f64::from(clip.duration_secs);
                     let latency_ms = res.latency(res.transcribed).total_ms();
                     latencies.push(latency_ms);
                     let windows = res.duration_secs * SAMPLE_RATE as f32 > WINDOW_SAMPLES as f32;
@@ -254,6 +286,13 @@ fn bench_model(spec: &ModelSpec, clips: &[Clip], options: &Options) {
             }
         }
         latencies.sort_unstable();
+        if !options.realtime && latencies.len() == clips.len() {
+            println!(
+                "App run={run} wall_ms={:.3} realtime_x={:.2}",
+                busy.as_secs_f64() * 1e3,
+                audio / busy.as_secs_f64()
+            );
+        }
         let p50 = latencies.get(latencies.len() / 2).copied().unwrap_or(0);
         let total: u64 = latencies.iter().sum();
         let wer = if reference_words == 0 {
@@ -292,16 +331,24 @@ fn score(reference: &str, text: &str) -> (usize, usize, usize) {
 }
 
 fn bench_native(clips: &[Clip], options: &Options) {
-    let Some(model_dir) = find_dir(&voice_stt_desktop::stt::models::REDUX_BENCHMARK, None) else {
+    let spec = options
+        .model
+        .unwrap_or(&voice_stt_desktop::stt::models::REDUX_BENCHMARK);
+    let Some(model_dir) = find_dir(spec, None) else {
+        if options.model.is_some() {
+            eprintln!("Model {} is missing.", spec.id);
+            std::process::exit(1);
+        }
         println!("Skipped: model directory not found.");
         return;
     };
     let started = Instant::now();
-    let engine = match Trit::load(&model_dir) {
+    let load = spec.load_options(options.device);
+    let engine = match Trit::load_reporting(&model_dir, &load, None) {
         Ok(engine) => engine,
         Err(e) => {
-            println!("Failed to load the native engine: {e}");
-            return;
+            eprintln!("Failed to load the native engine: {e}");
+            std::process::exit(1);
         }
     };
     println!(
@@ -311,7 +358,7 @@ fn bench_native(clips: &[Clip], options: &Options) {
     println!("Folder: {}", model_dir.display());
     // TDT_DICTIONARY: one term per line. TDT_BIAS: "start,cont,margin[,min_start,min_prefix]"
     // (Canary, Moonshine).
-    if let Some(path) = std::env::var_os("TDT_DICTIONARY") {
+    if let Some(path) = std::env::var_os("TDT_DICTIONARY").filter(|_| options.use_dictionary) {
         let terms: Vec<String> = std::fs::read_to_string(&path)
             .unwrap_or_default()
             .lines()
@@ -359,14 +406,23 @@ fn whole_clips(
     label: &str,
     mut transcribe: impl FnMut(&[f32]) -> String,
 ) {
+    let audio = clips
+        .iter()
+        .map(|c| f64::from(c.duration_secs))
+        .sum::<f64>();
+    if options.model.is_some() {
+        transcribe(&clips[0].samples);
+    }
     for run in 1..=options.repeat {
         let (mut errors, mut format_errors, mut words) = (0, 0, 0);
         let mut latencies = Vec::new();
+        let mut busy = Duration::ZERO;
         for clip in clips {
             let started = Instant::now();
             let text = transcribe(&clip.samples);
             let elapsed = started.elapsed();
-            latencies.push(elapsed.as_millis() as u64);
+            busy += elapsed;
+            latencies.push(elapsed);
             let mut note = String::new();
             if let Some(reference) = &clip.reference {
                 let (e, f, w) = score(reference, &text);
@@ -379,11 +435,16 @@ fn whole_clips(
             print_clip(clip, ms, &note, &text);
         }
         latencies.sort_unstable();
-        let total: u64 = latencies.iter().sum();
+        let total = busy.as_millis();
+        println!(
+            "Native run={run} wall_ms={:.3} realtime_x={:.2}",
+            busy.as_secs_f64() * 1e3,
+            audio / busy.as_secs_f64()
+        );
         println!(
             "SUMMARY run={run} engine={label} clips={} latency_p50_ms={} latency_total_ms={total} wer_pct={:.2} errors={errors} format_errors={format_errors} words={words}",
             latencies.len(),
-            latencies[latencies.len() / 2],
+            latencies[latencies.len() / 2].as_millis(),
             100.0 * errors as f64 / words.max(1) as f64
         );
     }
@@ -391,6 +452,15 @@ fn whole_clips(
 
 fn main() {
     let options = parse_options();
+    if let Ok(device) = std::env::var("TRIT_DEVICE") {
+        if !device.eq_ignore_ascii_case(options.device.name()) {
+            eprintln!("TRIT_DEVICE overrides the requested device. Set --device to match it.");
+            std::process::exit(2);
+        }
+    }
+    if options.device == trit::Device::Gpu {
+        println!("GPU: {}", trit::gpu_adapter().expect("GPU unavailable"));
+    }
     let clips = load_clips(&options.dir, options.whole);
     if clips.is_empty() {
         println!("No wav clips found in {}", options.dir.display());
@@ -406,7 +476,7 @@ fn main() {
         bench_native(&clips, &options);
         return;
     }
-    for spec in CATALOG {
+    for spec in options.model.map_or(CATALOG, std::slice::from_ref) {
         bench_model(spec, &clips, &options);
     }
 }
