@@ -15,7 +15,7 @@ The model is a distilled ELECTRA-small token classifier (`desktop/assets/correct
 
 A deterministic decoder (`src/decode.rs`) finds the highest-scoring valid mark sequence, and `src/result.rs` builds the output text from those marks. Because the model never generates text, the output can only contain words the speaker actually said.
 
-Inference in `src/kernel.rs` uses hand-written AVX2 on `x86_64` and NEON on `aarch64` with a portable scalar fallback; every target produces the exact same integer sums.
+Inference in `src/kernel.rs` packs weights into `[N/16][K/4][16][4]` panels and dynamically quantizes activations per row to `u8`, running hand-written AVX-512VNNI, AVX-VNNI, and AVX2 kernels on `x86_64`, NEON on `aarch64`, and a portable scalar fallback, parallelized across a persistent spin-team pool (`src/team.rs`). Every target and thread count produces bit-for-bit identical outputs.
 
 ## Threshold and accuracy
 
@@ -23,12 +23,12 @@ TDT applies a correction only when the lowest probability among non-`Keep` marks
 
 | Set | Exact fix | Harmed | False positive |
 |---|---|---|---|
-| Locked `people.txt` (300 corrections + 300 plain) | 51.7% | 4.3% | 0.33% (1/300) |
-| Locked `adversarial.txt` (250 hard + 250 traps) | 38.4% | 4.8% | 4.40% (11/250) |
-| Unseen real sentences (60,000, Taskmaster/Common Voice) | — | — | 0.025% (15/60,000; 6 are real corrections) |
+| Locked `people.txt` (300 corrections + 300 plain) | 52.0% | 4.7% | 0.33% (1/300) |
+| Locked `adversarial.txt` (250 hard + 250 traps) | 38.4% | 4.4% | 5.20% (13/250) |
+| Unseen real sentences (5,000, Taskmaster/Common Voice) | — | — | 0.040% (2/5,000) |
 | Owner's saved takes (162) | — | — | 0.000% (0/162) |
 
-At `0.98`, Rust int8 inference matches Python f32 (`training/train.py`) on the written benchmark lines with only borderline threshold flips.
+On an AMD Ryzen 9 7950X3D (8 threads, AVX-512VNNI, steady-state `corrector-check time`): 17 tokens `0.45 ms` p50, 36 tokens `0.67 ms` p50, 74 tokens `1.20 ms` p50, 147 tokens `2.70 ms` p50.
 
 ## Training and export
 

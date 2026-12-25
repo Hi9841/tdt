@@ -6,21 +6,18 @@
 use crate::audio::mel::MelFrontend;
 use crate::config::Json;
 use crate::cpu::kernels::{QuantRef, QuantSlab, QuantSpec, Quantized};
+use crate::cpu::pace::Pace;
 use crate::cpu::{activation, buf::Buf, fgemm, gemm::Dense, int8::Int8, team, tensors::Tensors};
 use crate::layers::{
     add_into, add_scaled_into, attention, attention_cache, attention_group_step, attention_with,
     linear, softmax_rows, stacked, HeadCache, HeadMajor, RmsNorm, Rotary,
 };
 use crate::models::files::Files;
-use crate::models::Family;
+use crate::models::on_cpu::OnCpu;
+use crate::models::parts::audio_encoder::QLayer;
+use crate::models::{has_speech, segments_of, Family};
 use crate::text::sentencepiece::Tokenizer;
 use crate::{Device, Options, Precision, Segment};
-use std::path::PathBuf;
-use std::sync::atomic::AtomicUsize;
-use std::sync::OnceLock;
-
-#[repr(align(64))]
-struct AlignedCounter(AtomicUsize);
 
 thread_local! {
     static ENC_ATTN_SCRATCH: std::cell::RefCell<Vec<f32>> =
@@ -79,13 +76,7 @@ struct Config {
     chunk: ChunkConfig,
 }
 
-#[cfg(all(
-    feature = "gpu",
-    any(
-        target_vendor = "apple",
-        all(target_pointer_width = "64", any(windows, unix))
-    )
-))]
+#[cfg(feature = "gpu")]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct GpuSpec {
     pub(crate) mels: usize,
@@ -117,13 +108,7 @@ pub(crate) struct GpuSpec {
 }
 
 impl Config {
-    #[cfg(all(
-        feature = "gpu",
-        any(
-            target_vendor = "apple",
-            all(target_pointer_width = "64", any(windows, unix))
-        )
-    ))]
+    #[cfg(feature = "gpu")]
     fn gpu_spec(&self) -> GpuSpec {
         GpuSpec {
             mels: self.enc.mels,
@@ -376,7 +361,7 @@ impl Subsampling {
     }
 }
 
-fn sub_len(n: usize) -> usize {
+pub(crate) fn sub_len(n: usize) -> usize {
     if n == 0 {
         0
     } else {
@@ -693,6 +678,7 @@ struct CpuModel {
     dec_blocks: Vec<DecBlock>,
     dec_rotary: Rotary,
     dec_final_norm: RmsNorm,
+    dec_pace: Pace,
 }
 
 impl CpuModel {
@@ -726,6 +712,7 @@ impl CpuModel {
             dec_blocks,
             dec_rotary,
             dec_final_norm,
+            dec_pace: Pace::default(),
         })
     }
 }
@@ -734,9 +721,7 @@ pub struct CohereV2 {
     config: Config,
     frontend: MelFrontend,
     tokenizer: Tokenizer,
-    model_dir: PathBuf,
-    precision: Precision,
-    cpu: OnceLock<Result<CpuModel, String>>,
+    cpu: OnCpu<CpuModel>,
     #[cfg(all(feature = "gpu", target_vendor = "apple"))]
     metal: Option<crate::gpu::metal::cohere_v2::CohereV2Metal>,
     #[cfg(all(
@@ -746,25 +731,11 @@ pub struct CohereV2 {
         not(target_vendor = "apple")
     ))]
     cuda: Option<crate::gpu::cuda::cohere_v2::CohereV2Cuda>,
+    #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+    wgpu: Option<crate::gpu::cohere_v2::CohereV2Wgpu>,
 }
 
 impl CohereV2 {
-    fn cpu_model(&self) -> Option<&CpuModel> {
-        let res = self.cpu.get_or_init(|| {
-            crate::cpu::store::in_turn(|| {
-                let files = Files::open(&self.model_dir)?;
-                CpuModel::load(&files, &self.config, self.precision, Device::Cpu)
-            })
-        });
-        match res {
-            Ok(m) => Some(m),
-            Err(err) => {
-                crate::log(&format!("cohere_v2 CPU fallback load failed: {err}"));
-                None
-            }
-        }
-    }
-
     fn prompt_for(&self, language: Option<&str>) -> Vec<usize> {
         let p = &self.config.prompt;
         let mut out = p.prefix.clone();
@@ -813,10 +784,19 @@ impl CohereV2 {
                 return self.tokenizer.decode(&ids).trim().to_string();
             }
         }
+        #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+        if let Some(wgpu) = &self.wgpu {
+            let prompt = self.prompt_for(options.language.as_deref());
+            if let Some(ids) = crate::gpu::try_run(|| {
+                wgpu.decode_features(&features, t_mel, n_valid, &prompt, options)
+            }) {
+                return self.tokenizer.decode(&ids).trim().to_string();
+            }
+        }
 
-        let Some(cpu) = self.cpu_model() else {
-            return String::new();
-        };
+        let load =
+            |files: &Files, precision| CpuModel::load(files, &self.config, precision, Device::Cpu);
+        let cpu = self.cpu.get(load);
 
         let (mut x, t_full, t_valid) = cpu.subsampling.forward(&features, t_mel, n_valid, mels);
         if t_valid == 0 {
@@ -1025,25 +1005,6 @@ const STRIP: usize = 48;
 const MAX_GROUP: usize = 128;
 /// Queries of one head in one attention task.
 const QUERY_ROWS: usize = 32;
-/// The phases of a block that hand their work out from a counter.
-const COUNTERS: usize = 9;
-
-/// An int8 layer as the persistent encoder reads it: the weights, the bias,
-/// and the form of the quantized input that they take.
-#[derive(Clone, Copy)]
-struct QLayer<'a> {
-    w: &'a Int8,
-    bias: Option<&'a [f32]>,
-    spec: QuantSpec,
-}
-
-impl<'a> QLayer<'a> {
-    fn of(dense: &'a Dense) -> Option<Self> {
-        let (w, bias) = dense.as_int8()?;
-        let spec = w.quant_spec()?;
-        (spec.group <= MAX_GROUP).then_some(Self { w, bias, spec })
-    }
-}
 
 /// The int8 layers of one encoder block.
 struct QBlock<'a> {
@@ -1175,10 +1136,7 @@ impl DecRun<'_> {
 
     /// `x += layer(q)` across the worker's static unit slice.
     unsafe fn q_residual(&self, w: &team::Worker<'_>, layer: QLayer<'_>, q: QuantRef<'_>) {
-        let units = w.range(layer.w.units());
-        layer
-            .w
-            .forward_q_units_residual(q, units, layer.bias, 1.0, self.x.as_mut_ptr(), self.c.d);
+        layer.add_own(w, q, self.x.as_mut_ptr(), self.c.d);
     }
 
     /// Rank 0 applies QK-norm, RoPE at `pos`, and appends K/V to `cache[l]`.
@@ -1303,6 +1261,8 @@ impl DecRun<'_> {
             id: 0,
         };
         if !rows.is_empty() {
+            let _product =
+                crate::prof::product(crate::prof::Product::Q8Vector, rows.len(), self.c.d, 1);
             let nb = self.norm.slice(0, self.c.d);
             let mut r = rows.start;
             while r < rows.end {
@@ -1368,15 +1328,16 @@ impl Run<'_> {
     /// `x += scale * layer(q)`, a unit of output columns at a time.
     unsafe fn add_product(
         &self,
-        next: &AtomicUsize,
+        shares: team::Shares<'_>,
         layer: QLayer<'_>,
         q: QuantRef<'_>,
         scale: f32,
     ) {
-        while let Some(unit) = team::claim(next, layer.w.units()) {
+        for (unit, frames) in shares.pieces(layer.w.units(), q.m, Int8::CUT_ROWS) {
             layer.w.forward_q_units_residual(
                 q,
                 unit..unit + 1,
+                frames,
                 layer.bias,
                 scale,
                 self.x.as_mut_ptr(),
@@ -1390,7 +1351,7 @@ impl Run<'_> {
     #[inline]
     unsafe fn swiglu_quant(
         &self,
-        next: &AtomicUsize,
+        shares: team::Shares<'_>,
         gate_up: QLayer<'_>,
         down: QuantSpec,
         (gate, up): (&mut [f32], &mut [f32]),
@@ -1402,9 +1363,9 @@ impl Run<'_> {
         let unit = gate_up.w.unit_rows();
         // The units of one group, and the first unit of the `up` half.
         let (units, up_first) = (group / unit, ff / unit);
-        while let Some(g) = team::claim(next, ff_groups) {
-            for f0 in (0..t).step_by(STRIP) {
-                let frames = f0..(f0 + STRIP).min(t);
+        for (g, cut) in shares.pieces(ff_groups, t, Int8::CUT_ROWS) {
+            for f0 in cut.clone().step_by(STRIP) {
+                let frames = f0..(f0 + STRIP).min(cut.end);
                 let product = |first: usize, tile: &mut [f32]| {
                     gate_up.w.forward_q_units_tiled(
                         q_in,
@@ -1434,12 +1395,12 @@ impl Run<'_> {
     /// Q, K and V of `qkv(q_d)`, each by head; K and V for the `t_valid`
     /// frames that the attention reads.
     #[inline]
-    unsafe fn qkv_by_head(&self, next: &AtomicUsize, qkv: QLayer<'_>) {
+    unsafe fn qkv_by_head(&self, shares: team::Shares<'_>, qkv: QLayer<'_>) {
         let (d, hd) = (self.c.d, self.c.head_dim);
         let q_in = self.q_d.view(self.t_full, d, qkv.spec.group);
         let unit = qkv.w.unit_rows();
         let units = d / unit;
-        while let Some(u) = team::claim(next, 3 * units) {
+        for u in shares.tasks(3 * units) {
             let (out, frames, col) = if u < units {
                 (self.q_or_gated, self.t_full, u * unit)
             } else if u < 2 * units {
@@ -1483,7 +1444,7 @@ impl Run<'_> {
 
     /// `q_d` gets the attention of each head, quantized for `out`:
     /// `QUERY_ROWS` queries of one head at a time.
-    unsafe fn attention_quant(&self, next: &AtomicUsize, out: QuantSpec) {
+    unsafe fn attention_quant(&self, shares: team::Shares<'_>, out: QuantSpec) {
         let (d, heads, hd) = (self.c.d, self.c.heads, self.c.head_dim);
         let (t_full, t_valid) = (self.t_full, self.t_valid);
         let scale = 1.0f32 / (hd as f32).sqrt();
@@ -1491,7 +1452,7 @@ impl Run<'_> {
         let chunks = t_full.div_ceil(chunk);
         ENC_ATTN_SCRATCH.with(|cell| {
             let mut scratch = cell.borrow_mut();
-            while let Some(task) = team::claim(next, heads * chunks) {
+            for task in shares.tasks(heads * chunks) {
                 let (h, first) = (task / chunks, (task % chunks) * chunk);
                 let rows = first..(first + chunk).min(t_full);
                 let m = rows.len();
@@ -1523,12 +1484,17 @@ impl Run<'_> {
     /// `q_or_gated` gets the gated input of the convolution: the first half
     /// of `pw1(q_d)` times the sigmoid of the second, and zeros for the
     /// frames after `t_valid`.
-    unsafe fn glu(&self, next: &AtomicUsize, pw1: QLayer<'_>, (a, b): (&mut [f32], &mut [f32])) {
+    unsafe fn glu(
+        &self,
+        shares: team::Shares<'_>,
+        pw1: QLayer<'_>,
+        (a, b): (&mut [f32], &mut [f32]),
+    ) {
         let (d, t_full, t_valid) = (self.c.d, self.t_full, self.t_valid);
         let q_in = self.q_d.view(t_full, d, pw1.spec.group);
         let unit = pw1.w.unit_rows();
         let units = d / unit;
-        while let Some(u) = team::claim(next, units) {
+        for u in shares.tasks(units) {
             let col = u * unit;
             for f0 in (0..t_valid).step_by(STRIP) {
                 let frames = f0..(f0 + STRIP).min(t_valid);
@@ -1682,13 +1648,12 @@ impl CpuModel {
         // SAFETY: exclusive ownership before `persistent_run`.
         unsafe { run.norm_quant(&self.dec_blocks[0].norm_self, blocks[0].self_qkv.spec) };
 
-        team::persistent_run(|w| {
+        team::persistent_step(&self.dec_pace, |w| {
             let rank = w.rank();
             let active = w.count();
             let mut tile_a = [0.0f32; MAX_GROUP];
             let mut tile_b = [0.0f32; MAX_GROUP];
             let mut lm_tile = [0.0f32; 64];
-            let lm_rows = w.aligned_range(c.vocab, 8);
             macro_rules! barrier {
                 () => {
                     if !w.barrier() {
@@ -1763,8 +1728,11 @@ impl CpuModel {
                     }
                 }
 
+                // The vector kernels take 8 rows at a time.
+                let blocks_8 = w.range(c.vocab.div_ceil(8));
+                let lm_rows = (8 * blocks_8.start).min(c.vocab)..(8 * blocks_8.end).min(c.vocab);
                 // SAFETY: `norm` is read-only after the last layer's barrier; each worker writes `partials[rank]`.
-                unsafe { run.lm_head_argmax(w, &self.embed, lm_rows.clone(), &mut lm_tile) };
+                unsafe { run.lm_head_argmax(w, &self.embed, lm_rows, &mut lm_tile) };
                 barrier!();
 
                 if rank == 0 {
@@ -1793,6 +1761,7 @@ impl CpuModel {
                             run.norm_quant(&self.dec_blocks[0].norm_self, blocks[0].self_qkv.spec);
                         }
                     }
+                    w.end_step();
                 }
                 barrier!();
             }
@@ -1860,9 +1829,7 @@ impl CpuModel {
         let mut v_by_head = Buf::scratch(t_valid * d);
         let mut q_d = Quantized::workspace(t_full, d, d / min_d_group);
         let mut q_ff = Quantized::workspace(t_full, ff, ff / min_ff_group);
-        let counters: Vec<AlignedCounter> = (0..blocks.len() * COUNTERS)
-            .map(|_| AlignedCounter(AtomicUsize::new(0)))
-            .collect();
+        let homes = team::Homes::new();
         let run = Run {
             c,
             t_full,
@@ -1895,8 +1862,9 @@ impl CpuModel {
                         }
                     };
                 }
-                for (l, (block, q)) in self.enc_blocks.iter().zip(blocks).enumerate() {
-                    let next = |phase: usize| &counters[l * COUNTERS + phase].0;
+                let phase = std::cell::Cell::new(0);
+                for (block, q) in self.enc_blocks.iter().zip(blocks) {
+                    let work = || homes.phase(w, &phase);
                     let d_rows = |layer: QLayer<'_>| {
                         // SAFETY: the phase that reads the view comes after the barrier
                         // that ends the phase which wrote `q_d`.
@@ -1916,48 +1884,48 @@ impl CpuModel {
                         }
                         barrier!();
                         run.swiglu_quant(
-                            next(0),
+                            work(),
                             q.ff1_gate_up,
                             q.ff1_down.spec,
                             (&mut *gate, &mut *up),
                         );
                         barrier!();
-                        run.add_product(next(1), q.ff1_down, ff_rows(q.ff1_down), c.ffn_scale);
+                        run.add_product(work(), q.ff1_down, ff_rows(q.ff1_down), c.ffn_scale);
                         barrier!();
 
                         // x += Attention(norm_attn(x))
                         run.norm_quant(w, &block.norm_attn, q.qkv.spec, row);
                         barrier!();
-                        run.qkv_by_head(next(2), q.qkv);
+                        run.qkv_by_head(work(), q.qkv);
                         barrier!();
                         run.qk_norm_rope(w, block);
                         barrier!();
-                        run.attention_quant(next(3), q.attn_out.spec);
+                        run.attention_quant(work(), q.attn_out.spec);
                         barrier!();
-                        run.add_product(next(4), q.attn_out, d_rows(q.attn_out), 1.0);
+                        run.add_product(work(), q.attn_out, d_rows(q.attn_out), 1.0);
                         barrier!();
 
                         // x += Conv(norm_conv(x))
                         run.norm_quant(w, &block.norm_conv, q.pw1.spec, row);
                         barrier!();
-                        run.glu(next(5), q.pw1, (&mut *a, &mut *b));
+                        run.glu(work(), q.pw1, (&mut *a, &mut *b));
                         barrier!();
                         run.conv_quant(w, block, q.pw2.spec, row);
                         barrier!();
-                        run.add_product(next(6), q.pw2, d_rows(q.pw2), 1.0);
+                        run.add_product(work(), q.pw2, d_rows(q.pw2), 1.0);
                         barrier!();
 
                         // x += ffn_scale * FFN2(norm_ff2(x))
                         run.norm_quant(w, &block.norm_ff2, q.ff2_gate_up.spec, row);
                         barrier!();
                         run.swiglu_quant(
-                            next(7),
+                            work(),
                             q.ff2_gate_up,
                             q.ff2_down.spec,
                             (&mut *gate, &mut *up),
                         );
                         barrier!();
-                        run.add_product(next(8), q.ff2_down, ff_rows(q.ff2_down), c.ffn_scale);
+                        run.add_product(work(), q.ff2_down, ff_rows(q.ff2_down), c.ffn_scale);
                         barrier!();
                     }
                 }
@@ -1986,7 +1954,7 @@ impl Family for CohereV2 {
     ) -> Result<Self, String> {
         let c = Config::parse(config)?;
         let frontend = MelFrontend::new(c.enc.mels);
-        let tokenizer = Tokenizer::parse(&files.read("tokenizer.json")?)?;
+        let tokenizer = Tokenizer::parse(files.json("tokenizer.json")?)?;
         #[cfg(all(feature = "gpu", target_vendor = "apple"))]
         let metal = if device == Device::Gpu && crate::gpu::metal::enabled() {
             let mt = files.tensors(precision, Device::Cpu)?;
@@ -2024,6 +1992,22 @@ impl Family for CohereV2 {
         } else {
             None
         };
+        #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+        let wgpu = if device == Device::Gpu && !crate::gpu::is_cuda_active() {
+            let wt = files.tensors(precision, Device::Cpu)?;
+            let spec = c.gpu_spec();
+            match crate::gpu::cohere_v2::CohereV2Wgpu::load(&wt, spec) {
+                Ok(engine) => Some(engine),
+                Err(err) => {
+                    crate::log(&format!(
+                        "wgpu Cohere V2 unavailable ({err}); using fallback backend"
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         #[cfg(all(feature = "gpu", target_vendor = "apple"))]
         let load_cpu_now = metal.is_none();
         #[cfg(all(
@@ -2032,31 +2016,26 @@ impl Family for CohereV2 {
             any(windows, unix),
             not(target_vendor = "apple")
         ))]
-        let load_cpu_now = cuda.is_none();
-        #[cfg(not(any(
-            all(feature = "gpu", target_vendor = "apple"),
-            all(
-                feature = "gpu",
-                target_pointer_width = "64",
-                any(windows, unix),
-                not(target_vendor = "apple")
-            )
-        )))]
+        let load_cpu_now = cuda.is_none() && wgpu.is_none();
+        #[cfg(all(
+            feature = "gpu",
+            not(target_vendor = "apple"),
+            not(all(target_pointer_width = "64", any(windows, unix)))
+        ))]
+        let load_cpu_now = wgpu.is_none();
+        #[cfg(not(feature = "gpu"))]
         let load_cpu_now = true;
-        let cpu = OnceLock::new();
-        if load_cpu_now {
-            let loaded = CpuModel::load(files, &c, precision, device)?;
-            let _ = cpu.set(Ok(loaded));
-        }
+        let cpu = match load_cpu_now {
+            true => OnCpu::ready(CpuModel::load(files, &c, precision, device)?),
+            #[cfg(feature = "gpu")]
+            false => OnCpu::later(files, precision),
+            #[cfg(not(feature = "gpu"))]
+            false => unreachable!("only a GPU engine leaves the CPU weights out"),
+        };
         Ok(Self {
             config: c,
             frontend,
             tokenizer,
-            model_dir: files
-                .dir()
-                .canonicalize()
-                .unwrap_or_else(|_| files.dir().to_path_buf()),
-            precision,
             cpu,
             #[cfg(all(feature = "gpu", target_vendor = "apple"))]
             metal,
@@ -2067,6 +2046,8 @@ impl Family for CohereV2 {
                 not(target_vendor = "apple")
             ))]
             cuda,
+            #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+            wgpu,
         })
     }
 
@@ -2084,26 +2065,13 @@ impl Family for CohereV2 {
     fn segments(&self, samples: &[f32], options: &Options) -> Vec<Segment> {
         let sr = crate::SAMPLE_RATE as f64;
         let spans = split_audio_chunks_energy(samples, &self.config.chunk, sr);
-        let mut segments = Vec::with_capacity(spans.len());
-        for (start, end) in spans {
-            if options.cancelled() {
-                segments.clear();
-                break;
+        segments_of(samples, &spans, options, true, |piece| {
+            if has_speech(piece) {
+                self.transcribe_piece(piece, options)
+            } else {
+                String::new()
             }
-            let piece = &samples[start..end];
-            if piece.len() < crate::SAMPLE_RATE as usize / 10 || crate::audio::is_silent(piece) {
-                continue;
-            }
-            let text = self.transcribe_piece(piece, options);
-            if !text.is_empty() {
-                segments.push(Segment {
-                    start: (start as f64 / sr) as f32,
-                    end: (end as f64 / sr) as f32,
-                    text,
-                });
-            }
-        }
-        segments
+        })
     }
 }
 
@@ -2266,5 +2234,204 @@ multiversion! {
             }
             activation::silu(out_row);
         }
+    }
+}
+
+#[cfg(all(test, feature = "gpu", not(target_vendor = "apple")))]
+mod tests {
+    use super::*;
+    use crate::models::tiny::{Agreement, Folder, Tiny};
+
+    const VOCAB: usize = 300;
+
+    fn tiny() -> (Folder, Json) {
+        let (mels, ch, d, ff, kernel) = (80, 32, 256, 512, 9);
+        let (dec, dec_ff, hd) = (128, 256, 64);
+        let mut m = Tiny::new();
+        let layer = |m: &mut Tiny, name: String, out: usize, input: usize, bias: bool| {
+            m.random(format!("{name}.weight"), &[out, input], 0.2);
+            if bias {
+                m.random(format!("{name}.bias"), &[out], 0.1);
+            }
+        };
+        let norm = |m: &mut Tiny, name: String, len: usize| {
+            m.random(format!("{name}.weight"), &[len], 0.3);
+            m.last().iter_mut().for_each(|w| *w += 1.0);
+        };
+        for i in [0, 2, 5] {
+            let conv = format!("enc.pre_encode.conv.{i}");
+            m.random(format!("{conv}.weight"), &[ch, 1, 3, 3], 0.5);
+            m.random(format!("{conv}.bias"), &[ch], 0.1);
+        }
+        layer(&mut m, "enc.pre_encode.conv.3".into(), ch, ch, true);
+        layer(&mut m, "enc.pre_encode.conv.6".into(), ch, ch, true);
+        layer(&mut m, "enc.pre_encode.out".into(), d, ch * mels / 8, true);
+        for i in 0..2 {
+            let p = format!("enc.blocks.{i}");
+            for (name, len) in [
+                ("norm_ff1", d),
+                ("norm_attn", d),
+                ("norm_conv", d),
+                ("norm_ff2", d),
+                ("attn.q_norm", d / 2),
+                ("attn.k_norm", d / 2),
+            ] {
+                norm(&mut m, format!("{p}.{name}"), len);
+            }
+            for (name, out, input) in [
+                ("ff1.gate_proj", ff, d),
+                ("ff1.up_proj", ff, d),
+                ("ff1.down_proj", d, ff),
+                ("ff2.gate_proj", ff, d),
+                ("ff2.up_proj", ff, d),
+                ("ff2.down_proj", d, ff),
+                ("attn.linear_q", d, d),
+                ("attn.linear_k", d, d),
+                ("attn.linear_v", d, d),
+                ("attn.linear_out", d, d),
+                ("conv.pointwise1", 2 * d, d),
+                ("conv.pointwise2", d, d),
+            ] {
+                layer(&mut m, format!("{p}.{name}"), out, input, false);
+            }
+            m.random(format!("{p}.conv.depthwise.weight"), &[d, 1, kernel], 0.5);
+            for (stat, value) in [
+                ("weight", 1.0),
+                ("bias", 0.0),
+                ("running_mean", 0.0),
+                ("running_var", 1.0),
+            ] {
+                m.same(format!("{p}.conv.bn.{stat}"), d, value);
+            }
+        }
+        norm(&mut m, "enc.final_norm".into(), d);
+        layer(&mut m, "enc_dec_proj".into(), dec, d, true);
+        m.random("dec.embed.token.weight", &[VOCAB, dec], 0.5);
+        for i in 0..2 {
+            let p = format!("dec.blocks.{i}");
+            for (name, len) in [
+                ("norm_self", dec),
+                ("norm_cross", dec),
+                ("norm_ff", dec),
+                ("self_attn.q_norm", hd),
+                ("self_attn.k_norm", hd),
+                ("cross_attn.q_norm", hd),
+                ("cross_attn.k_norm", hd),
+            ] {
+                norm(&mut m, format!("{p}.{name}"), len);
+            }
+            for (name, out, input) in [
+                ("self_attn.q", dec, dec),
+                ("self_attn.k", hd, dec),
+                ("self_attn.v", hd, dec),
+                ("self_attn.out", dec, dec),
+                ("cross_attn.q", dec, dec),
+                ("cross_attn.k", dec, dec),
+                ("cross_attn.v", dec, dec),
+                ("cross_attn.out", dec, dec),
+                ("ffn.gate_proj", dec_ff, dec),
+                ("ffn.up_proj", dec_ff, dec),
+                ("ffn.down_proj", dec, dec_ff),
+            ] {
+                layer(&mut m, format!("{p}.{name}"), out, input, false);
+            }
+        }
+        norm(&mut m, "dec.final_norm".into(), dec);
+        let dir = m.write("cohere_v2");
+        // Each token is a word: its number.
+        let vocab: Vec<_> = (0..VOCAB).map(|id| (format!("\u{2581}{id}"), 0)).collect();
+        let tokenizer = serde_json::json!({ "model": { "vocab": vocab } });
+        std::fs::write(dir.join("tokenizer.json"), tokenizer.to_string()).unwrap();
+        let config = serde_json::json!({
+            "eos_token_id": 7,
+            "max_length": 90,
+            "encoder_config": {
+                "num_mel_bins": mels, "hidden_size": d, "num_hidden_layers": 2,
+                "num_attention_heads": 2, "head_dim": d / 2, "intermediate_size": ff,
+                "conv_kernel_size": kernel, "subsampling_channels": ch,
+                "subsampling_factor": 8,
+            },
+            "decoder_config": {
+                "hidden_size": dec, "num_hidden_layers": 2, "num_attention_heads": 2,
+                "num_key_value_heads": 1, "head_dim": hd, "intermediate_size": dec_ff,
+                "vocab_size": VOCAB,
+            },
+            "prompt": {
+                "prefix_token_ids": [1, 2], "default_style_token_id": 3,
+                "languages": ["en", "de"], "language_token_ids": [4, 5],
+                "auto_language_token_id": 6,
+            },
+        });
+        (dir, Json::parse(&config.to_string()).unwrap())
+    }
+
+    /// Every shader of the engine for Vulkan and DirectX 12, and every kernel
+    /// of that for CUDA.
+    #[test]
+    fn the_gpu_engines_give_the_text_of_the_cpu() {
+        let _lock = crate::gpu::test_lock();
+        if crate::gpu::Gpu::get().is_err() {
+            return;
+        }
+        crate::gpu::reset_failures_for_test();
+        let (dir, config) = tiny();
+        let files = Files::open(&dir).unwrap();
+        // Fewer frames than a tile, more than the first buffers hold, and between.
+        let lengths = (0..12).map(|i| 3_000 + 4_321 * i).chain([352_123]);
+        let sounds: Vec<Vec<f32>> = lengths
+            .enumerate()
+            .map(|(i, samples)| {
+                let mut noise = Tiny::new();
+                let tone = 0.07 * (i + 1) as f32;
+                (0..samples)
+                    .map(|at| 0.2 * noise.next() + 0.3 * (tone * at as f32).sin())
+                    .collect()
+            })
+            .collect();
+        // The tokens of each sound.
+        let run = |precision, device| -> Vec<Vec<String>> {
+            let model = CohereV2::load(&files, &config, precision, device).unwrap();
+            let on_gpu = device == Device::Gpu;
+            assert_eq!(model.cpu.loaded().is_none(), on_gpu, "{device:?}");
+            // A cancelled call has no text, and is no failure of the GPU: the
+            // assertions below find one that ran on the CPU for it.
+            let cancel = crate::Cancel::new();
+            cancel.cancel();
+            let cancelled = Options {
+                cancel: Some(cancel),
+                ..Options::default()
+            };
+            assert_eq!(model.transcribe_piece(&sounds[0], &cancelled), "");
+            let texts = sounds.iter().zip(["en", "de"].iter().cycle());
+            let texts = texts.map(|(sound, language)| {
+                let options = Options {
+                    language: Some(language.to_string()),
+                    ..Options::default()
+                };
+                let text = model.transcribe_piece(sound, &options);
+                text.split(' ').map(String::from).collect()
+            });
+            let texts = texts.collect();
+            assert_eq!(
+                model.cpu.loaded().is_none(),
+                on_gpu,
+                "a call ran on the CPU"
+            );
+            texts
+        };
+        let (f16, q8) = (
+            run(Precision::F16, Device::Cpu),
+            run(Precision::Q8_0, Device::Cpu),
+        );
+        let different: std::collections::HashSet<_> = f16.iter().collect();
+        assert!(different.len() > 6, "the text does not depend on the sound");
+        for (precision, cpu, other) in [(Precision::F16, &f16, &q8), (Precision::Q8_0, &q8, &f16)] {
+            let mut tokens = Agreement::default();
+            for ((got, cpu), other) in run(precision, Device::Gpu).iter().zip(cpu).zip(other) {
+                tokens.add(got, cpu, other);
+            }
+            tokens.check(200, &format!("{precision:?}"));
+        }
+        assert_eq!(crate::gpu::failures_for_test(), 0);
     }
 }

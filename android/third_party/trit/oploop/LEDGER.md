@@ -489,3 +489,369 @@ CPU TDT floor guard (`parakeet-redux`, `clean,other,tech` 440 clips, 2r, `src/cp
 - `cargo test --release -p trit --no-default-features`: 71 passed (69 `trit` lib, 1 `trit` bin, 1 doctest), 0 failed.
 - `trit skill --check skill/SKILL.md --check-docs docs/reference.md --check-catalog site/catalog.json`: all current.
 - Zig cross-compiles: `aarch64-apple-darwin --tests`, `x86_64-apple-darwin`, and `aarch64-unknown-linux-musl` (`--no-default-features`) all exited 0.
+
+## Least work on the CPU, 2026-12-21
+
+Goal: 100 times less time and CPU time on every family with the same text. `oploop/BOUNDS.md` derives the least time of a call: 2.0 to 5.9 times under the present time, so 100 times is not possible with these graphs.
+
+Control A: `c3917e6` (v0.27.4 and two site commits), CPU-only, SHA-256 `e247b5b4d5a74a6d32222c682889fa59c6cba510d30e2c2e21fb6321a2d50ec6`. Candidate B: branch `perf/cpu-least-work`, not committed, SHA-256 `531bacced9aa0fe23ce470e949e39a2a3c1e9a8fdba0e0b4472e31805ca7310c`. Ryzen 9 7950X3D, Windows 11, `TRIT_DEVICE=cpu`. Raw rows: `target/least-work/q/`.
+
+Kept:
+
+- **Shares of a phase (`team::Homes`):** the workers of the FastConformer and Cohere encoders waited for 26 to 32 % of the two largest phases, which had 32 pieces for 16 threads. Each worker now starts with its own units, cut along the frames, and then takes what others have left. Ternary pieces have 12 rows or more, int8 pieces 96, because int8 weights come from memory again for each piece.
+- **Convolution in strips (`layers::conv_strips`):** wav2vec 2.0 wrote the columns of a whole take (up to 400 MB) to memory before each product. One task now makes, multiplies, and finishes 96 rows. The group norm sums by channel in parallel, in the same order.
+- **Feed-forward pair in strips of 24 rows (`Dense::forward_gelu_pair`):** int8 pairs up to 3 MB only. wav2vec 2.0 (4.7 MB) took 6 % more time with it, and the f16 pair of Moonshine base 4 %.
+- **Products of decoder steps on the same threads (`team::for_each_again`):** only for the all-core team, which spans two L3 domains. Moonshine tiny, in one domain, lost 1 % with it.
+- **New pool buffers as zero pages of the system**, not filled on the calling thread.
+
+All 456 clips, both run orders, one order for each process pair. Two rounds for each order, one for the last six models that `qualify.sh` runs (Cohere 2, wav2vec 2.0, Whisper base.en, Moonshine base, Canary, Qwen3-ASR). Ratios are B / A. Every text was the same in every round, so the errors are too.
+
+| Model | Mean, ms | Ratio of means | CPU time | Per clip, A first (p) | Per clip, B first (p) | Errors |
+|---|---:|---:|---:|---:|---:|---:|
+| wav2vec 2.0 base | 53.7 to 45.8 | 0.852 | 0.853 | 0.871 (1e-62) | 0.885 (3e-65) | 630 |
+| Whisper base.en | 62.7 to 55.7 | 0.888 | 0.879 | 0.890 (4e-72) | 0.893 (8e-67) | 470 |
+| Whisper tiny | 28.5 to 26.5 | 0.930 | 0.932 | 0.928 (4e-71) | 0.932 (2e-73) | 768 |
+| Parakeet Redux | 22.6 to 21.2 | 0.936 | 0.925 | 0.960 (2e-53) | 0.943 (4e-64) | 293 |
+| Parakeet TDT v3 | 25.4 to 24.0 | 0.946 | 0.926 | 0.973 (7e-13) | 0.958 (1e-23) | 207 |
+| Cohere Transcribe 2 Q8_0 | 116.8 to 112.5 | 0.963 | 0.964 | 0.972 (3e-37) | 0.972 (4e-41) | 152 |
+| Cohere Transcribe 2 nano Q8_0 | 34.5 to 33.2 | 0.963 | 0.971 | 0.970 (3e-37) | 0.974 (2e-23) | 202 |
+| Parakeet CTC 0.6B | 21.7 to 21.2 | 0.975 | 0.970 | 0.986 (0.87) | 0.962 (2e-25) | 232 |
+| Nemotron streaming | 35.2 to 34.6 | 0.984 | 1.005 | 0.999 (0.24) | 0.990 (8e-05) | 290 |
+| Canary 1B v2 | 89.5 to 88.5 | 0.989 | 0.988 | 0.990 (2e-37) | 0.986 (3e-52) | 221 |
+| Qwen3-ASR 0.6B | 296.3 to 295.7 | 0.998 | 0.998 | 0.997 (0.0014) | 0.999 (0.19) | 278 |
+| Parakeet TDT-CTC 110M | 9.4 to 9.4 | 1.002 | 1.046 | 0.996 (0.064) | 1.013 (3e-08) | 335 |
+| Moonshine base | 37.7 to 37.7 | 1.002 | 1.010 | 1.005 (2e-22) | 1.001 (0.13) | 416 |
+| Parakeet RNNT 0.6B | 23.0 to 23.1 | 1.003 | 1.004 | 0.988 (0.048) | 0.991 (0.36) | 185 |
+| Moonshine tiny | 18.2 to 18.3 | 1.005 | 0.999 | 1.006 (2e-18) | 1.004 (4e-13) | 557 |
+
+Seven models gain by more than the noise of this harness (about 1 % with one library on both sides). Parakeet CTC and Nemotron pass in one order only. Canary passes in both, at 1 %, which is inside the noise. The rest did not change; Moonshine tiny is 0.5 % slower in both orders and the 110M model used 5 % more CPU time.
+
+Rejected:
+
+- **A draft model for the greedy decoders:** Qwen3-ASR 0.40, Canary 0.68 (16 clips, same text). The owner wants no second model and no setting. Patch: `target/least-work/with-draft.patch`.
+- **All cores for wav2vec 2.0 and for Canary's encoder:** 26 % and 17 % less time, but 98 % and 15 % more CPU time.
+- **Prefetch of int8 weights:** the next block, the next phase, or a stream through all phases changed nothing on short clips of TDT v3. Its product phases already read about 48 of the 67.5 GB/s.
+- **Non-temporal prefetch to keep some layers in L3:** 13 to 18 % more time.
+- **Ranks bound to threads across calls**, and **the same threads for int8 decoder steps:** no change.
+- **Frames cut at 12 rows for int8:** 5 % more time.
+
+A single round in one order gave Parakeet CTC 1.083 for an early candidate that four balanced rounds put at 1.018. Do not judge a change of a few percent from one round.
+
+Checks on the candidate: 78 library tests with the default path, `avx2`, `avxvnni`, and `scalar`; 105 library tests and the FFI tests with the `gpu` feature; Clippy for both feature sets; `cargo fmt --check`; a type check for `aarch64-unknown-linux-musl`. Long recordings with Parakeet Redux (80 clips, two alternating rounds): the same text, 187 and 479 errors, per-clip ratio 0.988 (p = 0.00035). Not run: a test or a timing on arm64, long recordings on other models, `bench/rates.py`, `bench/hostile.py`, the voices, and the Lean check.
+
+## The slowest calls on the CPU, 2026-12-22
+
+`oploop/PERF.md` has the numbers. Calls of one process now run one at a time in the order they came, with slices (`src/cpu/turn.rs`). At half load, the p99 is 0.19 to 0.37 of the old one for one model, and 0.31 for all kinds of calls together. One call alone takes the same time (1.002 to 1.004). Cost: the p99 of the cleaner next to a voice, 1.11.
+
+## Two CPU calls at once, 2026-12-22
+
+Control A: `perf/stt-first-place` at `77a89f7` (v0.28.0 and the CUDA path of Cohere 2 Nano), SHA-256 `1b8840e8...c069c`. Candidate B: the same with this change, CPU-only build. Ryzen 9 7950X3D, `TRIT_DEVICE=cpu`, `oploop/tail.py`, half load.
+
+- **Bug found and fixed (in v0.28.0 too):** a worker thread did not know its team. A task that asked for the size of its team (`team::threads()`) asked team 0. In a process that had not run a one-domain model yet, that started team 0 with 32 threads and no pinning. After one call of Whisper tiny, Moonshine tiny in the same process took 944 ms of CPU time for each call and not 166, and its p50 was 23.1 ms and not 16.1. Workers now know their team, and `cpu::slot_config` is the one place that configures a team.
+- **Two lanes (`turn.rs`), kept:** calls that meet run two at a time, each on its own L3 domain with its own team. Prediction (simulator of 2026-12-22): p99 of Redux 176 to 95 ms. Measured: 231 to 170 ms. A call that runs alone is not changed.
+- **Split for 500 ms after calls meet, kept:** the same latency as without it (p99 158 and 162 ms, 895 calls), and 13 % less CPU time for each call of Redux.
+
+| Load, A to B | Calls | p50, ms | p95, ms | p99, ms | CPU for each call, ms |
+|---|---:|---:|---:|---:|---:|
+| Redux | 454 | 41.6 to 40.8 | 146.7 to 119.1 | 231.1 to 169.6 | 422 to 338 |
+| Redux and Whisper tiny | 400 | 41.0 to 45.8 | 114.8 to 103.3 | 163.7 to 132.7 | 459 to 346 |
+| All kinds of calls | 531 | 52.3 to 42.1 | 202.6 to 153.8 | 735.7 to 484.7 | 808 to 446 |
+| Moonshine tiny | 477 | 39.1 to 24.6 | 113.8 to 84.6 | 214.3 to 118.1 | 181 to 220 |
+| Whisper tiny | 345 | 47.4 to 51.6 | 132.5 to 129.4 | 190.2 to 188.2 | 511 to 398 |
+| Dictation, 2.5 calls per second | 141 | 24.4 to 24.4 | 67.5 to 68.0 | 87.3 to 92.7 | 475 to 444 |
+| Redux next to long recordings | 107 | 24.5 to 31.2 | 94.6 to 98.6 | 130.1 to 157.4 | 601 to 530 |
+
+The gain of "all" includes the bug fix. Costs: a short call next to a long recording has 8 cores and not 16 (p50 24.5 to 31.2 ms), a long recording next to other calls takes 254 to 395 ms (8 calls), and Moonshine tiny takes 22 % more CPU time, because the second domain has a third of the L3 cache. One call at a time (`ab.py`, 16 clips, 6 rounds): Redux 0.979, Moonshine tiny 0.992, Whisper tiny 1.008, none significant. `contract.py`: 418 responses the same, also with eight threads. 0 wrong texts under load. Not measured: a CPU with more than two L3 domains, Linux, arm64.
+
+Two measurement traps of this day: `forge build` without `--llvm` gives kernels 19 times slower, and a lock file that holds a process id does not work between shells that different programs start.
+
+## Two windows of a long recording at once, 2026-12-22
+
+Control A: the two-lane scheduler (`72e5ca8`). Candidate B: `turn::parts`, CPU-only build. A helper thread takes windows on the second L3 domain while no other call needs the CPU. One process for each side and round, in turns. Every text was the same.
+
+| Model | Recordings | Time B / A | CPU time B / A | Rounds |
+|---|---|---:|---:|---:|
+| wav2vec 2.0 base | 6 of `long-clean` | 0.667 | 1.107 | 1 |
+| Moonshine tiny | 5, 15 and 30 minutes | 0.729 | 1.429 | 2 |
+| Moonshine base | 8 of `long-clean` | 0.748 | 1.404 | 2 |
+| Qwen3-ASR 0.6B | 5 minutes | 0.748 | 0.787 | 1 |
+| Canary 1B v2 | 5 of `long-clean` | 0.815 | 1.412 | 1 |
+| Whisper tiny | 5, 15 and 30 minutes | 0.856 | 0.844 | 2 |
+| Parakeet TDT-CTC 110M | 5 minutes | 0.856 | 0.807 | 2 |
+| Parakeet Redux | 5, 15 and 30 minutes | 0.861 | 0.840 | 2 |
+| Cohere Transcribe 2 nano | 5 minutes | 0.866 | 0.859 | 2 |
+| Parakeet TDT v3 | 5, 15 and 30 minutes | 0.878 | 0.859 | 2 |
+| Nemotron streaming | 5 minutes | 0.910 | 0.850 | 2 |
+| Cohere Transcribe 2 Q8_0 | 5 minutes | 0.971 | 0.961 | 1 |
+
+- **Fewest windows:** a model of all cores needs 4 windows. With 2 or 3 windows of 60 s, Parakeet Redux took 3 % more time.
+- **Whisper that detects the language** keeps the windows in order: the first window with speech gives the language to the others.
+- **Cohere held its turn for a whole recording** (also in v0.28.0): its own loop had no `turn::pass`. Next to a 6 minute recording on Cohere Transcribe 2, a short call of Redux took 6,198 ms. With `turn::parts`: p50 44 ms, slowest 1,025 ms (48 calls). The recording then takes 6.3 to 8.3 s.
+- **Cost:** Moonshine and Canary take about 1.4 times the CPU time, because the second domain has a third of the L3 cache. The peak memory of wav2vec 2.0 goes from 764 to 1,290 MB.
+- `contract.py`: 418 responses the same. Short calls next to a long recording: the same p50 and p95 as A (212 calls).
+- **A call after a pause, no change made:** 0.2 to 3 s of idle time cost Redux 2 to 3 ms of 23.
+
+## CPU decoders and Whisper, 2026-12-22
+
+Control A: `77a89f7`. Gemini Helium (`xhigh`) wrote the first two changes, on the branch `t3/cpu-decoders-canary-cohere-nano`.
+
+- **Cohere Transcribe 2 nano: decoder on one L3 domain, kept.** 456 clips: mean 35.2 to 34.6 ms, CPU time 0.795. The same change made the 2B model 6 % slower (117.9 to 125.0 ms, 278 clips), because its decoder (134 MB) does not fit in one 96 MB cache. Now only a decoder up to `ONE_CACHE_DECODER` runs there; the 2B model is back at 0.986.
+- **Moonshine: the beam steps in one thread session, kept.** 456 clips: tiny 0.960 of the mean time, base 0.939, the same text.
+- **Whisper: cross-attention keys and values as f16 (`HeadMajor::halved`), kept.** A token reads all of them: 110 MB in small, 295 MB in medium, and the products ran at 6 to 16 % of the peak because they waited for memory. A task widens one head into its own cache. Only from 48 MB (`HALVE_FROM`), so tiny and base keep f32. LibriSpeech, mean ms: small.en 228.5 to 208.5, medium.en 701.7 to 636.6, medium 709.8 to 648.0, small 225.1 to 212.8, large-v3-turbo 666.2 to 656.5. 23 of 973 texts differ; word errors 646 to 636.
+- **Rejected, Canary decoder in one session:** 0.98 of the time for 780 lines. The commit `3814f2e` is on the branch.
+- **Rejected, two int8 blocks of four for one row:** faster alone (4 to 11 %), slower in Canary (1.034).
+- **Rejected, the same attention head on the same thread in each step of Whisper:** 1.000.
+- **Rejected, to skip vocabulary rows exactly:** the embeddings are not low rank (rank 64 holds 30 to 54 %), and five beams need the sum over all rows.
+- **Not started, a new Q8_0 tile:** it runs at 63 to 66 % of the peak; the two float steps for each 32 weights allow about 80 %.
+
+## CUDA: more families, and the attention of Parakeet, 2026-12-22
+
+RTX 4090, `TRIT_DEVICE=gpu`, 456 clips. Gemini Helium (`xhigh`) wrote these on the branch `t3/cuda-paths-canary-moonshine-wav2vec2`.
+
+| Model | p50, ms | p99, ms | CPU time | Word errors |
+|---|---:|---:|---:|---:|
+| Nemotron streaming | 44.3 to 7.9 | 194.0 to 15.5 | 0.071 | 290 to 290 |
+| Canary 1B v2 | 66.0 to 20.8 | 216.8 to 71.8 | 0.078 | 225 to 222 |
+| Moonshine base | 32.1 to 15.8 | 169.5 to 79.8 | 0.065 | 416 to 415 |
+| Moonshine tiny | 19.1 to 10.1 | 97.1 to 51.1 | 0.080 | 557 to 559 |
+
+- **A model that falls back to the CPU** kept the small team of a GPU model and did not queue: Nemotron took 1.4 times the CPU's time with `--device gpu`. `Family::uses_gpu` tells.
+- **wav2vec 2.0 with CUDA** now runs on the CPU: a copy for each product made it 1.6 times slower than the CPU.
+- **Relative attention with three TF32 products** (about 22 bits): recordings of a minute take 0.75 of the time with Parakeet v3 (median 42.7 to 32.0 ms, 2,032 times real time) and 0.86 with Unified. On 536 clips the errors went from 754 to 757 (v3), which looked like a loss. On all 5,559 recordings of LibriSpeech test-clean and test-other: v3 2,951 to 2,943, Unified 2,543 to 2,538, Redux 3,833 to 3,831. Joined to recordings of a minute: v3 2,734 to 2,721, Redux 3,420 to 3,427, Unified +11, +1 and -7 for three ways to join them. An earlier version of the same kernel had 161 to 177 on `long-clean` and was dropped.
+- **Features of the next window during the GPU work:** 0.97 to 0.98 of the time for recordings of more than one window.
+
+- **One Whisper window at a time on CUDA (also a bug in 0.28.0):** the decoder holds the state of one window. With several callers, a call lost it to the next one and began again on the CPU: 1 to 3 of 80 texts differed. Whisper small.en, eight callers: slowest call 2,210 to 399 ms, CPU time for each call 392 to 62 ms, 23 to 25 calls per second, p50 49 to 317 ms (the calls now wait in turn). The same lock for Moonshine gave no other texts and fewer calls per second (70 to 57), so it has none.
+
+**A count of errors on 456 clips cannot show a change of a few errors.** Use the 5,559 recordings (`bench/clips-src`), and compare clip by clip with a sign test.
+
+## Review of v0.28.0 and v0.29.0, 2026-12-23
+
+Fixes, not speed work. On the CPU, 12 runs of 6 models gave the same text; Moonshine tiny 0.997 (p = 0.12), Parakeet Redux on `long-clean` 0.991 of the time in 2 rounds, which is noise.
+
+- **Moonshine on CUDA, a greedy call during a beam search:** the search went on with the audio of the greedy call and gave another text ("To To To ..."), 1 of 192 calls from 4 threads. Each window now ends the search that runs, which starts again on the CPU: 0 of 800 wrong.
+- **Rejected again, one Moonshine window at a time on CUDA:** correct too, but p50 with 4 threads went from 28 to 88 ms.
+- **`conv_strips` with a GPU copy** made one round trip for each strip of 96 frames. It now makes one product for each group. Not timed: no wav2vec 2.0 model on this computer.
+- **A long recording and its helper** could take turns on the whole CPU after a short call. The call now leaves a domain to a helper that waits.
+- **Voxtral Realtime** did not pause between tokens. No model on this computer to time it.
+
+## Speed duel, the CPU side, 2026-12-23
+
+Control: `d35c81e`. 7950X3D, `ab.py --alternate-order`, 2 or 4 rounds, the same text on every clip. Most rows have 16 or 56 clips, so they show the direction; the nine-model benchmark gives the numbers to publish. Each row is against the build before it.
+
+| Change | Model | Time | CPU time |
+|---|---|---:|---:|
+| Whisper's encoder in tiles in one session | small.en, medium.en, turbo | 0.908, 0.924, 0.910 | 0.93, 0.91, 0.91 |
+| Float convolution layers in the FastConformer session | Parakeet Unified (200 clips) | 0.930 | 0.91 |
+| Beam step in one session, ranks bound to threads | small.en, medium.en | 0.931, 0.950 | 0.94, 0.95 |
+| Decoder weights by the cache of each core (`cpu::cache_shares`) | Cohere 2B | 0.946 | 0.93 |
+| The same, with the token table in the session | small.en, medium.en | 0.982, 0.981 | 0.99, 0.99 |
+| Nano's decoder on all cores | Cohere nano | 0.921 | 1.07 to 1.11 |
+
+- **Cache shares:** a decoder reads all its weights for each token. The L3 domains have 96 and 32 MB, so equal shares did not fit the small one. A pass over 134 MB took 0.85 ms with equal shares and 0.36 to 0.45 ms with 72 % on the large domain. For a decoder far above the caches (medium, 600 MB) the same shares cost 3 %, so `Worker::own` then gives equal ones. CPUs with equal caches always get equal shares.
+- **Ranks of a session** went to the threads in the order they came, so a rank had other weights in its cache at each step. Bound ranks gave 3 % of the beam step's gain, and nothing for Redux.
+- **A trap:** the first two trials of the beam step measured nothing, because the token table has another type and the new path gave `None`. Look at the profile before a "no change" is written down.
+- **Rejected, to stop the beam search when no live beam can beat the best ended one:** 4 to 6 % fewer steps, but another text on 4 to 6 % of 1,401 recordings. With a margin of 0.1: 1 to 2 % fewer steps.
+- **Rejected, to skip small attention weights in Whisper's encoder:** at most 0.7 % of the blocks are below 1e-8.
+- **Rejected, non-temporal prefetch for part of a decoder:** no gain in a loop over 139 to 600 MB.
+- **Rejected, 256 MB in the buffer pool between calls:** medium 0.988, small 0.968, for up to 240 MB of memory while idle.
+- **Rejected, several units in one task of the cross-attention build:** 1.00.
+- **Not worth it:** Parakeet v3 has no gain. 9 of its 22 ms read 600 MB of weights once, and its decoder products take 15 to 22 us each.
+
+## Speed duel, round 2: every CPU and every GPU, 2026-12-23
+
+The owner asked for gains that do not depend on 3D cache or on CUDA. Control: `02980ef`, both sides of round 1. Claude Opus had the CPU, Whisper on Vulkan and DirectX 12, and the shader compiler; Gemini 4 Neon had Cohere and Parakeet on Vulkan and DirectX 12, and later CUDA and Metal. `target/duel/as_cpu.py` runs a command as on another CPU: `desktop` is 8 cores with 32 MB of L3, `avx2` the same without AVX-512.
+
+**An error in round 1:** `bench/comparison.py` set `TRIT_GPU_BACKEND=cuda` for every GPU run, so its Vulkan and DirectX 12 columns ran on CUDA. The numbers were thrown away. A result now has the name of its adapter.
+
+### Whisper: a few silent positions for all of them, kept
+
+Whisper encodes 30 s. After a recording of 5 s, 25 s of that are silence, and to cut it ruins the text (28 % word errors for small.en, and 49 % in the note on base.en). But the silent positions are copies of each other but for their position. One of each four (one of three for d = 1280) stands for all when `ln(count)` goes on its score before each softmax, in the encoder and in the cross-attention.
+
+- 20 positions after the audio and the last 50 of the window all stay. The models look at a few fixed positions near the end when there is nothing to see.
+- The measure to find this was the KL divergence of the token probabilities, not the errors: 278 recordings show in a minute what 5,559 cannot show in an hour. `src/models/parts/silence.rs` has the table.
+- **Rejected:** the mean position of a block and not its middle (4 times the shift), only the margin and no tail, sizes that grow with the distance (no better for the same rows), and to keep the fixed positions that a model looks at (1.88 against 2.18).
+- tiny keeps every position: 1 of 4 shifts it 20 times as much as Q8_0 weights do.
+- FLEURS, 363 German and 266 Japanese recordings, errors before and after: small 927 to 923 and 1,642 to 1,624, large-v3-turbo 479 to 482 and 468 to 462. medium with 1 of 4, Japanese: 824 to 839 (8 worse, 4 better).
+- Not tried: Voxtral and MOSS, which use the same encoder but read its rows and not only its keys.
+
+All 5,559 recordings in Trit with 5 beams, Q8_0, Vulkan, word errors:
+
+| Model | Whole window | Thinned | Recordings worse, better | Sign test p |
+|---|---:|---:|---:|---:|
+| large-v3-turbo (Vulkan) | 3,046 | 3,041 | 53, 54 | 1.00 |
+| medium.en (CUDA) | 4,396 | 4,397 | 42, 41 | 1.00 |
+| medium (CUDA) | 4,031 | 4,049 | 54, 62 | 0.52 |
+| small.en (CUDA) | 4,885 | 4,886 | 37, 35 | 0.91 |
+| small.en (Vulkan) | 4,857 | 4,886 | 29, 15 | 0.05 |
+
+The backend in brackets is the one of the whole window. small has 5,224 errors; no whole-window run of all recordings was kept to compare it clip by clip (round 1 counted 5,240 on CUDA).
+
+### Decoder steps on cores that are not equally fast, kept
+
+The threads of a decoder step meet after each phase, and each had the same share, so a phase took as long as its slowest core. `src/cpu/pace.rs` measures how long each thread works on its shares and gives the next steps shares that end together. It took the place of `cpu::cache_shares` of round 1, which knew only cores with different caches.
+
+| Cores | Model | Time, measured shares to equal ones |
+|---|---|---:|
+| 4 fast, 4 slow | Cohere nano, small.en | 0.64, 0.75 |
+| 8 fast, 8 slow | medium.en, Cohere 2B | 0.73, 0.69 |
+| 8 equal | small.en (AVX2), Cohere nano, Moonshine tiny | 1.00, 1.01, 0.99 |
+| 7950X3D | Cohere 2B, nano (against `cache_shares`) | 0.94, 0.98 |
+
+The slow cores are **emulated**: their threads wait until each share took 2.2 times as long. No hybrid CPU was here to measure. A load on the second hardware thread of a core is no model for one: it made the core only 15 % slower, and Windows moved the threads away.
+
+### Whisper on Vulkan and DirectX 12, kept
+
+RTX 4090, `tts16` and `tech`, p50 in ms. "Before" is `02980ef`.
+
+| Step | small.en | large-v3-turbo | medium.en |
+|---|---:|---:|---:|
+| Before, Vulkan | 101.6 | not measured | not measured |
+| Decoder, attention, and int8 products on the GPU, Vulkan | 42.2 | 78.9 | 93.6 |
+| Thinned silence (turbo with 1 of 2), Vulkan | 32.3 | 56.4 | 73.6 |
+| Thinned silence, DirectX 12 | 59.4 to 45.2 | not measured | 139.3 to 100.2 |
+
+- **Shaders:** wgpu fills workgroup memory with zeros and counts the turns of each loop. The compiler of DirectX 12 took 60 to 80 s for one shader with that: Parakeet Redux loaded in 219 s, and in 1.5 s without. The bounds checks stay (2 to 3 % of the time).
+- **The beam search** keeps the keys and values where a step wrote them, and a beam is a list of places, so a beam that splits copies nothing. CPU time of small.en: 0.055 of before.
+- **Encoder attention:** one query for each thread, so 256 queries share one read of the keys. 40 to 16 ms for a window of turbo.
+- **int8 products** with `dot4I8Packed` where Vulkan reports the instruction as accelerated: 63 to 39 ms for turbo. DirectX 12 needs shader model 6.4 for it, which FXC does not have.
+- **A bug that the tests missed:** the buffer of the int8 inputs had the size of the feed-forward input, and a convolution can be wider. No published model has that shape. The GPU tests had only run on CUDA; AGENTS.md now has the command for each backend.
+- **Rejected:** f16 keys in workgroup memory (10 % of the attention, for less precision), and only more queries in a group (no effect).
+- **AVX2 without VNNI** runs int8 products at 27 % of the 512-bit peak. It needs three operations on the two multiplier ports for each 32 products, so 33 % is its limit. No change made.
+
+### Cohere and Parakeet on Vulkan and DirectX 12 (Gemini 4 Neon), kept
+
+RTX 4090, `ab.py --alternate-order`, p50 in ms. "Before" has the shader fix above, so that it does not count twice.
+
+| Model | Clips | Before, Vulkan | Decoder on the GPU, 32 x 32 products | int8 products | DirectX 12 |
+|---|---|---:|---:|---:|---:|
+| Cohere nano | `clean` | 116.8 | 19.3 | 12.7 | 83.6 to 18.4 |
+| Cohere 2B | `tts16`, `tech` | 198.2 | 44.8 | 24.9 | 181.5 to 45.5 |
+| Parakeet v3 | `clean` | 21.4 | 16.9 | 0.475 of the time | 21.0 to 16.1 |
+| Parakeet Unified | `clean` | 21.9 | 17.5 | 9.3 | 20.9 to 16.6 |
+
+- **Cohere:** subsampling, encoder, cross-attention keys, prompt, and greedy decoder run on the GPU, several tokens in one submission. CPU time of nano: 369 to 11 s for 400 calls. The host's peak memory of 2B: 2,811 to 524 MB.
+- **Parakeet:** subsampling and the TDT decoder on the GPU. The RNNT decoder looks at 4 frames in one pass, since most of them are blank.
+- **Products of 32 x 32** with 64 threads for small shapes: 2 to 6 %. **Rejected:** 64 x 64 with f32 (1.19 to 1.23), because half as many workgroups leave the GPU idle.
+- **int8 products** as for Whisper, with a tile of 32 x 32 for small shapes, tiles with a stride of 5 (no two reads of one bank), and a quantizer of one pass. Whisper turbo gained 15 % more from these.
+- **Rejected, activations in groups of 128** for the int8 weights of Parakeet v3: 61 to 60 errors on 200 clips, but 2,947 to 2,976 on 5,559 (55 worse, 34 better, p = 0.03). Groups of 32 give 2,952 at the same speed.
+- **Cost:** 131 to 244 MB more private memory on Vulkan (before the review below, which took 320 MB of video memory off Parakeet after a long window).
+
+All 5,559 recordings, Vulkan, before and after the int8 products: v3 2,947 to 2,952, v3 Q8_0 2,955 to 2,949, Unified 2,548 to 2,537, Cohere 2B 2,107 to 2,105, nano 2,628 to 2,628. No sign test is below p = 0.36.
+
+### Thinned silence on CUDA and Metal (Gemini 4 Neon), kept
+
+`clean`, 4 rounds, p50 in ms: small.en 24.2 to 21.5, small 24.8 to 21.9, medium.en 53.5 to 46.4, medium 51.1 to 44.3, large-v3-turbo 28.7 to 21.2. Errors on 5,559 recordings: small.en 4,885 to 4,869, small 5,240 to 5,224, medium.en 4,396 to 4,390, large-v3-turbo 3,057 to 3,038, medium 4,031 to 4,073 (61 worse, 54 better, p = 0.58; on Vulkan 4,049). Metal was only type-checked.
+
+### The CPU side of Gemini 4 Neon, kept
+
+Cross-attention reads f16 keys and values without a widened copy, AVX2 widens f16 panels once, and `conv_strips` runs in one session (the last one is gone again, see below): small.en 0.977 (`desktop`) and 0.983 (`avx2`), medium 0.957, Parakeet v3 0.986 (`desktop`), 0.993 (`avx2`), and 0.920 on 16 cores, Parakeet Redux 0.979. 55 to 199 MB less private memory in Whisper.
+
+- **Rejected:** a 1 x 5 AVX2 tile (1.088), one session for the token table of Whisper (0.999), and fewer barriers in Cohere's decoder (1.00 on 8 cores).
+
+### The nine models, v0.29.0 to `2f6c55d`
+
+`bench/comparison.py --priority`, 456 clips (92 for Whisper on the CPU), 3 rounds, 7950X3D and RTX 4090, p50 in ms. DirectX 12: 56 clips (`tts16`, `tech`), one round.
+
+| Model | CPU | CUDA | Vulkan | DirectX 12 | DirectX 12 load, s |
+|---|---:|---:|---:|---:|---:|
+| Parakeet v3 | 22.3 to 20.4 | 5.4 to 4.9 | 21.5 to 8.2 | 19.7 to 15.6 | 227 to 2.5 |
+| Parakeet Unified | 30.0 to 27.2 | 8.1 to 6.1 | 21.5 to 9.5 | 19.3 to 16.3 | 449 to 2.7 |
+| Cohere 2B | 92.2 to 84.2 | 25.0 to 19.6 | 289 to 27.1 | 180 to 45.0 | 91 to 3.7 |
+| Cohere nano | 27.2 to 24.2 | 10.3 to 8.2 | 114 to 12.1 | 95.6 to 17.4 | 86 to 3.1 |
+| Whisper large-v3-turbo | 643 to 248 | 34.3 to 21.1 | 176 to 42.0 | 173 to 65.8 | 258 to 3.0 |
+| Whisper small | 188 to 76.3 | 30.1 to 20.5 | 134 to 33.2 | 136 to 45.0 | 255 to 2.1 |
+| Whisper small.en | 192 to 71.7 | 29.0 to 19.9 | 130 to 32.8 | 132 to 43.6 | 252 to 1.5 |
+| Whisper medium | 601 to 272 | 56.2 to 43.8 | 346 to 69.7 | 313 to 101 | 245 to 3.7 |
+| Whisper medium.en | 592 to 270 | 56.1 to 43.2 | 339 to 70.0 | 300 to 97.5 | 249 to 3.8 |
+
+- **Cohere 2B on Vulkan:** v0.29.0 took 2,484, 2,470, and 289 ms in the three rounds. The table has the best one. The reason is not known. The new build took 27 ms in each.
+- **8 cores with AVX2 (`as_cpu.py avx2`, 56 clips, 2 rounds):** the Whisper models take 0.40 to 0.41 of the time for a clip, Cohere nano 0.99, Cohere 2B 1.00, Parakeet v3 1.01, Unified 1.01. So the CPU gains of Parakeet and Cohere above are gains on 16 cores only.
+- **Texts of Whisper that changed from v0.29.0:** 28 of 460 on the CPU, 120 of 2,280 on CUDA, 130 of 2,280 on Vulkan; 3 to 11 % by model. 42 of the 278 have more word errors, 44 fewer, and the others the same number. On the CPU, Parakeet and Cohere changed none.
+- **Load:** Parakeet v3 on CUDA 0.31 to 0.53 s, all models on Vulkan 0.05 to 0.35 s more.
+- **Peak memory of the host on CUDA:** 967 to 311 MB for Parakeet v3, 1,310 to 428 MB for large-v3-turbo.
+
+### Review of the duel (2026-12-24)
+
+RTX 4090. "Before" is the library of the duel (2f6c55d), and `ab.py --alternate-order` gives the times.
+
+- **A call that never ended:** Moonshine and wav2vec2 on Vulkan and DirectX 12, in v0.29.0 too. The first product with a width that is no multiple of 4 compiled a shader while its thread held the lock for that. The test of these shapes compiled each shader before, so it did not see it. `the_first_product_of_a_device_ends` takes a new device.
+- **The GPU fails and the files are gone:** Whisper gave tokens that no model made (`[22, 0, 0, 0, 0, 4]`), and Parakeet and Cohere an empty text. It is an error now.
+- **Subsampler of Parakeet on Vulkan and DirectX 12 in passes of 10 s:** 1,496 to 1,176 MB of video memory after a window of 60 s, at 1.008 of the time there and 0.999 on `clean`. With at most 128 MiB for a buffer, as on some phones, each long window failed on the GPU first: 60 to 65 ms, now 37. Two buffers of Cohere had 4 times their size: 64 MB less from the load on.
+- **More beams than the GPU takes (`--beam 8`, Vulkan):** each window was encoded twice. small.en 134 to 111 ms, large-v3-turbo 165 to 131 ms.
+- **Tests:** with an error put into the TDT and Cohere decoders and the subsampler, on CUDA and in the shaders, all 126 tests passed. Two new ones fail.
+- **A position table that the GPU did not finish:** a window of more than 30 s makes a longer table for Parakeet's attention. When the GPU failed until the end of that call, later windows read empty buffers and gave another text with no error, on Vulkan and DirectX 12, in v0.29.0 too. `reach` is 0 now until the table is there, as it was on CUDA.
+- **A race in the CUDA decoders of Whisper and Cohere:** warp 0 could write the second sum of a layer norm before a late warp had read the first. Found by reading, never seen. As many barriers as before, and the same bits.
+- **No effect:** the 32 x 32 tile in the encoder of Whisper on DirectX 12 and Vulkan, which only that encoder did not have (0.998 to 1.005).
+
+### The same engines in half of the code (2026-12-24)
+
+The engines of the duel had each part several times. Without tests, proofs and comments they were 12,962 lines more than v0.29.0, and are 5,107 more now. `ab.py --alternate-order`, 4 rounds, first version against the final one, time for a clip. **0 texts of 56 changed, for each of 11 models on each backend of the GPU, and none on the CPU.**
+
+| Model | CUDA | Vulkan | DirectX 12 |
+|---|---:|---:|---:|
+| Parakeet v3 | 0.978 | 1.003 | 1.006 |
+| Parakeet Unified | 0.917 | 0.995 | 0.999 |
+| Cohere 2B | 0.943 | 0.998 | 1.004 |
+| Cohere nano | 0.961 | 0.998 | 1.004 |
+| Whisper large-v3-turbo | 0.970 | 1.000 | 0.995 |
+| Whisper small.en | 0.937 | 1.000 | 1.001 |
+| Whisper medium | 0.945 | 1.000 | 1.000 |
+| Parakeet Redux | 0.998 | 1.001 | 1.003 |
+| Moonshine base | 1.000 | 0.985 | 1.004 |
+| Whisper base.en | 0.948 | 0.996 | 0.990 |
+| Whisper tiny | 0.932 | 0.997 | 0.984 |
+
+**Removed on CUDA, each gave nothing or cost time:** the second beam search of Whisper (3 to 6 % faster without it), the tiles of 64 x 32 and 128 x 64 for weights in groups of 32 (Unified 8 %, Cohere 3 to 5 % faster without them), and in Cohere's decoder the prompt of 6 tokens, the split of a row over 2 or 4 warps, two warps for a row, and the quantizer into shared memory.
+
+**Kept after a test without it:** the small int8 tile (12 to 21 %), the 32-column tiles on DirectX 12 (3 to 5 %), RNNT with 4 frames in a pass (12 to 22 %), and the 128 x 64 tile for groups of 128 (2 % of Parakeet v3).
+
+- **Short shaders were slower at first.** One function for four copies of a loop made Cohere's two attentions 13 and 19 % slower on DirectX 12: its compiler kept every test of the head size, which came from a buffer. With the size as a number in the source they take 0.86 to 0.92 of the time of the long ones, on Vulkan too. The same with the int8 product: a condition that is always true for the small tile cost 10 to 20 % until it was a constant.
+- **CPU, `conv_strips` in one session: removed.** 1.000 in 10 rounds on 16 cores. One product for a whole convolution of Whisper is as fast, and holds 40 MB less than the strips.
+- **CPU, f16 keys and values without a copy: kept.** Without them small.en takes 1.04 on 16 cores, and 1.08 with the older column panels too. On 8 cores it was 1.00 to 1.03, so a test there is not enough.
+- **CPU, the panels of columns outside the loop over the rows: kept,** in one place and not two. Parakeet Unified takes 1.15 without them on 16 cores.
+- **CPU, first version against the final one:** 16 cores: Whisper large-v3-turbo 1.015, Whisper medium 0.999, Whisper small.en 1.012, Parakeet Unified 1.003, Parakeet v3 1.005, Parakeet Redux 1.003, Cohere 2B 0.994, Cohere nano 0.989. 8 cores with AVX2: Parakeet Redux 0.983, Parakeet v3 1.001, Moonshine base 0.991, Cohere nano 1.007, Whisper small.en 1.004, Whisper base.en 0.986. After a call, large-v3-turbo holds 413 MB (v0.29.0: 432) and small.en 306 (423).
+- **Timing with a busy computer:** a library against itself gave 1.016. The timestamps of the GPU, put into the engine of Cohere for a test, found the slow shaders. The wall time did not.
+
+**Faults that the TLA+ models of the threads found,** all fixed: a long Parakeet recording and a load on another thread waited for each other for ever (Vulkan and DirectX 12), the LSTM layers of Parakeet shared one place for their gates (CUDA, 1,123 of 2,659 tokens right with one block held back), a finished recording waited for the turns of other calls, and two faults of the weight cache.
+
+### The published benchmark on main, `d27f56a` (2026-12-24)
+
+`bench/comparison.py`, 456 clips (92 for Whisper small to large on the CPU), 3 rounds, 7950X3D and RTX 4090, median ms for a clip. CPU and CUDA: v0.29.0 to main. Vulkan and DirectX 12: main only. v0.29.0 on them is in the table of the nine models above, on DirectX 12 with 56 clips. v0.29.0 ran again on the same day with two models: 0.99 to 1.02 of its times, and the same texts.
+
+| Model | CPU | CUDA | Vulkan | DirectX 12 |
+|---|---:|---:|---:|---:|
+| Parakeet v3 | 19.9 to 19.8 | 5.3 to 4.6 | 8.2 | 15.9 |
+| Parakeet Unified | 27.6 to 25.5 | 7.8 to 5.5 | 9.4 | 16.2 |
+| Cohere 2B | 89.4 to 85.5 | 23.8 to 17.2 | 27.0 | 46.4 |
+| Cohere nano | 26.4 to 24.1 | 9.9 to 7.3 | 12.1 | 17.6 |
+| Whisper large-v3-turbo | 635 to 244 | 33.3 to 19.1 | 41.6 | 71.7 |
+| Whisper medium | 578 to 269 | 53.9 to 39.5 | 69.8 | 113 |
+| Whisper medium.en | 580 to 270 | 53.0 to 38.5 | 69.3 | 110 |
+| Whisper small | 187 to 73.9 | 29.1 to 18.5 | 32.9 | 51.2 |
+| Whisper small.en | 185 to 73.2 | 27.8 to 17.7 | 32.5 | 49.2 |
+| Whisper base.en | 52.0 to 25.0 | 10.1 to 9.4 | 23.8 | 28.1 |
+| Whisper tiny | 24.4 to 24.6 | 8.8 to 6.7 | 16.3 | 22.6 |
+
+Word errors of 8,683 on the GPU, and the texts on CUDA that are not those of v0.29.0:
+
+| Model | CUDA, v0.29.0 | CUDA | Vulkan | DirectX 12 | Texts of 456 |
+|---|---:|---:|---:|---:|---:|
+| Parakeet v3 | 208 | 208 | 212 | 211 | 0 |
+| Parakeet Unified | 183 | 183 | 182 | 182 | 0 |
+| Cohere 2B | 152 | 152 | 152 | 152 | 1 |
+| Cohere nano | 203 | 202 | 200 | 202 | 2 |
+| Whisper large-v3-turbo | 218 | 220 | 222 | 224 | 35 |
+| Whisper medium | 295 | 284 | 288 | 287 | 35 |
+| Whisper medium.en | 288 | 289 | 289 | 284 | 19 |
+| Whisper small | 363 | 359 | 362 | 365 | 15 |
+| Whisper small.en | 332 | 328 | 334 | 331 | 16 |
+| Whisper base.en | 464 | 475 | 477 | 476 | 32 |
+| Whisper tiny | 756 | 756 | 760 | 759 | 19 |
+
+- **Whisper base.en is the one with more errors here:** 11 on CUDA and 3 on the CPU (470 to 473), from the thinned silence. All 5,559 recordings do not show it: 7,535 to 7,522, greedy, in PyTorch (`silence.rs`). It takes 0.48 of the time on the CPU, and only 0.93 on CUDA.
+- **Moonshine and Whisper tiny on the CPU:** 1.01 to 1.02, as the control of v0.29.0. The same texts.
+- **Load:** 0.21 to 0.79 s on CUDA, 0.23 to 1.08 s on Vulkan, 1.6 to 3.2 s on DirectX 12.
+
+### Not measured
+
+A GPU of AMD, Intel, or a phone, Metal, an arm64 CPU, and a CPU with fast and slow cores. The arm64 and macOS code passes Clippy.

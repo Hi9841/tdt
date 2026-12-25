@@ -459,6 +459,10 @@ impl Ternary {
         self.forward_q(&q)
     }
 
+    /// The fewest rows in a piece of a phase (`team::Pieces`). Parakeet Redux:
+    /// the encoder took 12 % less time than with whole units, 9 % at 48.
+    pub(crate) const CUT_ROWS: usize = 12;
+
     pub(crate) fn unit_rows(&self) -> usize {
         match self.isa {
             Isa::Scalar => 1,
@@ -500,6 +504,12 @@ impl Ternary {
                 && q.sums.len() >= m * groups
                 && frames.end <= m
                 && units.end <= self.units()
+        );
+        let _product = crate::prof::product(
+            crate::prof::Product::Ternary,
+            units.len() * self.unit_rows(),
+            self.k,
+            frames.len(),
         );
         match self.isa {
             Isa::Scalar => {
@@ -592,12 +602,13 @@ impl Ternary {
         &self,
         q: QuantRef<'_>,
         units: std::ops::Range<usize>,
+        frames: std::ops::Range<usize>,
         scales: (f32, f32),
         x: *mut f32,
         x_stride: usize,
     ) {
         residual_tiles(
-            q.m,
+            frames,
             self.unit_rows(),
             units,
             scales,
@@ -1928,7 +1939,7 @@ unsafe fn quantize_neon(src: &[f32], dst: &mut [i8]) -> (f32, i32) {
 /// The caller owns the requested output columns of x for all m frames.
 /// Project must write each requested tile in full.
 pub(super) unsafe fn residual_tiles(
-    m: usize,
+    frames: std::ops::Range<usize>,
     u: usize,
     units: std::ops::Range<usize>,
     scales: (f32, f32),
@@ -1941,8 +1952,8 @@ pub(super) unsafe fn residual_tiles(
     let ptr = tile.as_mut_ptr().cast::<f32>();
     for unit in units {
         let col = unit * u;
-        for first in (0..m).step_by(STRIP) {
-            let end = (first + STRIP).min(m);
+        for first in frames.clone().step_by(STRIP) {
+            let end = (first + STRIP).min(frames.end);
             project(unit..unit + 1, first..end, OutPtr::tile(ptr, u, first, col));
             let rows = std::slice::from_raw_parts(ptr, (end - first) * u);
             for (i, row) in rows.chunks_exact(u).enumerate() {
@@ -1961,6 +1972,12 @@ pub(crate) struct OutPtr {
     col_base: usize,
 }
 impl OutPtr {
+    /// The first value of the tile.
+    #[inline(always)]
+    pub(crate) fn start(self) -> *mut f32 {
+        self.ptr
+    }
+
     #[inline(always)]
     pub(crate) fn full(ptr: *mut f32, stride: usize) -> Self {
         Self {
@@ -1995,6 +2012,7 @@ unsafe impl Sync for OutPtr {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::store;
 
     fn lcg(state: &mut u64) -> f32 {
         *state = state
@@ -2185,17 +2203,19 @@ mod tests {
                     _ if col.is_multiple_of(GROUP) => 127,
                     _ => ((19 * col + 31 * frame) % 255) as i32 - 127,
                 };
-                let weights = Ternary::from_rows(
-                    isa,
-                    &vec![1.; ROWS * (width / GROUP)],
-                    ROWS,
-                    width,
-                    |row, dst| {
-                        for (col, slot) in dst.iter_mut().enumerate() {
-                            *slot = code(row, col);
-                        }
-                    },
-                );
+                let weights = store::in_turn(|| {
+                    Ternary::from_rows(
+                        isa,
+                        &vec![1.; ROWS * (width / GROUP)],
+                        ROWS,
+                        width,
+                        |row, dst| {
+                            for (col, slot) in dst.iter_mut().enumerate() {
+                                *slot = code(row, col);
+                            }
+                        },
+                    )
+                });
                 assert_eq!(weights.isa, isa);
                 let input: Vec<_> = (0..FRAMES * width)
                     .map(|idx| activation(idx / width, idx % width) as f32)
@@ -2237,11 +2257,15 @@ mod tests {
             let scales: Vec<f32> = (0..n * groups)
                 .map(|_| lcg(&mut seed).abs() + 0.05)
                 .collect();
-            let simd = Ternary::from_rows(isa, &scales, n, k, |r, dst| {
-                dst.copy_from_slice(&codes[r * k..(r + 1) * k]);
+            let simd = store::in_turn(|| {
+                Ternary::from_rows(isa, &scales, n, k, |r, dst| {
+                    dst.copy_from_slice(&codes[r * k..(r + 1) * k]);
+                })
             });
-            let scalar = Ternary::from_rows(Isa::Scalar, &scales, n, k, |r, dst| {
-                dst.copy_from_slice(&codes[r * k..(r + 1) * k]);
+            let scalar = store::in_turn(|| {
+                Ternary::from_rows(Isa::Scalar, &scales, n, k, |r, dst| {
+                    dst.copy_from_slice(&codes[r * k..(r + 1) * k]);
+                })
             });
             let ms: &[usize] = if k >= 2048 {
                 &[1, 6, 7, 49]

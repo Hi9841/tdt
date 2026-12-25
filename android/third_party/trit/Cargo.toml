@@ -1,6 +1,6 @@
 [package]
 name = "trit"
-version = "0.27.4"
+version = "0.30.0"
 edition = "2021"
 description = "Speech to text and text to speech on the CPU: Parakeet, Whisper, Canary, Moonshine, Kokoro, and MMS-TTS, with no Python and no inference library"
 license = "MIT"
@@ -22,12 +22,15 @@ default = ["gpu"]
 gpu = [
     "dep:wgpu",
     "dep:pollster",
+    "dep:ash",
     "dep:bytemuck",
     "dep:block2",
     "dep:objc2",
     "dep:objc2-foundation",
     "dep:objc2-metal",
 ]
+# Offline regeneration of `src/gpu/dxil.pack.z` (`tools/dxil_pack.py`). Not enabled in builds.
+dxil-gen = ["gpu", "dep:naga"]
 # Stage timers and counters (`src/prof.rs`); `trit transcribe` prints them on stderr. Off by default: no cost.
 profile = []
 
@@ -43,7 +46,11 @@ bytemuck = { version = "1", optional = true, features = ["derive"] }
 
 [target.'cfg(not(target_vendor = "apple"))'.dependencies]
 wgpu = { version = "30", optional = true, default-features = false, features = ["dx12", "vulkan", "wgsl"] }
+# Same version wgpu-hal already compiles: only used by `tools/dxil_pack.py` (`--features dxil-gen`).
+naga = { version = "30", optional = true, default-features = false, features = ["wgsl-in", "hlsl-out"] }
 pollster = { version = "0.4", optional = true }
+# The version of wgpu: asks Vulkan whether int8 dot products are an instruction.
+ash = { version = "0.38", optional = true, default-features = false }
 
 [target.'cfg(windows)'.dependencies]
 # Any 0.62: wgpu-hal wants ^0.62 and gpu-allocator 0.28 accepts
@@ -51,6 +58,7 @@ pollster = { version = "0.4", optional = true }
 # serves all three. No exact pin: it would bind every host too.
 windows = { version = "0.62", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Direct3D12",
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_Memory",
