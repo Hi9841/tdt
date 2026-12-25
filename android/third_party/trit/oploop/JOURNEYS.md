@@ -1,7 +1,7 @@
 # Journeys
 
 What a user waits for: one dictation or one file, transcribed with Trit's defaults
-(auto precision, auto device, mapped weight cache; Whisper and Moonshine with 5 beams).
+(auto precision, the CPU, mapped weight cache; Whisper and Moonshine with 5 beams).
 Measured with `oploop/ab.py` from the repository root: fresh process per side, one
 warm-up clip, then every clip of the set, one call each. Set `TRIT_DEVICE=cpu` to
 measure CPU paths on Parakeet models.
@@ -31,6 +31,7 @@ in `bench/clips` (`uv run bench/librispeech.py` fetches `clean` and `other`).
 | J9L | One clip while other threads spin | `steady.py <model> A [B] --tests load --loads 0,8,16` | p50, p95, max by load |
 | J13 | Cold startup and attach cost | `attach.py <model> <trit.exe> <trit_ffi.dll>` | cold CLI ms, first Python text ms, non-16 kHz checks |
 | J14 | Long recordings | `ab.py <model> A B --sets long-clean,long-other` (`bench/long_clips.py` makes the sets) | median ms, errors (Redux CPU: 187 and 479), peak working set |
+| J15 | Calls that arrive while others run | `tail.py A [B] --loads redux,two-teams,all`; `contract.py check B` for the responses | p95 and p99 from due to answer; 0 wrong texts |
 
 ## GPU and ISA micro-journeys
 

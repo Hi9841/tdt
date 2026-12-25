@@ -166,6 +166,8 @@ pub struct Cleaner {
     suffix_ids: Vec<usize>,
     bpe: Bpe,
     stop: Vec<usize>,
+    /// Whether parts run on the CPU, one at a time (`cpu::turn`).
+    on_cpu: bool,
 }
 
 impl std::fmt::Debug for Cleaner {
@@ -184,6 +186,8 @@ impl Cleaner {
     pub fn load_with(dir: &Path, options: &crate::LoadOptions) -> Result<Self, String> {
         let cache = crate::cpu::store::cache_enabled(options.cache)
             .then(|| crate::cpu::store::file_name(options.precision.name()));
+        #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+        crate::gpu::set_cache_enabled(cache.is_some());
         crate::cpu::store::load(dir, cache, None, crate::release_memory, || {
             Self::load_now(dir, options)
         })
@@ -211,7 +215,9 @@ impl Cleaner {
         let system_ids = bpe.encode(&system_prefix());
         let suffix_ids = bpe.encode("<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n");
         let system = model.prefix(&system_ids);
+        let device = crate::active_device(options.device, crate::device::AutoGpu::Never)?;
         Ok(Self {
+            on_cpu: device != crate::Device::Gpu,
             model,
             system,
             system_ids,
@@ -318,6 +324,9 @@ impl Cleaner {
         transcript_ids: &[usize],
         style: &Style,
     ) -> String {
+        let _turn = self
+            .on_cpu
+            .then(|| crate::cpu::turn::take(crate::Spread::AllCores, || false));
         let _team = crate::cpu::enter(crate::Spread::AllCores);
         let control = format!(
             "[Styling: {}] [Structure: {}] [Context: {}]\n",
@@ -399,7 +408,7 @@ mod tests {
     #[test]
     fn norm_token_key_ignores_leading_ascii_whitespace_case_and_punctuation() {
         let json = r#"{"model":{"vocab":{"Ġsarah":0,"Sarah":1,"SARAH":2,",":3,"Ġ.":4,"Ġ":5},"merges":[]},"added_tokens":[{"id":6,"content":"<|im_end|>","special":true}]}"#;
-        let bpe = Bpe::parse(json).unwrap();
+        let bpe = Bpe::parse(serde_json::from_str(json).unwrap()).unwrap();
         let k0 = norm_token_key(&bpe, 0);
         let k1 = norm_token_key(&bpe, 1);
         let k2 = norm_token_key(&bpe, 2);

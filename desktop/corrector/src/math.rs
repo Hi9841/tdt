@@ -1,16 +1,14 @@
-//! The arithmetic of the model, for one thread.
+//! The arithmetic of the model.
 //!
-//! This is plain Rust in a shape that the compiler turns into vector code: loops over
-//! arrays of a fixed size, and sums in eight lanes. [`for_each_processor`] compiles the
-//! long loops for AVX2 too, and with them the `inline(always)` functions that they use.
-//!
-//! The results have the same bits on each processor: the products with int8 weights are
-//! exact integer sums, and the rest uses only operations that IEEE 754 rounds in one way.
-//! So there is no `mul_add`, no `f32::exp`, and no sum with an order that depends on the
-//! width of a register.
+//! Packed `u8 x i8` linear layers run through [`crate::kernel::gemm_packed_u8`] with
+//! 64-byte aligned buffers and zero horizontal reductions. The remaining loops use
+//! [`for_each_processor`] in a shape that preserves identical IEEE-754 rounding across
+//! AVX-512, AVX2, NEON, and scalar (no `mul_add`, no `f32::exp`, fixed 8-lane sums).
 
 use crate::file::Reader;
-use crate::kernel::{self, for_each_processor, products, Sums, Values, BLOCK};
+use crate::kernel::{
+    for_each_processor, gemm_packed_u8, quantize_u8, Block64I8, Block64U8, K_PACK, N_PACK,
+};
 
 /// The columns that one step of [`multiply`] computes.
 pub const PANEL: usize = 16;
@@ -70,13 +68,52 @@ impl Table {
     }
 }
 
-/// The memory of [`Linear::apply`], kept from one layer to the next: new memory of this
-/// size costs more time than the arithmetic of a short text.
+/// Truly 64-byte aligned `u8` scratch buffer that retains high-water capacity without zeroing.
+#[derive(Debug, Default)]
+struct Align64U8(Vec<Block64U8>);
+
+impl Align64U8 {
+    fn ensure_bytes(&mut self, bytes: usize) -> &mut [u8] {
+        let blocks = bytes.div_ceil(64);
+        if self.0.len() < blocks {
+            self.0.resize(blocks, Block64U8([128; 64]));
+        }
+        let ptr = self.0.as_mut_ptr().cast::<u8>();
+        let _ = self.0.first().map(|b| b.0[0]);
+        // SAFETY: `Block64U8` is `#[repr(align(64))]` wrapping `[u8; 64]`, contiguous in memory.
+        unsafe { std::slice::from_raw_parts_mut(ptr, blocks * 64) }
+    }
+
+    fn as_slice(&self, bytes: usize) -> &[u8] {
+        // SAFETY: caller ensured at least `bytes` were written via `ensure_bytes`.
+        unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast::<u8>(), bytes) }
+    }
+}
+
+/// Truly 64-byte aligned `i8` packed weight buffer.
+#[derive(Debug)]
+struct Align64I8(Vec<Block64I8>);
+
+impl Align64I8 {
+    fn as_slice(&self) -> &[i8] {
+        // SAFETY: `Block64I8` is `#[repr(align(64))]` wrapping `[i8; 64]`, contiguous in memory.
+        unsafe { std::slice::from_raw_parts(self.0.as_ptr().cast::<i8>(), self.0.len() * 64) }
+    }
+}
+
+/// Reusable scratch memory for [`Linear::apply`] and [`Linear::quantize`].
 #[derive(Debug, Default)]
 pub struct Work {
-    values: Vec<Values>,
-    steps: Vec<[f32; 4]>,
-    sums: Vec<Sums>,
+    v_u8: Align64U8,
+    steps: Vec<f32>,
+}
+
+/// A quantized input matrix ready to be multiplied against any layer sharing `inputs`.
+pub struct Quantized<'w> {
+    work: &'w Work,
+    m: usize,
+    k_pad: usize,
+    k_stride: usize,
 }
 
 /// A linear layer: `out = weights * in + bias`.
@@ -85,16 +122,18 @@ pub struct Linear {
     inputs: usize,
     outputs: usize,
     weights: Weights,
-    /// Has zeros at the end when the number of outputs is odd, and `scales` too.
+    /// Padded to `outputs.next_multiple_of(N_PACK)` with zeros for vectorized epilogue loads.
     bias: Vec<f32>,
 }
 
 #[derive(Debug)]
 enum Weights {
-    /// Two rows at a time, filled with zeros to whole blocks, and one scale for each row.
+    /// Packed `[n_pad / 16][k_pad / 4][16][4]` in 64-byte aligned blocks.
     Int8 {
-        pairs: Vec<kernel::Weights>,
+        packed: Align64I8,
+        neg_w_sum128: Vec<i32>,
         scales: Vec<f32>,
+        k_pad: usize,
     },
     /// In the order of [`pack`].
     F32(Vec<[f32; PANEL]>),
@@ -107,21 +146,33 @@ impl Linear {
         outputs: usize,
         kind: Kind,
     ) -> Result<Self, String> {
-        let even = outputs.next_multiple_of(2);
+        let n_pad = outputs.next_multiple_of(N_PACK);
         let weights = match Table::read(file, outputs, inputs, kind)? {
             Table::Int8 { values, mut scales } => {
-                let blocks = inputs.div_ceil(BLOCK);
-                let mut pairs = vec![kernel::Weights([[0; BLOCK]; 2]); even / 2 * blocks];
-                for (output, row) in values.chunks_exact(inputs).enumerate() {
-                    for (pair, values) in pairs[output / 2 * blocks..]
-                        .iter_mut()
-                        .zip(row.chunks(BLOCK))
-                    {
-                        pair.0[output % 2][..values.len()].copy_from_slice(values);
+                let k_pad = inputs.next_multiple_of(K_PACK);
+                let k_groups = k_pad / K_PACK;
+                let n_panels = n_pad / N_PACK;
+                let mut blocks = vec![Block64I8([0; 64]); n_panels * k_groups];
+                let mut neg_w_sum128 = vec![0i32; n_pad];
+                for (col, row) in values.chunks_exact(inputs).enumerate() {
+                    let p = col / N_PACK;
+                    let c = col % N_PACK;
+                    let mut sum = 0i32;
+                    for (k, &val) in row.iter().enumerate() {
+                        sum += i32::from(val);
+                        let kg = k / K_PACK;
+                        let ki = k % K_PACK;
+                        blocks[p * k_groups + kg].0[c * K_PACK + ki] = val;
                     }
+                    neg_w_sum128[col] = -sum * 128;
                 }
-                scales.resize(even, 0.0);
-                Weights::Int8 { pairs, scales }
+                scales.resize(n_pad, 0.0);
+                Weights::Int8 {
+                    packed: Align64I8(blocks),
+                    neg_w_sum128,
+                    scales,
+                    k_pad,
+                }
             }
             Table::F32(values) => {
                 let mut panels = Vec::new();
@@ -132,7 +183,7 @@ impl Linear {
             }
         };
         let mut bias = file.floats(outputs)?;
-        bias.resize(even, 0.0);
+        bias.resize(n_pad, 0.0);
         Ok(Self {
             inputs,
             outputs,
@@ -141,11 +192,59 @@ impl Linear {
         })
     }
 
-    /// Writes the layer for each row of `x` to `out`, which gets the right length.
-    pub fn apply(&self, x: &[f32], out: &mut Vec<f32>, work: &mut Work) {
-        out.resize(x.len() / self.inputs * self.outputs, 0.0);
+    /// Number of output columns.
+    #[inline]
+    pub fn outputs(&self) -> usize {
+        self.outputs
+    }
+
+    /// Quantizes `x` into `work` so multiple layers with the same `inputs` (e.g. Q, K, V)
+    /// share one quantization pass.
+    pub fn quantize<'w>(&self, x: &[f32], work: &'w mut Work) -> Quantized<'w> {
+        let k_pad = self.inputs.next_multiple_of(K_PACK);
+        let k_stride = self.inputs.next_multiple_of(64);
+        let m = x.len() / self.inputs;
+        if work.steps.len() < m {
+            work.steps.resize(m, 0.0);
+        }
+        let buf = work.v_u8.ensure_bytes(m * k_stride);
+        for (i, row) in x.chunks_exact(self.inputs).enumerate() {
+            work.steps[i] = quantize_u8(row, &mut buf[i * k_stride..i * k_stride + k_pad]);
+        }
+        Quantized {
+            work,
+            m,
+            k_pad,
+            k_stride,
+        }
+    }
+
+    /// Applies this layer using previously quantized activations into a pre-sized slice `out`
+    /// of length `q.m * self.outputs`.
+    pub fn apply_quantized_into(&self, q: &Quantized<'_>, x: &[f32], out: &mut [f32]) {
+        debug_assert_eq!(out.len(), q.m * self.outputs);
         match &self.weights {
-            Weights::Int8 { pairs, scales } => self.apply_int8(pairs, scales, x, out, work),
+            Weights::Int8 {
+                packed,
+                neg_w_sum128,
+                scales,
+                k_pad,
+            } => {
+                debug_assert_eq!(*k_pad, q.k_pad);
+                gemm_packed_u8(
+                    packed.as_slice(),
+                    neg_w_sum128,
+                    scales,
+                    &self.bias,
+                    q.work.v_u8.as_slice(q.m * q.k_stride),
+                    &q.work.steps[..q.m],
+                    q.m,
+                    self.outputs,
+                    *k_pad,
+                    q.k_stride,
+                    out,
+                );
+            }
             Weights::F32(panels) => {
                 multiply(x, self.inputs, panels, self.outputs, out);
                 for row in out.chunks_exact_mut(self.outputs) {
@@ -155,83 +254,45 @@ impl Linear {
         }
     }
 
-    /// Takes each row of `x` as i16 with one scale. Those have so many steps that only the
-    /// rounding of the weights to int8 can be seen in the result.
-    fn apply_int8(
-        &self,
-        weights: &[kernel::Weights],
-        scales: &[f32],
-        x: &[f32],
-        out: &mut [f32],
-        work: &mut Work,
-    ) {
-        /// The bytes of weights that stay in the first cache while all rows of `x` pass.
-        const CACHED: usize = 16 << 10;
-        let blocks = self.inputs.div_ceil(BLOCK);
-        let pairs = self.bias.len() / 2;
-        let groups = (x.len() / self.inputs).div_ceil(4);
-        let Work {
-            values,
-            steps,
-            sums,
-        } = work;
-        let zeros = Values([[0; BLOCK]; 4]);
-        values.resize(groups * blocks, zeros);
-        // The last group can have rows that `x` does not fill. Old values there could be too
-        // large for the sums of this layer.
-        values[(groups - 1) * blocks..].fill(zeros);
-        steps.resize(groups, [0.0; 4]);
-        sums.resize(groups * pairs, [[0; 4]; 2]);
-
-        // The largest i16 with which no sum of products can leave the range of i32.
-        let limit = (i32::MAX as usize / (128 * self.inputs)).min(32767) as f32;
-        for (i, x) in x.chunks_exact(self.inputs).enumerate() {
-            let step = &mut steps[i / 4][i % 4];
-            to_i16(x, limit, i % 4, &mut values[i / 4 * blocks..], step);
-        }
-        let part = (CACHED / (2 * BLOCK * blocks)).max(1);
-        for (first, weights) in (0..).step_by(part).zip(weights.chunks(part * blocks)) {
-            for (values, sums) in values
-                .chunks_exact(blocks)
-                .zip(sums.chunks_exact_mut(pairs))
-            {
-                products(weights, values, &mut sums[first..]);
+    /// Writes the layer for each row of `x` into a pre-sized slice `out` (`m * outputs`).
+    pub fn apply_into(&self, x: &[f32], out: &mut [f32], work: &mut Work) {
+        let m = x.len() / self.inputs;
+        debug_assert_eq!(out.len(), m * self.outputs);
+        match &self.weights {
+            Weights::Int8 {
+                packed,
+                neg_w_sum128,
+                scales,
+                k_pad,
+            } => {
+                let k_stride = self.inputs.next_multiple_of(64);
+                if work.steps.len() < m {
+                    work.steps.resize(m, 0.0);
+                }
+                let buf = work.v_u8.ensure_bytes(m * k_stride);
+                for (i, row) in x.chunks_exact(self.inputs).enumerate() {
+                    work.steps[i] = quantize_u8(row, &mut buf[i * k_stride..i * k_stride + *k_pad]);
+                }
+                gemm_packed_u8(
+                    packed.as_slice(),
+                    neg_w_sum128,
+                    scales,
+                    &self.bias,
+                    work.v_u8.as_slice(m * k_stride),
+                    &work.steps[..m],
+                    m,
+                    self.outputs,
+                    *k_pad,
+                    k_stride,
+                    out,
+                );
             }
-        }
-        for (i, out) in out.chunks_exact_mut(self.outputs).enumerate() {
-            let sums = &sums[i / 4 * pairs..][..pairs];
-            to_f32(sums, i % 4, steps[i / 4][i % 4], scales, &self.bias, out);
-        }
-    }
-}
-
-for_each_processor! {
-    /// Writes `x` to one of the four rows of `values`, with `limit` for the largest value.
-    /// `step` is what one unit is worth.
-    pub fn to_i16(x: &[f32], limit: f32, row: usize, values: &mut [Values], step: &mut f32) {
-        *step = largest(x).max(f32::MIN_POSITIVE) / limit;
-        let scale = 1.0 / *step;
-        for (values, x) in values.iter_mut().zip(x.chunks(BLOCK)) {
-            for (value, &x) in values.0[row].iter_mut().zip(x) {
-                *value = nearest(x * scale) as i16;
+            Weights::F32(panels) => {
+                multiply(x, self.inputs, panels, self.outputs, out);
+                for row in out.chunks_exact_mut(self.outputs) {
+                    add(row, &self.bias[..self.outputs]);
+                }
             }
-        }
-    }
-}
-
-for_each_processor! {
-    /// Makes the results of one of the four rows from the sums.
-    pub fn to_f32(
-        sums: &[Sums],
-        row: usize,
-        step: f32,
-        scales: &[f32],
-        bias: &[f32],
-        out: &mut [f32],
-    ) {
-        let sums = sums.as_flattened();
-        for (((out, sums), scale), bias) in out.iter_mut().zip(sums).zip(scales).zip(bias) {
-            *out = sums[row] as f32 * (step * scale) + bias;
         }
     }
 }
@@ -251,8 +312,12 @@ pub fn pack(
     panels: &mut Vec<[f32; PANEL]>,
     at: impl Fn(usize, usize) -> f32,
 ) {
-    panels.resize(columns.div_ceil(PANEL) * inner, [0.0; PANEL]);
-    for (panel, first) in panels
+    let needed = columns.div_ceil(PANEL) * inner;
+    if panels.len() < needed {
+        panels.resize(needed, [0.0; PANEL]);
+    }
+    let slice = &mut panels[..needed];
+    for (panel, first) in slice
         .chunks_exact_mut(inner)
         .zip((0..columns).step_by(PANEL))
     {
@@ -416,8 +481,7 @@ fn exp(x: f32) -> f32 {
     f32::from_bits(power.to_bits().wrapping_add_signed(n << 23))
 }
 
-/// The nearest whole number, for values between -2^22 and 2^22. This is much faster than
-/// `as`, which also has to look for values that do not fit.
+/// The nearest whole number, for values between -2^22 and 2^22.
 #[inline(always)]
 fn nearest(x: f32) -> i32 {
     /// 1.5 * 2^23: a sum with it has no bits after the point, and the whole number is in
@@ -440,19 +504,4 @@ fn sum(values: &[f32], map: impl Fn(f32) -> f32) -> f32 {
         *lane += map(value);
     }
     lanes.iter().sum()
-}
-
-/// The largest absolute value.
-#[inline(always)]
-fn largest(values: &[f32]) -> f32 {
-    let mut lanes = [0.0f32; 8];
-    let (chunks, rest) = values.as_chunks::<8>();
-    for chunk in chunks {
-        for (lane, value) in lanes.iter_mut().zip(chunk) {
-            *lane = lane.max(value.abs());
-        }
-    }
-    rest.iter()
-        .chain(&lanes)
-        .fold(0.0, |most, value| most.max(value.abs()))
 }

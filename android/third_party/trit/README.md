@@ -14,7 +14,7 @@ pure native Metal custom kernels on Apple targets, and `wgpu` on Windows, Linux,
 and Android.
 
 Trit runs on the **CPU by default** (`Device::Cpu`, `--device cpu`,
-`device="cpu"`). GPU acceleration (Vulkan, DirectX 12, Metal) is compiled in
+`device="cpu"`). GPU acceleration (CUDA, Vulkan, DirectX 12, Metal) is compiled in
 by default (`default = ["gpu"]`) so any CLI call or library caller can opt in
 at runtime with `--device gpu`, `Device::Gpu`, `device="gpu"`, or
 `TRIT_DEVICE=gpu`, or choose `auto` (GPU for Parakeet on a hardware GPU, for
@@ -29,7 +29,7 @@ uses Trit for all of its speech. Trit uses the [MIT License](LICENSE).
 **Agents and developers:** read [AGENTS.md](AGENTS.md) first, or use [skill/SKILL.md](skill/SKILL.md).
 
 <p align="center">
-  <img src="docs/images/architecture.png" alt="Trit architecture: programs call the Trit API through Rust or the C ABI; speech to text runs log-mel, encoder, decoder, tokenizer, and optional S1-mini cleanup; text to speech runs the phonemizer and a voice; the loader converts Hugging Face checkpoints into a mapped weight cache for the CPU kernels and the optional GPU." width="920">
+  <img src="docs/images/architecture.png" alt="Trit architecture: programs call the Trit API through the CLI, Rust, or the C ABI; speech to text runs log-mel, encoder, decoder, tokenizer, and optional S1-mini cleanup; the device picks the CPU kernels, which a call queue and a pinned worker team feed, or the CUDA, Metal, and wgpu engines; the loader converts Hugging Face, GGUF, and NeMo checkpoints into a mapped weight cache; text to speech runs the phonemizer and a voice." width="920">
 </p>
 
 ## Quick start
@@ -78,11 +78,11 @@ The other models, the GPU, text to speech, and the full results are in the
 
 | Model | Size | Word error rate | Time per clip | Use it for |
 |---|---:|---:|---:|---|
-| `parakeet-redux` | 178 MB | 3.37 % | 30 ms | The default: small, fast, accurate. TDT uses it. |
-| `parakeet-unified-en-0.6b-q8_0` | 731 MB | **2.05 %** | 50 ms | The fewest errors, in English. A Q8_0 GGUF file. |
-| `parakeet-tdt-0.6b-v3` | 2.5 GB | 2.38 % | 36 ms | The fewest errors in 25 European languages. |
-| `moonshine-tiny` | 108 MB | 6.41 % | 16 ms | The smallest English model. |
-| `whisper-tiny` | 151 MB | 8.84 % | 29 ms | 99 languages in a small model. |
+| `parakeet-redux` | 178 MB | 3.37 % | 18 ms | The default: small, fast, accurate. TDT uses it. |
+| `parakeet-unified-en-0.6b-q8_0` | 731 MB | **2.08 %** | 28 ms | The fewest errors, in English. A Q8_0 GGUF file. |
+| `parakeet-tdt-0.6b-v3` | 2.5 GB | 2.38 % | 22 ms | The fewest errors in 25 European languages. |
+| `moonshine-tiny` | 108 MB | 6.41 % | 14 ms | The smallest English model. |
+| `whisper-tiny` | 151 MB | 8.84 % | 25 ms | 99 languages in a small model. |
 
 The [kernel verification notes](verification/README.md) describe the Lean proof of the ternary group dot, the Rust differential tests, and what neither verifies.
 

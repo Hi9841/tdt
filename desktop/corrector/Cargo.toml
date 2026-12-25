@@ -2,7 +2,7 @@
 name = "corrector"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Marks the self-corrections in a dictated text with a small ELECTRA model"
 publish = false
 

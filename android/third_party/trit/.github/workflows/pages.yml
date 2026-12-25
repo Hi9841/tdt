@@ -13,6 +13,8 @@ on:
       - Cargo.toml
       - src/catalog.rs
       - bench/benchmarks.json
+      - bench/comparison.json
+      - bench/versions.json
       - bench/gguf-results.json
       - docs/engine-comparison.md
       - LICENSE

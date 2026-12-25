@@ -53,23 +53,30 @@ fn run(model: &str, file: &str, what: &str) -> Result<(), String> {
                 }
                 println!();
             }
-            // The new text, or the old one when the model is less than 90 % sure.
-            "fix" => println!("{}", model.correct(line, 0.9).as_deref().unwrap_or(line)),
+            // The new text, or the old one when the model is less than 98 % sure (matches TDT).
+            "fix" => println!("{}", model.correct(line, 0.98).as_deref().unwrap_or(line)),
             "tokens" => {
                 let ids: Vec<String> = model.tokens(line).iter().map(u32::to_string).collect();
                 println!("{}", ids.join(" "));
             }
             "time" => {
-                let best = (0..20)
+                // Warm up persistent buffers before measuring.
+                black_box(model.marks(black_box(line)));
+                let mut times: Vec<f64> = (0..20)
                     .map(|_| {
                         let start = Instant::now();
                         black_box(model.marks(black_box(line)));
-                        start.elapsed()
+                        start.elapsed().as_secs_f64() * 1e3
                     })
-                    .min()
-                    .unwrap_or_default();
+                    .collect();
+                times.sort_by(f64::total_cmp);
                 let tokens = model.tokens(line).len() + 2;
-                println!("{tokens} tokens {:.2} ms", best.as_secs_f64() * 1e3);
+                println!(
+                    "{tokens} tokens min {:.2} ms | p50 {:.2} ms | p95 {:.2} ms",
+                    times[0],
+                    times[times.len() / 2],
+                    times[(times.len() * 95) / 100]
+                );
             }
             _ => return Err(format!("no such thing to show: {what}")),
         }

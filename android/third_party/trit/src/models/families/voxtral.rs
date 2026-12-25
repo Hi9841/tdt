@@ -72,7 +72,7 @@ impl Family for Voxtral {
         )?;
         let linear2 = linear(&t, "multi_modal_projector.linear_2", width, width)?;
         drop(t);
-        let bpe = Bpe::parse(&files.read("tokenizer.json")?)?;
+        let bpe = Bpe::parse(files.json("tokenizer.json")?)?;
         let id = |token: &str| bpe.token(token);
         let tokens = Tokens {
             bos: json.num("bos_token_id")?,
@@ -123,7 +123,7 @@ impl Family for Voxtral {
         }
         tail.push(k.transcribe);
         speech_windows(samples, WINDOW_SAMPLES, options, |window| {
-            let encoded = self.encoder.encode(&self.mel.compute(window));
+            let encoded = self.encoder.encode(&self.mel.compute(window)).values;
             // Each row of the projector's input is `join` encoder frames side by side.
             let n = encoded.len() / (self.join * self.d_encoder);
             let mut h = self.linear1.forward(&encoded, n);
