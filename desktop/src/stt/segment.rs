@@ -149,6 +149,20 @@ impl EndOfSpeech {
         quietest.min(self.opening)
     }
 
+    /// The user said something. Before that, the take is room noise. This
+    /// does not wait for `MIN_FRAMES`: it is only for the words on the pill.
+    pub fn started(&self) -> bool {
+        let over_opening = |level: &&f32| **level >= self.opening + SPEECH_OVER_NOISE_DB;
+        self.speech_end > 0
+            || self
+                .levels
+                .iter()
+                .skip(OPENING_FRAMES)
+                .filter(over_opening)
+                .count()
+                >= RESUME_SPEECH_FRAMES
+    }
+
     /// The frame where the last speech ended, once enough quiet follows it.
     pub fn quiet_after(&self) -> Option<usize> {
         let quiet = self.levels.len() - self.speech_end;

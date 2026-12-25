@@ -104,7 +104,7 @@ fn app_icon() -> Result<TrayIcon, String> {
 fn status_tooltip(status: &HudStatus, hotkey: &str) -> Option<String> {
     let text = match status {
         HudStatus::Idle => format!("TDT. Ready. Shortcut {hotkey}. Click to open."),
-        HudStatus::Listening { .. } | HudStatus::Transcribing => return None,
+        HudStatus::Listening { .. } | HudStatus::Transcribing { .. } => return None,
         HudStatus::Success {
             text,
             auto_pasted,

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use trit::{Cancel, LoadOptions, Options, Trit};
 use voice_stt_desktop::resample::Resampler;
 use voice_stt_desktop::stt::models::{find_dir, resolve, ModelSpec, UNIFIED_ID};
-use voice_stt_desktop::stt::{LiveAudio, StopTimes, SttEngine};
+use voice_stt_desktop::stt::{LiveAudio, StopTimes, SttEngine, TakeOptions};
 use voice_stt_desktop::SAMPLE_RATE;
 
 #[global_allocator]
@@ -98,7 +98,7 @@ fn main() {
             detail: "skipped (model load failed)".into(),
         });
         results.push(TestResult {
-            name: "QuietRead cancel + long take",
+            name: "Quiet read cancel + long take",
             passed: false,
             detail: "skipped (model load failed)".into(),
         });
@@ -214,7 +214,7 @@ fn test_weight_load_speed_and_accuracy(
     trit::release_memory();
 
     let t1 = Instant::now();
-    let engine_miss = SttEngine::new(model_dir, spec);
+    let engine_miss = SttEngine::new(model_dir, spec, trit::Device::Cpu);
     if let Err(error) = engine_miss.prepare() {
         return (
             TestResult {
@@ -235,7 +235,7 @@ fn test_weight_load_speed_and_accuracy(
     trit::release_memory();
 
     let t2 = Instant::now();
-    let engine_hit = Arc::new(SttEngine::new(model_dir, spec));
+    let engine_hit = Arc::new(SttEngine::new(model_dir, spec, trit::Device::Cpu));
     if let Err(error) = engine_hit.prepare() {
         return (
             TestResult {
@@ -408,7 +408,7 @@ fn test_concurrent_release_memory(engine: &Arc<SttEngine>, samples: &[f32]) -> T
     }
 }
 
-/// Check 5: feed a multi-pause realtime take (triggering `QuietRead` start +
+/// Check 5: feed a multi-pause realtime take (triggering a read in the quiet start +
 /// cancel) and verify fast cancellation and accurate output, plus a
 /// pre-cancelled >30 s check and a real 34 s windowed take.
 fn test_quiet_read_and_cancellation(
@@ -422,7 +422,7 @@ fn test_quiet_read_and_cancellation(
         Ok(res) => res,
         Err(error) => {
             return TestResult {
-                name: "QuietRead cancel + long take",
+                name: "Quiet read cancel + long take",
                 passed: false,
                 detail: format!("multi-pause take failed: {error}"),
             };
@@ -452,7 +452,7 @@ fn test_quiet_read_and_cancellation(
             let pre_elapsed = t_pre.elapsed().as_millis();
             if !out.is_empty() {
                 return TestResult {
-                    name: "QuietRead cancel + long take",
+                    name: "Quiet read cancel + long take",
                     passed: false,
                     detail: format!("pre-cancelled decode returned non-empty text: {out:?}"),
                 };
@@ -479,7 +479,7 @@ fn test_quiet_read_and_cancellation(
                 Ok(text) => text,
                 Err(_) => {
                     return TestResult {
-                        name: "QuietRead cancel + long take",
+                        name: "Quiet read cancel + long take",
                         passed: false,
                         detail: "mid-inference cancel worker panicked".to_string(),
                     };
@@ -488,7 +488,7 @@ fn test_quiet_read_and_cancellation(
             let mid_elapsed = t_mid.elapsed().as_millis();
             if !mid_out.is_empty() {
                 return TestResult {
-                    name: "QuietRead cancel + long take",
+                    name: "Quiet read cancel + long take",
                     passed: false,
                     detail: format!("mid-cancelled decode returned non-empty text: {mid_out:?}"),
                 };
@@ -497,21 +497,21 @@ fn test_quiet_read_and_cancellation(
         }
         Err(error) => {
             return TestResult {
-                name: "QuietRead cancel + long take",
+                name: "Quiet read cancel + long take",
                 passed: false,
                 detail: format!("direct cached load for cancel test failed: {error}"),
             };
         }
     };
 
-    // Also run the real >30 s clip through `SttEngine::transcribe_live_reporting`
+    // Also run the real >30 s clip through `SttEngine::transcribe`
     // (non-realtime so it finishes quickly) to verify windowing + merge stay fast.
     let long_start = Instant::now();
     let long_res = match run_once(engine, long_clip, false) {
         Ok(res) => res,
         Err(error) => {
             return TestResult {
-                name: "QuietRead cancel + long take",
+                name: "Quiet read cancel + long take",
                 passed: false,
                 detail: format!("long take failed: {error}"),
             };
@@ -525,15 +525,14 @@ fn test_quiet_read_and_cancellation(
         && pre_cancel_ms < 25
         && mid_cancel_ms < 200
         && !long_res.text.trim().is_empty()
-        && !long_res.diagnostics.whole_fallback
+        && !long_res.diagnostics.whole_again
         && long_after_stop_ms < 1500;
     TestResult {
-        name: "QuietRead cancel + long take",
+        name: "Quiet read cancel + long take",
         passed,
         detail: format!(
-            "multi-pause after-stop {pause_ms} ms (quiet_wait {} ms); 34s cancel pre={pre_cancel_ms} ms mid={mid_cancel_ms} ms; 34s clip total {long_total_ms} ms, after-stop {long_after_stop_ms} ms, fallback={}",
-            pause_res.diagnostics.quiet_wait_ms,
-            long_res.diagnostics.whole_fallback
+            "multi-pause after-stop {pause_ms} ms; 34s cancel pre={pre_cancel_ms} ms mid={mid_cancel_ms} ms; 34s clip total {long_total_ms} ms, after-stop {long_after_stop_ms} ms, fallback={}",
+            long_res.diagnostics.whole_again
         ),
     }
 }
@@ -575,9 +574,13 @@ fn run_once(
         }
         let _ = tx.send(LiveAudio::Finish(StopTimes::now()));
     });
-    engine
-        .transcribe_live_reporting(&rx)
-        .map_err(|error| error.message)
+    engine.transcribe(
+        &rx,
+        TakeOptions {
+            use_dictionary: true,
+            show_words: None,
+        },
+    )
 }
 
 #[cfg(windows)]

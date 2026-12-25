@@ -5,6 +5,7 @@
 3. Before opening a change, run:
 
 ```powershell
+uv run tools/enforce/enforce.py
 cargo fmt --manifest-path desktop/Cargo.toml -- --check
 cargo clippy --manifest-path desktop/Cargo.toml --all-targets --all-features -- -D warnings
 cargo clippy --manifest-path packaging/tdt-setup/Cargo.toml --all-targets -- -D warnings

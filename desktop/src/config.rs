@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use voice_stt_desktop::stt::LiveTranscript;
 
 fn config_dir() -> Option<PathBuf> {
     let new = directories::ProjectDirs::from("com", "tdt", "TDT")
@@ -72,6 +73,8 @@ fn salvage_config(content: &str) -> Option<AppConfig> {
         auto_paste: json_field(object, "auto_paste").unwrap_or(defaults.auto_paste),
         remove_fillers: json_field(object, "remove_fillers").unwrap_or(defaults.remove_fillers),
         use_dictionary: json_field(object, "use_dictionary").unwrap_or(defaults.use_dictionary),
+        show_words: json_field(object, "show_words").unwrap_or(defaults.show_words),
+        fix_corrections: json_field(object, "fix_corrections").unwrap_or(defaults.fix_corrections),
         check_updates: json_field(object, "check_updates").unwrap_or(defaults.check_updates),
         hotkey: json_field(object, "hotkey").unwrap_or(defaults.hotkey),
         #[cfg(target_os = "linux")]
@@ -135,6 +138,10 @@ pub struct AppConfig {
     pub remove_fillers: bool,
     /// Apply saved spellings on the next take without modifying the dictionary file.
     pub use_dictionary: bool,
+    /// Show the words on the pill while the user talks.
+    pub show_words: bool,
+    /// Drop the words that the user takes back ("Friday, no wait, Thursday").
+    pub fix_corrections: bool,
     /// Look for a new release at start, every hour, and when the panel opens.
     pub check_updates: bool,
     pub hotkey: String,
@@ -154,6 +161,8 @@ impl Default for AppConfig {
             auto_paste: cfg!(windows),
             remove_fillers: true,
             use_dictionary: true,
+            show_words: true,
+            fix_corrections: true,
             check_updates: true,
             hotkey: crate::hotkey::HotkeyBinding::DEFAULT.display(),
             #[cfg(target_os = "linux")]
@@ -201,6 +210,15 @@ impl AppConfig {
                 ));
                 Self::default()
             }
+        }
+    }
+
+    /// Where the speech model runs.
+    pub fn device(&self) -> trit::Device {
+        if self.use_gpu {
+            trit::Device::Gpu
+        } else {
+            trit::Device::Cpu
         }
     }
 
@@ -276,6 +294,15 @@ pub struct HistoryItem {
     pub text: String,
     pub latency_ms: u64,
     pub timestamp: String,
+    /// The speech of the last read of the take, and how long the model took
+    /// for it. 0 for a take of TDT 0.9.35 or older.
+    #[serde(default)]
+    pub read_secs: f32,
+    #[serde(default)]
+    pub read_ms: f32,
+    /// What the user said, when TDT took a self-correction out of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -286,6 +313,18 @@ pub struct AppStats {
     pub total_transcriptions: usize,
     pub last_latency_ms: u64,
     pub history: Vec<HistoryItem>,
+}
+
+/// What the last takes had, for the Stats page.
+#[derive(Clone, Copy, Debug)]
+pub struct RecentSpeed {
+    /// The middle wait from the stop until the text was in the app.
+    pub wait_ms: u64,
+    /// The average speech of the read that ended a text, and its time.
+    pub read_secs: f32,
+    pub read_ms: f32,
+    /// The number of takes behind these figures.
+    pub takes: usize,
 }
 
 /// How many recent transcripts stay visible in the stats tab.
@@ -310,27 +349,45 @@ impl AppStats {
     }
 
     /// Adds a take to the totals and to History, in memory.
-    pub fn record(&mut self, text: &str, duration_secs: f32, latency_ms: u64) {
-        let words = text.split_whitespace().count();
-        self.total_words += words;
-        self.total_seconds += duration_secs;
+    pub fn record(&mut self, take: &LiveTranscript, latency_ms: u64) {
+        self.total_words += take.text.split_whitespace().count();
+        self.total_seconds += take.duration_secs;
         self.total_transcriptions += 1;
         self.last_latency_ms = latency_ms;
-
-        let time_str = crate::clock::local_hms();
 
         self.history.insert(
             0,
             HistoryItem {
-                text: text.to_string(),
+                text: take.text.clone(),
                 latency_ms,
-                timestamp: time_str,
+                timestamp: crate::clock::local_hms(),
+                read_secs: take.read_secs,
+                read_ms: take.read_took.as_secs_f32() * 1e3,
+                said: take.said.clone(),
             },
         );
 
         if self.history.len() > MAX_HISTORY {
             self.history.truncate(MAX_HISTORY);
         }
+    }
+
+    /// The figures of the takes in History that TDT measured, or `None`
+    /// before the first one.
+    pub fn recent_speed(&self) -> Option<RecentSpeed> {
+        let measured: Vec<_> = self.history.iter().filter(|it| it.read_ms > 0.0).collect();
+        let mut waits: Vec<u64> = measured.iter().map(|item| item.latency_ms).collect();
+        waits.sort_unstable();
+        let takes = waits.len();
+        let average = |of: fn(&HistoryItem) -> f32| {
+            measured.iter().map(|item| of(item)).sum::<f32>() / takes as f32
+        };
+        Some(RecentSpeed {
+            wait_ms: *waits.get(takes / 2)?,
+            read_secs: average(|item| item.read_secs),
+            read_ms: average(|item| item.read_ms),
+            takes,
+        })
     }
 
     /// Loads stats.json, applies `change`, and saves it, as one step. The

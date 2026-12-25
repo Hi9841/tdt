@@ -9,13 +9,13 @@ const UNICODE_CHUNK_UNITS: usize = 16;
 const PAUSE_BETWEEN_CHUNKS: Duration = Duration::from_millis(2);
 
 impl PasteInjector {
-    pub fn try_type(
+    pub fn try_insert(
         &self,
         text: &str,
         target_pid: Option<isize>,
         user_typed: &dyn Fn() -> bool,
         steps: &mut DeliverySteps,
-    ) -> Result<(), NotTyped> {
+    ) -> Result<Inserted, NotTyped> {
         let started = Instant::now();
         let pid = self.prepare_target(target_pid)?;
         steps.focus = started.elapsed();
@@ -26,7 +26,7 @@ impl PasteInjector {
         if typed.is_ok() {
             steps.typed_at = Some(Instant::now());
         }
-        typed
+        typed.map(|()| Inserted::Typed)
     }
 
     fn prepare_target(&self, target_pid: Option<isize>) -> Result<i32, NotTyped> {

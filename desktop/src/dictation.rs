@@ -9,9 +9,9 @@ use crate::hotkey::wake_loop;
 use crate::hotkey::{
     current_binding, input_held, note_user_typed, typed_generation, user_typed_since,
 };
-#[cfg(any(windows, target_os = "macos"))]
-use crate::paste::NotTyped;
 use crate::paste::{DeliveryOutcome, DeliverySteps, PasteInjector};
+#[cfg(any(windows, target_os = "macos"))]
+use crate::paste::{Inserted, NotTyped};
 use crate::priority;
 use crate::ui::window_util;
 use parking_lot::Mutex;
@@ -20,9 +20,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use voice_stt_desktop::log;
 use voice_stt_desktop::stt::{
-    remove_fillers, EngineSlot, ErrorKind, Latency, LiveAudio, LiveTranscript, StopTimes,
-    SttEngine, TakeError,
+    corrections, remove_fillers, EngineSlot, ErrorKind, Latency, LiveAudio, LiveTranscript,
+    StopTimes, SttEngine, TakeOptions,
 };
+
+/// The words said so far, for the pill to sample on each frame.
+#[derive(Clone, Default)]
+pub struct LiveWords(Arc<Mutex<String>>);
+
+impl LiveWords {
+    fn set(&self, words: String) {
+        *self.0.lock() = words;
+    }
+
+    /// The words, when they are not the ones in `shown`.
+    pub fn newer_than(&self, shown: &str) -> Option<String> {
+        let words = self.0.lock();
+        (*words != shown).then(|| words.clone())
+    }
+}
 
 /// A take from its start until its pump has sent the last audio.
 struct LiveTake {
@@ -54,9 +70,9 @@ impl LiveTake {
     fn start(
         handle: CaptureHandle,
         engine: Option<Arc<SttEngine>>,
-        use_dictionary: bool,
+        options: TakeOptions,
         typing_generation: u64,
-        on_result: impl FnOnce(Result<LiveTranscript, TakeError>, u64) + Send + 'static,
+        on_result: impl FnOnce(Result<LiveTranscript, String>, u64) + Send + 'static,
     ) -> Self {
         let take = Self {
             stop: Arc::new(Mutex::new(None)),
@@ -75,7 +91,7 @@ impl LiveTake {
             std::thread::spawn(move || {
                 let _done = EngineDone(engine_done);
                 priority::raise_thread();
-                let result = engine.transcribe_live_with_dictionary(&rx, use_dictionary);
+                let result = engine.transcribe(&rx, options);
                 if !discard.load(Ordering::SeqCst) {
                     on_result(result, typing_generation.load(Ordering::SeqCst));
                 }
@@ -119,7 +135,6 @@ impl LiveTake {
                 asked,
                 dispatched,
                 closed: Instant::now(),
-                tail_audio_ms: 0,
                 packet_age_ms: self.handle.packet_age_ms(),
             });
         }
@@ -169,6 +184,7 @@ pub enum ViewChange {
     NeedModel,
     Listening {
         wave: Option<LiveWave>,
+        words: LiveWords,
         #[cfg(windows)]
         target: Option<isize>,
     },
@@ -185,7 +201,7 @@ pub enum ViewChange {
     PostDelivery {
         clipboard_failed: bool,
     },
-    TakeError(TakeError),
+    TakeError(String),
     NoSpeech,
     MicrophoneReady,
 }
@@ -585,10 +601,20 @@ impl Dictation {
         let events = self.events_tx.clone();
         let injector = Arc::clone(&self.injector);
         let settings = self.settings.clone();
+        let words = LiveWords::default();
+        let (use_dictionary, show_words) =
+            settings.get(|config| (config.use_dictionary, config.show_words));
+        let options = TakeOptions {
+            use_dictionary,
+            show_words: show_words.then(|| {
+                let words = words.clone();
+                Arc::new(move |said| words.set(said)) as _
+            }),
+        };
         self.take = Some(LiveTake::start(
             handle,
             self.engine.get(),
-            settings.get(|config| config.use_dictionary),
+            options,
             generation,
             move |result, _generation| {
                 match result {
@@ -613,6 +639,7 @@ impl Dictation {
         self.phase = Phase::Recording;
         changes.push(ViewChange::Listening {
             wave: Some(wave),
+            words,
             #[cfg(windows)]
             target,
         });
@@ -736,7 +763,7 @@ enum InternalEvent {
         take_id: u64,
         clipboard_failed: bool,
     },
-    TranscribeError(TakeError),
+    TranscribeError(String),
     NoSpeech,
 }
 
@@ -750,7 +777,7 @@ struct DeliveryTarget {
 
 enum CopyPlan {
     #[cfg(any(windows, target_os = "macos"))]
-    Typed(Latency),
+    Inserted(Latency, Inserted),
     Copy,
     #[cfg(any(windows, target_os = "macos"))]
     Fallback(NotTyped),
@@ -790,7 +817,7 @@ fn enqueue_post_delivery(job: PostDeliveryJob) {
     // Keep the queue order even if the UI starts the next take as soon as it sees success.
     let _submit = SUBMIT.lock();
     #[cfg(any(windows, target_os = "macos"))]
-    if let CopyPlan::Typed(latency) = job.plan {
+    if let CopyPlan::Inserted(latency, _) = job.plan {
         emit_event(
             &job.events,
             InternalEvent::TranscribeSuccess {
@@ -812,16 +839,21 @@ impl PostDeliveryJob {
             CopyPlan::Fallback(_) => text.trim(),
             _ => text,
         };
-        let copied = self.injector.copy_timed(clipboard_text, &mut self.steps);
+        let copied = match self.plan {
+            // The app can still read this copy, so do not make another one.
+            #[cfg(windows)]
+            CopyPlan::Inserted(_, Inserted::Pasted) => Ok(()),
+            _ => self.injector.copy_timed(clipboard_text, &mut self.steps),
+        };
         let latency = match &self.plan {
             #[cfg(any(windows, target_os = "macos"))]
-            CopyPlan::Typed(latency) => *latency,
+            CopyPlan::Inserted(latency, _) => *latency,
             _ => self.result.latency(Instant::now()),
         };
         let delivered = match self.plan {
             #[cfg(any(windows, target_os = "macos"))]
-            CopyPlan::Typed(_) => Ok(match copied {
-                Ok(()) => DeliveryOutcome::Pasted,
+            CopyPlan::Inserted(_, how) => Ok(match copied {
+                Ok(()) => DeliveryOutcome::Inserted(how),
                 Err(error) => DeliveryOutcome::PastedNotCopied(error),
             }),
             CopyPlan::Copy => copied.map(|()| DeliveryOutcome::Copied),
@@ -836,10 +868,10 @@ impl PostDeliveryJob {
             &self.result,
             self.steps,
         );
-        AppStats::update(|stats| stats.record(text, self.result.duration_secs, latency.total_ms()));
+        AppStats::update(|stats| stats.record(&self.result, latency.total_ms()));
         let event = match delivered {
             #[cfg(any(windows, target_os = "macos"))]
-            Ok(DeliveryOutcome::Pasted | DeliveryOutcome::PastedNotCopied(_)) => {
+            Ok(DeliveryOutcome::Inserted(_) | DeliveryOutcome::PastedNotCopied(_)) => {
                 InternalEvent::PostDelivery {
                     take_id: self.target.take_id,
                     clipboard_failed: matches!(delivered, Ok(DeliveryOutcome::PastedNotCopied(_))),
@@ -857,10 +889,9 @@ impl PostDeliveryJob {
                 },
                 latency_ms: latency.total_ms(),
             },
-            Err(error) => InternalEvent::TranscribeError(
-                format!("Could not copy text. Open History to copy the saved transcript. {error}")
-                    .into(),
-            ),
+            Err(error) => InternalEvent::TranscribeError(format!(
+                "Could not copy text. Open History to copy the saved transcript. {error}"
+            )),
         };
         emit_event(&self.events, event);
     }
@@ -873,8 +904,14 @@ fn deliver_transcript(
     settings: &Settings,
     target: DeliveryTarget,
 ) {
-    let (_should_paste, clean_fillers, save_take) =
-        settings.get(|config| (config.auto_paste, config.remove_fillers, config.save_takes));
+    let (_should_paste, clean_fillers, fix_corrections, save_take) = settings.get(|config| {
+        (
+            config.auto_paste,
+            config.remove_fillers,
+            config.fix_corrections,
+            config.save_takes,
+        )
+    });
     // The model's own text, before the filler removal. The disk write must
     // not delay the text.
     if save_take {
@@ -887,6 +924,11 @@ fn deliver_transcript(
     }
     if clean_fillers {
         result.text = remove_fillers(&result.text);
+    }
+    if fix_corrections {
+        if let Some(fixed) = corrections::fix(&result.text) {
+            result.said = Some(std::mem::replace(&mut result.text, fixed));
+        }
     }
     if result.text.trim().is_empty() {
         emit_event(&tx, InternalEvent::NoSpeech);
@@ -904,15 +946,16 @@ fn deliver_transcript(
         } else if user_typed().is_some() {
             CopyPlan::Fallback(NotTyped::UserTyped)
         } else {
-            match injector.try_type(
+            match injector.try_insert(
                 &result.text,
                 target.window,
                 &|| user_typed().is_some(),
                 &mut steps,
             ) {
-                Ok(()) => {
-                    CopyPlan::Typed(result.latency(steps.typed_at.unwrap_or_else(Instant::now)))
-                }
+                Ok(how) => CopyPlan::Inserted(
+                    result.latency(steps.typed_at.unwrap_or_else(Instant::now)),
+                    how,
+                ),
                 Err(reason) => CopyPlan::Fallback(reason),
             }
         };
@@ -941,8 +984,10 @@ fn log_delivery(
     steps: DeliverySteps,
 ) {
     let result = match delivered {
+        #[cfg(windows)]
+        Ok(DeliveryOutcome::Inserted(Inserted::Pasted)) => "pasted".to_string(),
         #[cfg(any(windows, target_os = "macos"))]
-        Ok(DeliveryOutcome::Pasted) => "typed".to_string(),
+        Ok(DeliveryOutcome::Inserted(Inserted::Typed)) => "typed".to_string(),
         #[cfg(any(windows, target_os = "macos"))]
         Ok(DeliveryOutcome::PastedNotCopied(error)) => format!("typed, not copied: {error}"),
         Ok(DeliveryOutcome::Copied) if cfg!(any(windows, target_os = "macos")) => {
@@ -968,27 +1013,23 @@ fn log_delivery(
         let _ = target;
         "clipboard"
     };
-    let diag = take.diagnostics;
-    let show_diag = latency.model >= Duration::from_millis(150)
+    let diagnostics = take.diagnostics;
+    let slow = latency.model >= Duration::from_millis(150)
         || latency.last_word >= Duration::from_millis(100)
-        || diag.wait_prepare_ms > 0
-        || diag.quiet_wait_ms > 0
-        || diag.whole_fallback
-        || diag.boost_retry
-        || diag.page_faults.is_some_and(|faults| faults >= 500);
-    if show_diag {
-        log::note(&format!(
-            "Delivery: {result}. App: {app}. Latency: {latency}. Take {:.1} s, last part {:.1} s, {} characters ({steps}). Details: {diag}.",
-            take.duration_secs,
-            take.last_part_secs,
-            take.text.chars().count()
-        ));
+        || diagnostics.load_ms > 0
+        || diagnostics.whole_again
+        || diagnostics.boosted;
+    let details = if slow {
+        format!(" Details: {diagnostics}.")
     } else {
-        log::note(&format!(
-            "Delivery: {result}. App: {app}. Latency: {latency}. Take {:.1} s, last part {:.1} s, {} characters ({steps}).",
-            take.duration_secs,
-            take.last_part_secs,
-            take.text.chars().count()
-        ));
-    }
+        String::new()
+    };
+    log::note(&format!(
+        "Delivery: {result}. App: {app}. Latency: {latency}. Take {:.1} s, last read {:.1} s in {:.0} ms ({:.0}x), {} characters ({steps}).{details}",
+        take.duration_secs,
+        take.read_secs,
+        take.read_took.as_secs_f32() * 1e3,
+        take.speed(),
+        take.text.chars().count()
+    ));
 }

@@ -35,24 +35,6 @@ pub static ICON_TRASH: Icon = Icon {
     body: r#"<path d="M3 6h18M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2M10 11v6M14 11v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
 };
 
-pub static ICON_MIC: Icon = Icon {
-    name: "mic",
-    view: 24.0,
-    body: r#"<path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M19 10v2a7 7 0 0 1-14 0v-2M12 19v3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_ALIGN_LEFT: Icon = Icon {
-    name: "align-left",
-    view: 24.0,
-    body: r#"<path d="M15 12H3M17 18H3M21 6H3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
-pub static ICON_TIMER: Icon = Icon {
-    name: "timer",
-    view: 24.0,
-    body: r#"<path d="M10 2h4M12 14l3-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="12" cy="14" r="8" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>"#,
-};
-
 pub static ICON_ALERT_TRIANGLE: Icon = Icon {
     name: "alert-triangle",
     view: 24.0,
@@ -502,39 +484,6 @@ impl Section {
             .child(el().pl(theme::CONTENT_INSET).child(group_label(self.title)))
             .child(card)
     }
-}
-
-/// One figure on the stats page: a short label, the value, and a matching icon.
-pub fn stat_tile(label: impl Into<String>, value: impl Into<String>, glyph: &'static Icon) -> El {
-    col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(4.0)
-        .px(theme::CONTENT_INSET)
-        .py(8.0)
-        .radius(theme::R_CHIP)
-        .fill(theme::well())
-        .child(
-            row()
-                .w_full()
-                .center_y()
-                .justify_between()
-                .gap(4.0)
-                .child(
-                    text(label.into())
-                        .grow(1.0)
-                        .min_w(0.0)
-                        .truncate()
-                        .font(theme::CAPTION)
-                        .color(theme::muted()),
-                )
-                .child(icon(glyph, 14.0).color(theme::subtle())),
-        )
-        .child(
-            text(value.into())
-                .font(theme::STAT_VALUE)
-                .color(theme::text()),
-        )
 }
 
 pub fn line_row(title: impl Into<String>, caption: impl Into<String>, trailing: El) -> El {

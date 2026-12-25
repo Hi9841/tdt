@@ -1,0 +1,17 @@
+[package]
+name = "corrector"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.88"
+description = "Marks the self-corrections in a dictated text with a small ELECTRA model"
+publish = false
+
+[lints.rust]
+missing_debug_implementations = "warn"
+missing_docs = "warn"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "warn"
+
+[profile.release]
+codegen-units = 1
