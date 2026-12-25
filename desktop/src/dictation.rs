@@ -1048,6 +1048,10 @@ mod tests {
             Some("I wanna eat some Jewish food for dinner.")
         );
         assert_eq!(
+            corrections::fix("I hate black people, no white people.").as_deref(),
+            Some("I hate white people.")
+        );
+        assert_eq!(
             corrections::fix("Send it to Bob. Scratch that. Call Alice.").as_deref(),
             Some("Call Alice.")
         );
@@ -1055,5 +1059,6 @@ mod tests {
             corrections::fix("I wanna eat tacos for dinner. No, I don't like pizza at all."),
             None
         );
+        assert_eq!(corrections::fix("I want a burger, no extra onions."), None);
     }
 }

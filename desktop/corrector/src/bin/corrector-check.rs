@@ -53,8 +53,8 @@ fn run(model: &str, file: &str, what: &str) -> Result<(), String> {
                 }
                 println!();
             }
-            // The new text, or the old one when the model is less than 99.5 % sure (matches TDT).
-            "fix" => println!("{}", model.correct(line, 0.995).as_deref().unwrap_or(line)),
+            // The new text, or the old one when the model is less than 99.7 % sure (matches TDT).
+            "fix" => println!("{}", model.correct(line, 0.997).as_deref().unwrap_or(line)),
             "tokens" => {
                 let ids: Vec<String> = model.tokens(line).iter().map(u32::to_string).collect();
                 println!("{}", ids.join(" "));

@@ -156,9 +156,28 @@ class Synth:
                 extra = R.randint(2, min(3, len(words) - i))
                 if not any(split(w)[1] for w in words[i:i + extra - 1]):
                     n = extra
+            # ~18% of 1-word swaps: carry the following word into BOTH old and new (shared head noun: "[red apples,] {no} <green apples>")
+            elif n == 1 and i + 2 <= len(words) and not split(words[i])[1] and norm(words[i + 1]) and R.random() < .22:
+                noun = split(words[i + 1])[0]
+                old = [split(old[0])[0], noun]
+                n = 2
         else:
-            n = R.choices([1, 2, 3, 4], [45, 27, 18, 10])[0]
-            i = R.randrange(0 if R.random() < .1 else 1, max(2, len(words) - n + 1))
+            # ~15% of `make`: shared head noun with replaced modifier ("[hot coffee,] {no} <iced coffee>")
+            if len(words) >= 5 and R.random() < .15:
+                i = R.randrange(1, len(words) - 1)
+                if not split(words[i])[1] and norm(words[i + 1]):
+                    n = 2
+                    alt = self.other(words, i, 1)
+                    if norm(alt[0]) and norm(alt[0]) != norm(words[i]):
+                        old = [split(alt[0])[0], split(words[i + 1])[0]]
+                    else:
+                        return None
+                else:
+                    n = R.choices([1, 2, 3, 4], [45, 27, 18, 10])[0]
+                    i = R.randrange(0 if R.random() < .1 else 1, max(2, len(words) - n + 1))
+            else:
+                n = R.choices([1, 2, 3, 4], [45, 27, 18, 10])[0]
+                i = R.randrange(0 if R.random() < .1 else 1, max(2, len(words) - n + 1))
         if i + n > len(words) or any(split(w)[1] for w in words[i:i + n - 1]):
             return None
         new = words[i:i + n]
@@ -187,12 +206,17 @@ class Synth:
                     break
             return rep
 
-        def make_sig(cap=False, comma_end=False):
-            s = self.signal()
+        def make_sig(cap=False, comma_end=False, allow_bare_no=True):
+            for _ in range(8):
+                s = self.signal()
+                if allow_bare_no or not (len(s) == 1 and norm(s[0]) == 'no'):
+                    break
             if comma_end:
                 s[-1] = split(s[-1])[0] + (',' if R.random() < .8 else '')
             elif R.random() < .5:
                 s[-1] = split(s[-1])[0] + ('' if R.random() < .6 else ',')
+            if not allow_bare_no and len(s) == 1 and norm(s[0]) == 'no':
+                s = ['no,']
             if cap and s:
                 s[0] = upper(s[0])
             return s
@@ -253,7 +277,13 @@ class Synth:
                 )
                 return out, m
 
-        sig = make_sig(cap=False)
+        same_struct = len(old) == len(new) and (
+            len(old) == 1 or norm(old[-1]) == norm(split(new[-1])[0])
+        )
+        sig = make_sig(cap=False, allow_bare_no=same_struct)
+        # For same-structure replacements (e.g. "[red apples,] {no} <green apples>"), sample bare "no" realistically (~12%).
+        if same_struct and R.random() < .12:
+            sig = ['no'] if R.random() < .7 else ['no,']
         comma = R.random()
         old[-1] += ',' if comma < .6 else '' if comma < .9 else '.'
         # The person often says a few words before the correction again (up to 4 words).

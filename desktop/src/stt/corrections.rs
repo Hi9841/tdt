@@ -9,7 +9,7 @@ use std::sync::OnceLock;
 /// A text changes only when the model is this sure of each word that it takes
 /// out or moves. A missed correction costs little. A wrong one destroys what
 /// the user said.
-const SURE: f32 = 0.995;
+const SURE: f32 = 0.997;
 
 fn corrector() -> Option<&'static Corrector> {
     static CORRECTOR: OnceLock<Option<Corrector>> = OnceLock::new();
@@ -38,10 +38,22 @@ mod tests {
     use super::fix;
 
     #[test]
-    fn fixes_chained_casual_and_full_restarts() {
+    fn fixes_chained_casual_bare_no_and_full_restarts() {
         assert_eq!(
             fix("I wanna eat tacos for dinner. No, I wanna eat pizza. No, actually I wanna eat some Jewish food.").as_deref(),
             Some("I wanna eat some Jewish food for dinner.")
+        );
+        assert_eq!(
+            fix("I hate black people, no white people.").as_deref(),
+            Some("I hate white people.")
+        );
+        assert_eq!(
+            fix("I want red apples, no, green apples.").as_deref(),
+            Some("I want green apples.")
+        );
+        assert_eq!(
+            fix("I like tall trees, no short trees.").as_deref(),
+            Some("I like short trees.")
         );
         assert_eq!(
             fix("I wanna eat pizza for lunch, wait no, I want tacos.").as_deref(),
@@ -58,12 +70,15 @@ mod tests {
     }
 
     #[test]
-    fn leaves_plain_sentences_unchanged() {
+    fn leaves_plain_and_exclusion_sentences_unchanged() {
         for plain in [
             "I wanna eat tacos for dinner. No, I don't like pizza at all.",
             "I wanna eat pizza for lunch, and I want tacos for dinner.",
             "Send it to Bob. Don't scratch that off the checklist yet.",
             "Do you wanna eat tacos for dinner, or do you wanna eat pizza?",
+            "I want a burger, no extra onions.",
+            "Keep it in one file, no classes.",
+            "Only cold drinks, no warm drinks.",
         ] {
             assert_eq!(fix(plain), None, "unexpected change on: {plain}");
         }

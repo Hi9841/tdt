@@ -3,7 +3,7 @@ import argparse, glob, json, os, random, re, time, zlib
 import torch
 from transformers import AutoModelForTokenClassification, AutoTokenizer, get_cosine_schedule_with_warmup
 import synth
-from marks import KEEP, parse, result
+from marks import KEEP, OLD, NEW, groups, parse, result
 from evaluate import evaluate, show
 
 p = argparse.ArgumentParser(); p.add_argument('out'); p.add_argument('--base', default='google/electra-small-discriminator')
@@ -21,9 +21,36 @@ torch.set_num_threads(2); torch.cuda.set_per_process_memory_fraction(a.memory); 
 DEV = 10  # 1 of 10 written lines is for the choice of the model, and never for training
 is_dev = lambda line: zlib.crc32(line.strip().lower().encode()) % DEV == 0
 
+def canonicalize(row):
+    """Rewrite [adj] noun {sig} <adj2> {noun} -> [adj noun] {sig} <adj2 noun> when between == trailing cut."""
+    words, marks = row
+    if not any(marks):
+        return row
+    try:
+        gs = groups(marks)
+    except ValueError:
+        return row
+    out = list(marks)
+    for old, (start, end), new in gs:
+        between_len = start - old[1]
+        after_len = end - new[1]
+        if between_len > 0 and between_len == after_len and new[1] > new[0]:
+            b_words = [synth.norm(w) for w in words[old[1]:start]]
+            a_words = [synth.norm(w) for w in words[new[1]:end]]
+            if b_words == a_words:
+                cand = list(out)
+                for k in range(old[1], start):
+                    cand[k] = OLD
+                for k in range(new[1], end):
+                    cand[k] = NEW
+                if result(words, cand) == result(words, out):
+                    out = cand
+    return words, out
+
+
 lines = [l.strip() for f in sorted(glob.glob('data/written/*.txt')) for l in open(f, encoding='utf-8') if l.strip()]
-judged = [parse(l.strip()) for f in glob.glob('data/written/judged*.txt') for l in open(f, encoding='utf-8') if l.strip() and not is_dev(l)]
-written = [parse(l) for l in lines if not is_dev(l)]; dev = [parse(l) for l in lines if is_dev(l)]
+judged = [canonicalize(parse(l.strip())) for f in glob.glob('data/written/judged*.txt') for l in open(f, encoding='utf-8') if l.strip() and not is_dev(l)]
+written = [canonicalize(parse(l)) for l in lines if not is_dev(l)]; dev = [canonicalize(parse(l)) for l in lines if is_dev(l)]
 signals = synth.signals_of(written)
 known = {tuple(synth.norm(w) for w in s.split()) for s in signals}
 disfl = synth.disfl('train', known); disfl_dev = synth.disfl('dev', known)
