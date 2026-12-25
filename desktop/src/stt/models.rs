@@ -247,10 +247,6 @@ impl ModelSpec {
         }
     }
 
-    pub(super) fn is_parakeet_v3(&self) -> bool {
-        matches!(self.id, DEFAULT_MODEL_ID | "parakeet-tdt-0.6b-v3-q8_0")
-    }
-
     pub fn dir_in(&self, root: &Path) -> PathBuf {
         root.join(self.dir_name)
     }

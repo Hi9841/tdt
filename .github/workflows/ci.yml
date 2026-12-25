@@ -40,6 +40,9 @@ jobs:
             echo "error: a word list ships in the app; TDT decodes with the model alone"
             exit 1
           fi
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - name: Project rules
+        run: uv run tools/enforce/enforce.py
       - name: Format
         run: cargo fmt --manifest-path desktop/Cargo.toml -- --check
       - name: Build

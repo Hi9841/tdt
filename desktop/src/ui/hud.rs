@@ -2,11 +2,14 @@
 
 use crate::audio::{LiveWave, VIS_BARS};
 use crate::config::{AppConfig, AppStats, Settings};
-use crate::dictation::ViewChange;
+use crate::dictation::{LiveWords, ViewChange};
 use crate::paste::PasteInjector;
 use crate::ui::controls::{self, ButtonVariant, Severity};
 use crate::ui::preview;
-use crate::ui::text::{clip_text, first_sentence, format_latency_ms, format_time_saved};
+use crate::ui::text::{
+    adapter_name, clip_text, first_sentence, format_count, format_duration, format_latency_ms,
+    last_words, short_time,
+};
 use crate::ui::theme;
 use crate::update::{self, CheckKind, UpdatePhase};
 use crate::{hotkey, CoordEvent};
@@ -44,8 +47,8 @@ const LIVE_BAR_W: f32 = 2.0;
 const LIVE_BAR_GAP: f32 = 2.0;
 const LIVE_BAR_MIN: f32 = 3.0;
 const LIVE_BAR_MAX: f32 = 13.0;
-const MESSAGE_H: f32 = 41.0;
-const MESSAGE_PAD: f32 = 18.0;
+const MESSAGE_H: f32 = 36.0;
+const MESSAGE_PAD: f32 = 16.0;
 const MESSAGE_MAX_W: f32 = 360.0;
 const SNIPPET_MAX_W: f32 = 170.0;
 const ERROR_MAX_W: f32 = 230.0;
@@ -59,6 +62,14 @@ const TIP_GAP: f32 = 6.0;
 const TIP_DELAY: Duration = Duration::from_millis(140);
 const WAVE_FRAME: Duration = Duration::from_millis(16);
 const LIMIT_SLOT: f32 = 24.0;
+/// The pill with the words said so far. One width for all of them: a pill
+/// that follows each word would never hold still.
+const WORDS_W: f32 = 340.0;
+/// About this many characters fit next to the wave.
+const WORDS_CHARS: usize = 35;
+/// Most texts are ready sooner than this after the stop. The live pill waits
+/// for them, and only a slower take shows the finishing pose.
+const FINISHING_AFTER: Duration = Duration::from_millis(140);
 
 /// The model that the model-change previews switch to.
 const PREVIEW_OTHER_MODEL: &str = models::UNIFIED_ID;
@@ -74,7 +85,9 @@ pub enum HudStatus {
     Listening {
         started_at: Instant,
     },
-    Transcribing,
+    Transcribing {
+        since: Instant,
+    },
     Success {
         text: String,
         auto_pasted: bool,
@@ -116,6 +129,13 @@ fn pill_chip(words: &'static str) -> El {
                 .color(theme::text())
                 .nowrap(),
         )
+}
+
+/// The orb of TDT, `size` points wide.
+fn orb(size: f32) -> El {
+    el().size(size, size)
+        .radius(size / 2.0)
+        .pixels(&orb_pixels())
 }
 
 /// Decoded orb PNG shared across frames.
@@ -198,8 +218,13 @@ fn release_engine(engine: Arc<SttEngine>) {
 #[derive(Clone, Copy)]
 enum PillPreview {
     Live,
-    Still { elapsed: u64 },
-    Motion,
+    Still {
+        elapsed: u64,
+    },
+    /// A take from start to end. A slow one shows the finishing pose.
+    Motion {
+        slow: bool,
+    },
 }
 
 pub struct PillState {
@@ -212,6 +237,11 @@ pub struct PillState {
     wave_peaks: [f32; LIVE_BARS],
     wave_time: Option<f64>,
     wave_source: Option<LiveWave>,
+    /// The words said so far.
+    words: String,
+    /// The pill showed words before this state, so it is already wide.
+    after_words: bool,
+    words_source: Option<LiveWords>,
     preview: PillPreview,
     ui_tx: Option<Sender<CoordEvent>>,
 }
@@ -233,6 +263,9 @@ impl PillState {
             wave_peaks: [0.0; LIVE_BARS],
             wave_time: None,
             wave_source: None,
+            words: String::new(),
+            after_words: false,
+            words_source: None,
             preview: if preview {
                 PillPreview::Still { elapsed: 0 }
             } else {
@@ -249,12 +282,63 @@ impl PillState {
         self.update_available = false;
         self.has_recovery = false;
         self.pill_hovered = false;
-        self.wave_source = None;
-        self.wave_peaks = [0.0; LIVE_BARS];
-        self.wave_time = None;
+        self.end_live();
+        self.after_words = false;
         if self.hotkey_labels.is_empty() {
             self.hotkey_labels = vec!["Ctrl".into(), ";".into()];
         }
+    }
+
+    /// Forgets the audio and the words of the last take.
+    fn end_live(&mut self) {
+        self.wave_source = None;
+        self.wave_peaks = [0.0; LIVE_BARS];
+        self.wave_time = None;
+        self.words_source = None;
+        self.words.clear();
+    }
+
+    /// The pill shows a take: it records, or its text is due any moment.
+    fn is_live(&self) -> bool {
+        match self.status {
+            HudStatus::Listening { .. } => true,
+            HudStatus::Transcribing { since } => {
+                matches!(self.preview, PillPreview::Live) && since.elapsed() < FINISHING_AFTER
+            }
+            _ => false,
+        }
+    }
+
+    /// Seconds since the take started, while it records.
+    fn take_seconds(&self) -> Option<u64> {
+        let HudStatus::Listening { started_at } = self.status else {
+            return None;
+        };
+        Some(match self.preview {
+            PillPreview::Still { elapsed } => elapsed,
+            PillPreview::Live | PillPreview::Motion { .. } => started_at.elapsed().as_secs(),
+        })
+    }
+
+    /// Takes the newest words of the take.
+    fn sample_words(&mut self, tx: &mut Tx) {
+        let Some(words) = self
+            .words_source
+            .as_ref()
+            .and_then(|source| source.newer_than(&self.words))
+        else {
+            return;
+        };
+        if self.words.is_empty() {
+            // The pill grows for the first words.
+            pill_motion(tx, false);
+        }
+        self.words = words;
+    }
+
+    fn preview_words(&mut self, seconds: u64, words: &str) {
+        self.preview_listening(seconds, true);
+        self.words = words.into();
     }
 
     fn preview_listening(&mut self, seconds: u64, loud: bool) {
@@ -277,7 +361,7 @@ impl PillState {
 
     /// One finite, clock-driven take for Rune strips. The named still
     /// fixtures remain frozen and no device or coordinator is involved.
-    fn preview_motion(&mut self, t: f64, tx: &mut Tx) -> bool {
+    fn preview_motion(&mut self, t: f64, slow: bool, tx: &mut Tx) -> bool {
         if t < 0.2 {
             tx.wake_after(Duration::from_secs_f64(0.2 - t));
             return false;
@@ -292,19 +376,36 @@ impl PillState {
             let mut input = preview_wave(true);
             input.rotate_left((t * 40.0) as usize % WAVE_BARS);
             self.sample_wave(&input, t);
+            // One more word each 100 ms.
+            const SAID: &str = "Restart the Kubernetes pod, then check the PostgreSQL logs";
+            let count = ((t - 0.4).max(0.0) * 10.0) as usize;
+            let mut ends = SAID.match_indices(' ').map(|(at, _)| at);
+            let end = count
+                .checked_sub(1)
+                .map(|nth| ends.nth(nth).unwrap_or(SAID.len()));
+            let text = &SAID[..end.unwrap_or(0)];
+            if self.words.is_empty() && !text.is_empty() {
+                pill_motion(tx, false);
+            }
+            self.words = text.into();
             tx.wake_after(WAVE_FRAME);
-        } else if t < 1.8 {
+        } else if slow && t < 1.8 {
             tx.wake_after(Duration::from_secs_f64(1.8 - t));
-            if matches!(self.status, HudStatus::Transcribing) {
+            if matches!(self.status, HudStatus::Transcribing { .. }) {
                 return false;
             }
-            self.status = HudStatus::Transcribing;
+            self.status = HudStatus::Transcribing {
+                since: Instant::now(),
+            };
+            self.end_live();
             pill_motion(tx, true);
         } else if t < 2.6 {
             tx.wake_after(Duration::from_secs_f64(2.6 - t));
             if matches!(self.status, HudStatus::Success { .. }) {
                 return false;
             }
+            self.after_words = !self.words.is_empty();
+            self.end_live();
             self.preview_success(true);
             pill_motion(tx, false);
         } else {
@@ -388,7 +489,7 @@ impl PillState {
                 Some(("Start dictation", CoordEvent::StartDictation))
             }
             HudStatus::Listening { .. } => Some(("Stop dictation", CoordEvent::StopDictation)),
-            HudStatus::Transcribing => None,
+            HudStatus::Transcribing { .. } => None,
             HudStatus::Success { .. } if !self.has_recovery => None,
             HudStatus::Idle
             | HudStatus::Error { .. }
@@ -425,17 +526,22 @@ impl HudStatus {
 
 pub fn pill_poll(s: &mut PillState, t: f64, tx: &mut Tx) -> bool {
     match s.preview {
-        PillPreview::Motion => return s.preview_motion(tx.t(), tx),
+        PillPreview::Motion { slow } => return s.preview_motion(tx.t(), slow, tx),
         PillPreview::Still { .. } => return false,
         PillPreview::Live => {}
     }
     let mut dirty = false;
-    if let HudStatus::Listening { .. } = &s.status {
-        if let Some(source) = &s.wave_source {
+    if let Some(source) = s.wave_source.clone() {
+        if s.is_live() {
             s.sample_wave(&source.bars_at(Instant::now()), t);
-            dirty = true;
+            s.sample_words(tx);
             tx.wake_after(WAVE_FRAME);
+        } else {
+            // The text takes longer than usual: say that TDT works on it.
+            s.end_live();
+            pill_motion(tx, true);
         }
+        dirty = true;
     }
     if s.status.expire_or_schedule(s.has_recovery, tx) {
         s.has_recovery = false;
@@ -461,32 +567,33 @@ pub fn pill_view(s: &PillState, cx: &mut Cx<PillState>) -> El {
             inner
                 .key("pill_message")
                 // Let the shell clear the text bounds before revealing glyphs.
-                .enter_delay(theme::MESSAGE_REVEAL)
+                .enter_delay(if s.after_words {
+                    0.0
+                } else {
+                    theme::MESSAGE_REVEAL
+                })
                 .transition_motion(theme::EXIT, rune::Anim::INSTANT)
                 .instant_changes(),
         );
         MESSAGE_H
-    } else if let HudStatus::Listening { started_at } = &s.status {
-        let elapsed = if let PillPreview::Still { elapsed } = s.preview {
-            elapsed
-        } else {
-            started_at.elapsed().as_secs()
-        };
+    } else if s.is_live() {
         let limit = voice_stt_desktop::stt::MAX_TAKE_SECONDS as u64;
-        let limit_left =
-            (elapsed >= limit.saturating_sub(10)).then(|| limit.saturating_sub(elapsed));
-        let width = if limit_left.is_some() {
-            LIVE_W + LIMIT_SLOT + theme::GAP_TIGHT
+        let limit_left = s
+            .take_seconds()
+            .map(|elapsed| limit.saturating_sub(elapsed))
+            .filter(|left| *left <= 10);
+        let (width, height) = if !s.words.is_empty() {
+            (WORDS_W, MESSAGE_H)
+        } else if limit_left.is_some() {
+            (LIVE_W + LIMIT_SLOT + theme::GAP_TIGHT, LIVE_H)
         } else {
-            LIVE_W
+            (LIVE_W, LIVE_H)
         };
-        pill = pill.size(width, LIVE_H).child(render_live_wave(
-            &s.wave_peaks,
-            limit_left,
-            cx.is_reduced_motion(),
-        ));
-        LIVE_H
-    } else if matches!(s.status, HudStatus::Transcribing) {
+        pill = pill
+            .size(width, height)
+            .child(render_live(s, limit_left, cx.is_reduced_motion()));
+        height
+    } else if matches!(s.status, HudStatus::Transcribing { .. }) {
         pill = pill.size(FINISHING.0, FINISHING.1).child(
             controls::pulsing_dots(theme::text())
                 .key("transcribing")
@@ -574,9 +681,9 @@ fn pill_hover(s: &mut PillState, inside: bool, tx: &mut Tx) {
     }
 }
 
-fn render_live_wave(peaks: &[f32; LIVE_BARS], limit_left: Option<u64>, reduced: bool) -> El {
+fn render_live(s: &PillState, limit_left: Option<u64>, reduced: bool) -> El {
     let mut wave = row().center_y().gap(LIVE_BAR_GAP).h(LIVE_BAR_MAX);
-    for (idx, &peak) in peaks.iter().enumerate() {
+    for (idx, &peak) in s.wave_peaks.iter().enumerate() {
         // Keep the microphone level visible without movement under Reduce Motion.
         let h = if reduced {
             LIVE_BAR_MIN + 4.0
@@ -596,23 +703,32 @@ fn render_live_wave(peaks: &[f32; LIVE_BARS], limit_left: Option<u64>, reduced: 
         );
     }
 
-    let mut container = row()
+    let mut live = row()
         .key("live_wave")
         .enter_delay(theme::WAVE_REVEAL)
         .instant_changes()
         .transition_motion(theme::ENTER, theme::EXIT)
         .center_y()
         .gap(theme::GAP_TIGHT)
-        .child(
-            el().key("live_orb")
-                .size(LIVE_ORB, LIVE_ORB)
-                .radius(LIVE_ORB / 2.0)
-                .pixels(&orb_pixels()),
-        )
+        .child(orb(LIVE_ORB).key("live_orb"))
         .child(wave);
 
+    if !s.words.is_empty() {
+        let room = WORDS_CHARS - if limit_left.is_some() { 5 } else { 0 };
+        live = live.w_full().px(MESSAGE_PAD).child(
+            text(last_words(&s.words, room))
+                .key("live_words")
+                .grow(1.0)
+                .min_w(0.0)
+                .ml(theme::GAP_TIGHT)
+                .truncate_head()
+                .font(theme::PILL_SNIPPET)
+                .color(theme::text()),
+        );
+    }
+
     if let Some(left) = limit_left {
-        container = container.child(
+        live = live.child(
             row().w(LIMIT_SLOT).center().child(
                 text(format!("{left}s"))
                     .font(theme::PILL_LIMIT)
@@ -622,7 +738,7 @@ fn render_live_wave(peaks: &[f32; LIVE_BARS], limit_left: Option<u64>, reduced: 
         );
     }
 
-    container
+    live
 }
 
 fn render_rest_tip(s: &PillState) -> El {
@@ -836,6 +952,8 @@ impl PanelState {
 
     fn preview_stats(&mut self, count: usize) {
         self.active_tab = SettingsTab::Stats;
+        self.active_use_gpu = true;
+        self.gpu_adapter = Some(preview::FIXTURE_GPU.into());
         if count > 0 {
             self.stats = preview::fixture_stats(count);
         }
@@ -944,7 +1062,7 @@ impl PanelState {
     fn model_busy(&self) -> bool {
         matches!(
             self.status,
-            HudStatus::Listening { .. } | HudStatus::Transcribing
+            HudStatus::Listening { .. } | HudStatus::Transcribing { .. }
         )
     }
 
@@ -1083,7 +1201,7 @@ impl PanelState {
         if self.preview {
             self.cancel_load();
             self.active_use_gpu = on;
-            self.gpu_adapter = on.then(|| "NVIDIA GeForce RTX 4090, Dx12, f16".to_string());
+            self.gpu_adapter = on.then(|| preview::FIXTURE_GPU.to_string());
             self.save_setting(|config| config.use_gpu = on);
             self.model_error = None;
             return;
@@ -1118,7 +1236,7 @@ impl PanelState {
             self.active_model = Some(id.into());
             self.active_use_gpu = use_gpu;
             self.selected_use_gpu = use_gpu;
-            self.gpu_adapter = use_gpu.then(|| "NVIDIA GeForce RTX 4090, Dx12, f16".to_string());
+            self.gpu_adapter = use_gpu.then(|| preview::FIXTURE_GPU.to_string());
             return;
         }
         let spec = models::resolve(id);
@@ -1149,7 +1267,7 @@ impl PanelState {
             if request.strong_count() == 0 {
                 return;
             }
-            let engine = SttEngine::new_with_device(&dir, spec, device);
+            let engine = SttEngine::new(&dir, spec, device);
             let progress = request.clone();
             let wake = handle.clone();
             let report = Arc::new(move |fraction: f32| {
@@ -1159,7 +1277,7 @@ impl PanelState {
                     wake.wake();
                 }
             });
-            let result = engine.prepare_reporting(Some(report));
+            let result = engine.load_reporting(report);
             let result = result.map(|()| Arc::new(engine)).map_err(|error| {
                 if switching_device_only {
                     let (new, old) = if use_gpu { ("GPU", "CPU") } else { ("CPU", "GPU") };
@@ -1266,6 +1384,15 @@ impl PanelState {
         self.sync_tray();
     }
 
+    /// Where the model runs, for the user: `GeForce RTX 4090`.
+    fn device_name(&self) -> String {
+        match &self.gpu_adapter {
+            Some(adapter) => adapter_name(adapter),
+            None if self.active_use_gpu => "the GPU".to_string(),
+            None => "the CPU".to_string(),
+        }
+    }
+
     fn model_dir(&self) -> Option<std::path::PathBuf> {
         self.settings.get(|config| config.model_dir.clone())
     }
@@ -1346,7 +1473,7 @@ impl PanelState {
         change: ViewChange,
         tx: &mut Tx,
     ) -> impl FnOnce(&mut PillState, &mut Tx) + Send + 'static {
-        let mut wave = None;
+        let mut live = None;
         match change {
             ViewChange::Error(message, kind) => self.set_error(message, kind),
             ViewChange::NeedModel => {
@@ -1356,15 +1483,17 @@ impl PanelState {
                 );
                 self.active_tab = SettingsTab::Settings;
             }
-            ViewChange::Listening { wave: source, .. } => {
-                wave = source;
+            ViewChange::Listening { wave, words, .. } => {
+                live = wave.map(|wave| (wave, words));
                 self.recovery = None;
                 self.status = HudStatus::Listening {
                     started_at: Instant::now(),
                 };
             }
             ViewChange::Transcribing { at_limit } => {
-                self.status = HudStatus::Transcribing;
+                self.status = HudStatus::Transcribing {
+                    since: Instant::now(),
+                };
                 if at_limit {
                     self.recovery = Some(Recovery {
                         message: format!(
@@ -1409,7 +1538,7 @@ impl PanelState {
                 if !self.preview {
                     self.stats = AppStats::load();
                 }
-                self.set_error(error.message, error.kind);
+                self.set_error(error, ErrorKind::Other);
             }
             ViewChange::NoSpeech => {
                 self.status = HudStatus::NoSpeech {
@@ -1429,7 +1558,7 @@ impl PanelState {
             self.recovery = None;
         }
         self.sync_tray();
-        self.pill_update(wave)
+        self.pill_update(live)
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -1506,7 +1635,7 @@ impl PanelState {
 
     fn pill_update(
         &self,
-        wave: Option<LiveWave>,
+        live: Option<(LiveWave, LiveWords)>,
     ) -> impl FnOnce(&mut PillState, &mut Tx) + Send + 'static {
         let status = self.status.clone();
         let model_ready = self.stt_engine.is_some();
@@ -1516,15 +1645,23 @@ impl PanelState {
             if !model_ready || !matches!(status, HudStatus::Idle) {
                 p.pill_hovered = false;
             }
-            if matches!(status, HudStatus::Listening { .. }) {
-                if wave.is_some() {
-                    p.wave_source = wave;
-                }
+            if let Some((wave, words)) = live {
+                p.end_live();
+                p.wave_source = Some(wave);
+                p.words_source = Some(words);
+            }
+            // A second update of the same state keeps its entrance as it is.
+            if std::mem::discriminant(&p.status) != std::mem::discriminant(&status) {
+                p.after_words = p.is_live() && !p.words.is_empty();
+            }
+            if matches!(
+                status,
+                HudStatus::Listening { .. } | HudStatus::Transcribing { .. }
+            ) {
+                // The live pill stays until the text is there (`is_live`).
                 tx.wake_after(WAVE_FRAME);
             } else {
-                p.wave_source = None;
-                p.wave_peaks = [0.0; LIVE_BARS];
-                p.wave_time = None;
+                p.end_live();
             }
             p.status = status;
             p.model_ready = model_ready;
@@ -1533,10 +1670,7 @@ impl PanelState {
             if p.status.expire_or_schedule(has_recovery, tx) {
                 p.has_recovery = false;
             }
-            pill_motion(
-                tx,
-                matches!(p.status, HudStatus::Idle | HudStatus::Transcribing),
-            );
+            pill_motion(tx, matches!(p.status, HudStatus::Idle));
         }
     }
 
@@ -1776,26 +1910,133 @@ pub fn panel_view(s: &PanelState, cx: &mut Cx<PanelState>) -> El {
     shell.child(tab_body)
 }
 
-fn render_stats_tab(s: &PanelState) -> El {
-    let stats_row = row()
-        .key("stats_tiles")
+/// What the user gets from Trit on this computer. The figures are of the last
+/// takes and the totals are of all takes, and the card says so.
+fn render_engine_card(s: &PanelState) -> El {
+    let figure = |value: String, label: String| {
+        col()
+            .grow(1.0)
+            .w(0.0)
+            .gap(2.0)
+            .child(text(value).font(theme::FIGURE).color(theme::text()))
+            .child(text(label).font(theme::CAPTION).color(theme::muted()))
+    };
+    let total = |value: String, label: &'static str| {
+        row()
+            .center_y()
+            .gap(4.0)
+            .child(text(value).font(theme::LABEL_SM).color(theme::text()))
+            .child(text(label).font(theme::CAPTION).color(theme::muted()))
+    };
+
+    let recent = s.stats.recent_speed();
+    let mut heading = row()
         .w_full()
-        .gap(8.0)
-        .child(controls::stat_tile(
-            "Dictations",
-            s.stats.total_transcriptions.to_string(),
-            &controls::ICON_MIC,
-        ))
-        .child(controls::stat_tile(
-            "Words",
-            s.stats.total_words.to_string(),
-            &controls::ICON_ALIGN_LEFT,
-        ))
-        .child(controls::stat_tile(
-            "Recorded",
-            format_time_saved(s.stats.total_seconds),
-            &controls::ICON_TIMER,
-        ));
+        .center_y()
+        .gap(theme::GAP_TIGHT)
+        .child(orb(LIVE_ORB))
+        .child(
+            text(format!("Trit on {}", s.device_name()))
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .font(theme::CAPTION)
+                .color(theme::muted()),
+        );
+    if let Some(recent) = recent {
+        heading = heading.child(
+            text(match recent.takes {
+                1 => "Last dictation".to_string(),
+                takes => format!("Last {takes} dictations"),
+            })
+            .font(theme::CAPTION)
+            .color(theme::muted())
+            .nowrap(),
+        );
+    }
+    let mut card = col()
+        .key("engine_card")
+        .w_full()
+        .gap(10.0)
+        .px(theme::CONTENT_INSET)
+        .py(12.0)
+        .radius(theme::R_SECTION)
+        .fill(theme::raised())
+        .border(1.0, theme::edge())
+        .child(heading);
+    if let Some(recent) = recent {
+        let figures = row()
+            .w_full()
+            .gap(8.0)
+            .child(figure(
+                format_latency_ms(recent.wait_ms),
+                "typical wait after you stop".into(),
+            ))
+            .child(figure(
+                format_latency_ms(recent.read_ms.round() as u64),
+                format!("to transcribe {:.1} s", recent.read_secs),
+            ));
+        card = card
+            .child(figures)
+            .child(el().w_full().h(1.0).fill(theme::edge()));
+    }
+    card.child(
+        row()
+            .key("stats_totals")
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(text("All time").font(theme::CAPTION).color(theme::muted()))
+            .child(total(
+                format_count(s.stats.total_transcriptions),
+                "dictations",
+            ))
+            .child(total(format_count(s.stats.total_words), "words"))
+            .child(
+                text(format_duration(s.stats.total_seconds))
+                    .font(theme::LABEL_SM)
+                    .color(theme::text()),
+            ),
+    )
+}
+
+/// The Stats page before the first take: how to make one.
+fn render_first_take(s: &PanelState) -> El {
+    #[cfg(not(target_os = "linux"))]
+    let keys = Some(s.hotkey.key_labels());
+    #[cfg(target_os = "linux")]
+    let keys = s.linux_shortcut_labels();
+    let line = |words: &'static str| text(words).font(theme::LABEL).color(theme::text());
+    let how = match keys {
+        Some(keys) => row()
+            .center_y()
+            .gap(8.0)
+            .child(line("Press"))
+            .child(controls::keycap_row(keys))
+            .child(line("and talk")),
+        None => line("Click the pill and talk"),
+    };
+    let result = if s.auto_paste() {
+        "Press it again, and the text is in your app."
+    } else {
+        "Press it again, and the text is on your clipboard."
+    };
+    col()
+        .key("first_take")
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(10.0)
+        .pb(48.0)
+        .child(el().pb(6.0).child(orb(36.0)))
+        .child(how)
+        .child(text(result).font(theme::CAPTION).color(theme::muted()))
+}
+
+fn render_stats_tab(s: &PanelState) -> El {
+    if s.stats.total_transcriptions == 0 {
+        return render_first_take(s);
+    }
 
     let has_recents = !s.stats.history.is_empty();
     let mut history_header = row()
@@ -1816,30 +2057,20 @@ fn render_stats_tab(s: &PanelState) -> El {
         ));
     }
 
-    let mut list = col().w_full().gap(theme::GAP_TIGHT);
-    if s.stats.history.is_empty() {
-        #[cfg(not(target_os = "linux"))]
-        let hint = format!("Press or hold {} to talk.", s.hotkey_display());
-        #[cfg(target_os = "linux")]
-        let hint = s.linux_shortcut_labels().map_or_else(
-            || "Click the pill or use your desktop shortcut to talk.".to_string(),
-            |labels| format!("Press {} to talk.", labels.join("+")),
-        );
+    let mut list = col().w_full().gap(2.0);
+    if !has_recents {
         list = list.child(
-            col()
-                .w_full()
-                .center()
-                .gap(6.0)
+            text("Your next dictations show here.")
                 .px(theme::CONTENT_INSET)
-                .py(32.0)
-                .child(
-                    text("No transcriptions yet")
-                        .font(theme::LABEL)
-                        .color(theme::text()),
-                )
-                .child(text(hint).font(theme::CAPTION).color(theme::muted())),
+                .font(theme::CAPTION)
+                .color(theme::subtle()),
         );
     } else {
+        let today = if s.preview {
+            preview::FIXTURE_DAY.to_string()
+        } else {
+            crate::clock::local_hms()
+        };
         for (idx, item) in s.stats.history.iter().enumerate() {
             let latest = idx == 0;
             let is_copied = s
@@ -1847,7 +2078,7 @@ fn render_stats_tab(s: &PanelState) -> El {
                 .as_ref()
                 .is_some_and(|(key, _)| key == &item.timestamp);
             let expanded = s.expanded_history_key.as_deref() == Some(item.timestamp.as_str());
-            let can_expand = history_text_overflows(&item.text, latest);
+            let can_expand = history_text_overflows(&item.text, latest) || item.said.is_some();
 
             let copy_key = item.timestamp.clone();
             let copy_text = item.text.clone();
@@ -1887,11 +2118,10 @@ fn render_stats_tab(s: &PanelState) -> El {
             let mut card = col()
                 .key(format!("history_row:{}", item.timestamp))
                 .w_full()
-                .gap(4.0)
+                .gap(2.0)
                 .px(theme::CONTENT_INSET)
-                .py(10.0)
+                .py(8.0)
                 .radius(theme::R_CHIP)
-                .border(1.0, Color::TRANSPARENT)
                 .hover_group()
                 .child(
                     row()
@@ -1900,17 +2130,37 @@ fn render_stats_tab(s: &PanelState) -> El {
                         .justify_between()
                         .gap(8.0)
                         .child(
-                            text(format!("{}  -  {}ms", item.timestamp, item.latency_ms))
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate()
-                                .font(theme::META)
-                                .color(theme::muted()),
+                            text(format!(
+                                "{} · {}{}",
+                                short_time(&item.timestamp, &today),
+                                format_latency_ms(item.latency_ms),
+                                if item.said.is_some() {
+                                    " · corrected"
+                                } else {
+                                    ""
+                                }
+                            ))
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate()
+                            .font(theme::CAPTION)
+                            .color(theme::muted()),
                         )
-                        .child(copy_slot),
+                        // The button is taller than the line of text.
+                        .child(el().my(-4.0).child(copy_slot)),
                 )
                 .child(body_text);
 
+            if let Some(said) = item.said.as_ref().filter(|_| expanded) {
+                card = card.child(
+                    text(format!("You said: {said}"))
+                        .w_full()
+                        .pt(4.0)
+                        .wrap()
+                        .font(theme::CAPTION)
+                        .color(theme::muted()),
+                );
+            }
             if can_expand {
                 let expand_key = item.timestamp.clone();
                 card = controls::pressable(
@@ -1924,13 +2174,9 @@ fn render_stats_tab(s: &PanelState) -> El {
                     },
                 )
                 .child(
-                    text(if expanded {
-                        "Collapse text"
-                    } else {
-                        "Expand text"
-                    })
-                    .font(theme::CAPTION)
-                    .color(theme::muted()),
+                    text(if expanded { "Show less" } else { "Show more" })
+                        .font(theme::CAPTION)
+                        .color(theme::muted()),
                 );
             }
 
@@ -1943,8 +2189,8 @@ fn render_stats_tab(s: &PanelState) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(theme::GAP_SECTION)
-        .child(stats_row)
+        .gap(theme::GAP_TIGHT)
+        .child(render_engine_card(s))
         .child(history_header);
 
     if s.clear_history_pending {
@@ -2006,20 +2252,17 @@ fn render_model_section(s: &PanelState) -> El {
     let switching = s.loading().filter(|load| load.use_gpu != s.active_use_gpu);
     let gpu_sub = if s.active_model.is_none() && s.loading().is_none() {
         "Applies when you load a model.".to_string()
-    } else {
-        gpu_row_subtitle(
-            switching.map(|load| load.use_gpu),
-            s.active_use_gpu,
-            s.gpu_adapter.as_deref(),
+    } else if let Some(load) = switching {
+        format!(
+            "Switching to the {}...",
+            if load.use_gpu { "GPU" } else { "CPU" }
         )
+    } else if !s.active_use_gpu && s.settings.get(|config| config.use_gpu) {
+        "The GPU did not start, so the model runs on the CPU.".to_string()
+    } else {
+        format!("Runs on {}.", s.device_name())
     };
-    let mut section = controls::section("Speech model").row(controls::switch_row(
-        "use_gpu_row",
-        "Use GPU",
-        gpu_sub,
-        s.selected_use_gpu,
-        |s: &mut PanelState, _| s.set_use_gpu(!s.selected_use_gpu),
-    ));
+    let mut section = controls::section("Speech model");
 
     // Older installations can keep dictating until the user changes models.
     if let Some(id) = s
@@ -2039,9 +2282,9 @@ fn render_model_section(s: &PanelState) -> El {
         let installed = s.installed_models.iter().any(|known| known == id);
         let key = format!("model_row:{id}");
         let description = if id == models::UNIFIED_ID {
-            "English only, INT8"
+            "Most accurate"
         } else {
-            "Fast dictation"
+            "Fastest"
         };
         let caption = format!("{description} · {}", spec.size_label);
         let model_row = if active {
@@ -2127,7 +2370,15 @@ fn render_model_section(s: &PanelState) -> El {
             1000,
         )));
     }
-    section.build()
+    section
+        .row(controls::switch_row(
+            "use_gpu_row",
+            "Use GPU",
+            gpu_sub,
+            s.selected_use_gpu,
+            |s: &mut PanelState, _| s.set_use_gpu(!s.selected_use_gpu),
+        ))
+        .build()
 }
 
 fn render_settings_tab(s: &PanelState) -> El {
@@ -2218,10 +2469,41 @@ fn render_settings_tab(s: &PanelState) -> El {
         }
     }
 
-    let (remove_fillers, use_dictionary) = s
-        .settings
-        .get(|config| (config.remove_fillers, config.use_dictionary));
+    let (show_words, fix_corrections, remove_fillers, use_dictionary) = s.settings.get(|config| {
+        (
+            config.show_words,
+            config.fix_corrections,
+            config.remove_fillers,
+            config.use_dictionary,
+        )
+    });
     dictation = dictation
+        .row(controls::switch_row(
+            "show_words_row",
+            "Show words while you talk",
+            if show_words {
+                "The pill shows what you said so far."
+            } else {
+                "The pill shows only the sound level."
+            },
+            show_words,
+            |s: &mut PanelState, _| {
+                s.save_setting(|config| config.show_words = !config.show_words);
+            },
+        ))
+        .row(controls::switch_row(
+            "corrections_row",
+            "Fix self-corrections",
+            if fix_corrections {
+                "\"Friday, no wait, Thursday\" becomes \"Thursday\"."
+            } else {
+                "Keeps the words that you take back."
+            },
+            fix_corrections,
+            |s: &mut PanelState, _| {
+                s.save_setting(|config| config.fix_corrections = !config.fix_corrections);
+            },
+        ))
         .row(controls::switch_row(
             "fillers_row",
             "Remove filler words",
@@ -2396,16 +2678,21 @@ fn render_settings_tab(s: &PanelState) -> El {
         },
     ));
 
-    let mut page = col()
+    let mut model = col().w_full().gap(8.0).child(render_model_section(s));
+    if let Some(error) = &s.model_error {
+        model = model.child(controls::inline_message(Severity::Danger, error.clone()));
+    }
+
+    let page = col()
         .key("panel_tab_settings")
         .w_full()
-        .gap(theme::GAP_SECTION + 4.0)
-        .child(dictation.build())
-        .child(render_model_section(s));
-
-    if let Some(error) = &s.model_error {
-        page = page.child(controls::inline_message(Severity::Danger, error.clone()));
-    }
+        .gap(theme::GAP_SECTION + 4.0);
+    // Nothing works before there is a model, so it comes first.
+    let mut page = if s.active_model.is_none() {
+        page.child(model).child(dictation.build())
+    } else {
+        page.child(dictation.build()).child(model)
+    };
 
     page = page.child(app_section.build());
 
@@ -2559,11 +2846,21 @@ macro_rules! scenes {
 
 pub const PILL_SCENES: &[SceneEntry<PillState>] = scenes!(s;
     "bubble.idle" => (),
-    "bubble.motion" => s.preview = PillPreview::Motion,
+    "bubble.motion" => s.preview = PillPreview::Motion { slow: false },
+    "bubble.motion.slow" => s.preview = PillPreview::Motion { slow: true },
     "bubble.hover" => s.pill_hovered = true,
     "bubble.listening.quiet" => s.preview_listening(12, false),
     "bubble.listening.loud" => s.preview_listening(12, true),
-    "bubble.transcribing" => s.status = HudStatus::Transcribing,
+    "bubble.words" => s.preview_words(4, "Restart the Kubernetes pod, then check"),
+    "bubble.words.long" => s.preview_words(
+        12,
+        "I moved the design review to Thursday at 3 PM so the whole team can join",
+    ),
+    "bubble.words.limit" => s.preview_words(
+        115,
+        "Then we can go through the open questions about the onboarding flow",
+    ),
+    "bubble.transcribing" => s.status = HudStatus::Transcribing { since: Instant::now() },
     "bubble.success.copied" => s.preview_success(false),
     "bubble.success.pasted" => s.preview_success(true),
     "bubble.error" => s.preview_error("Microphone was disconnected"),
@@ -2626,11 +2923,20 @@ pub const PANEL_SCENES: &[SceneEntry<PanelState>] = scenes!(s;
         s.preview_stats(3);
         s.expanded_history_key = s.stats.history.first().map(|item| item.timestamp.clone());
     },
+    "panel.stats.corrected" => {
+        s.preview_stats(3);
+        s.expanded_history_key = s.stats.history.last().map(|item| item.timestamp.clone());
+    },
     "panel.stats.copied" => {
         s.preview_stats(3);
         s.copied = s.stats.history.first().map(|item| (item.timestamp.clone(), Instant::now()));
     },
     "panel.settings.defaults" => (),
+    "panel.settings.gpu" => {
+        s.selected_use_gpu = true;
+        s.active_use_gpu = true;
+        s.gpu_adapter = Some(preview::FIXTURE_GPU.into());
+    },
     "panel.settings.autopaste.off" => {
         let _ = s.settings.update(|config| config.auto_paste = false);
     },
@@ -2653,22 +2959,6 @@ pub const PANEL_SCENES: &[SceneEntry<PanelState>] = scenes!(s;
 // ============================================================================
 // Pure helpers
 // ============================================================================
-
-fn gpu_row_subtitle(
-    switching_to: Option<bool>,
-    selected_use_gpu: bool,
-    gpu_adapter: Option<&str>,
-) -> String {
-    match switching_to {
-        Some(true) => "Switching to GPU...".to_string(),
-        Some(false) => "Switching to CPU...".to_string(),
-        None if selected_use_gpu => match gpu_adapter {
-            Some(adapter) => format!("Running on GPU ({adapter})."),
-            None => "Running on GPU.".to_string(),
-        },
-        None => "Running on CPU.".to_string(),
-    }
-}
 
 fn preview_wave(loud: bool) -> [f32; WAVE_BARS] {
     let mut peaks = [0.0; WAVE_BARS];
@@ -2696,11 +2986,11 @@ fn history_text_overflows(text: &str, latest: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        gpu_row_subtitle, panel_on_key_capture, panel_poll, panel_view, pill_poll, pill_view,
-        CoordEvent, HudStatus, PanelState, PillState, SettingsTab, PILL_SURFACE_SIZE,
+        panel_on_key_capture, panel_poll, panel_view, pill_poll, pill_view, CoordEvent, HudStatus,
+        PanelState, PillState, SettingsTab, PILL_SURFACE_SIZE,
     };
     use crate::config::{AppConfig, Settings};
-    use crate::dictation::ViewChange;
+    use crate::dictation::{LiveWords, ViewChange};
     #[cfg(not(target_os = "linux"))]
     use crate::hotkey::HotkeyBinding;
     use crate::paste::PasteInjector;
@@ -2711,7 +3001,7 @@ mod tests {
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-    use voice_stt_desktop::stt::{EngineSlot, ErrorKind, TakeError};
+    use voice_stt_desktop::stt::{EngineSlot, ErrorKind};
 
     fn test_panel(ui_tx: Option<crossbeam_channel::Sender<CoordEvent>>) -> PanelState {
         let mut panel = PanelState::new(
@@ -2741,6 +3031,13 @@ mod tests {
         )
     }
 
+    /// Brings a row to the middle of the panel.
+    fn scroll_to(rt: &mut Runtime<PanelState>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.wheel(x, PANEL_HEIGHT / 2.0, PANEL_HEIGHT / 2.0 - y);
+        rt.frame(0.1);
+    }
+
     #[test]
     fn replacing_a_load_ignores_the_old_result_and_defers_activation_during_a_take() {
         use super::{models, ModelLoad, SttEngine};
@@ -2760,9 +3057,11 @@ mod tests {
         assert!(panel.model_error.is_none());
         assert!(Arc::ptr_eq(panel.loading().unwrap(), &current));
 
-        panel.status = HudStatus::Transcribing;
+        panel.status = HudStatus::Transcribing {
+            since: Instant::now(),
+        };
         panel.selected_use_gpu = false;
-        let engine = Arc::new(SttEngine::new_with_device(
+        let engine = Arc::new(SttEngine::new(
             std::path::Path::new("."),
             spec,
             trit::Device::Cpu,
@@ -2776,29 +3075,11 @@ mod tests {
     }
 
     #[test]
-    fn gpu_subtitle_tracks_switching_and_active_device() {
-        assert_eq!(
-            gpu_row_subtitle(Some(true), true, None),
-            "Switching to GPU..."
-        );
-        assert_eq!(
-            gpu_row_subtitle(Some(false), false, None),
-            "Switching to CPU..."
-        );
-        assert_eq!(
-            gpu_row_subtitle(None, true, Some("NVIDIA GeForce RTX 4090, Dx12, f16")),
-            "Running on GPU (NVIDIA GeForce RTX 4090, Dx12, f16)."
-        );
-        assert_eq!(gpu_row_subtitle(None, true, None), "Running on GPU.");
-        assert_eq!(gpu_row_subtitle(None, false, None), "Running on CPU.");
-    }
-
-    #[test]
     fn panel_tabs_switch_between_stats_and_settings() {
         let mut rt = panel_runtime(test_panel(None));
         rt.frame(0.0);
         assert_eq!(rt.state.active_tab, SettingsTab::Stats);
-        assert!(rt.find("stats_tiles").is_some());
+        assert!(rt.find("stats_totals").is_some());
 
         rt.click("panel_tabs/settings");
         assert_eq!(rt.state.active_tab, SettingsTab::Settings);
@@ -2808,7 +3089,7 @@ mod tests {
 
         rt.click("panel_tabs/stats");
         assert_eq!(rt.state.active_tab, SettingsTab::Stats);
-        assert!(rt.find("stats_tiles").is_some());
+        assert!(rt.find("stats_totals").is_some());
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -2848,16 +3129,19 @@ mod tests {
             !initial_fillers
         );
 
+        // With no model, the model list comes first and pushes the switches down.
+        scroll_to(&mut rt, "corrections_row");
+        rt.click("corrections_row");
+        assert!(!rt.state.settings.get(|config| config.fix_corrections));
+
+        scroll_to(&mut rt, "use_dictionary_row");
         rt.click("use_dictionary_row");
         assert_eq!(
             rt.state.settings.get(|config| config.use_dictionary),
             !initial_dictionary
         );
 
-        // The model list can put the GPU switch below the viewport.
-        let (x, y) = rt.find("use_gpu_row").unwrap();
-        rt.wheel(x, PANEL_HEIGHT / 2.0, PANEL_HEIGHT / 2.0 - y);
-        rt.frame(0.1);
+        scroll_to(&mut rt, "use_gpu_row");
         assert!(rt.find("model_row:parakeet-tdt-0.6b-v3").is_some());
         assert!(rt.find("model_row:parakeet-unified-en").is_some());
         assert!(rt.find("model_row:parakeet-tdt-0.6b-v3-q8_0").is_none());
@@ -3158,7 +3442,11 @@ mod tests {
         rt.frame(0.5);
         assert!(!rt.animating() && rt.next_wake().is_none());
         rt.set_system_reduced_motion(true);
-        rt.update(|s, _| s.status = HudStatus::Transcribing);
+        rt.update(|s, _| {
+            s.status = HudStatus::Transcribing {
+                since: Instant::now() - Duration::from_secs(1),
+            };
+        });
         rt.frame(0.5);
         assert!(!rt.animating() && rt.next_wake().is_none());
     }
@@ -3166,7 +3454,7 @@ mod tests {
     #[test]
     fn preview_take_finishes_and_stops_scheduling_frames() {
         let mut pill = PillState::new(vec![], true, true, None);
-        pill.preview = super::PillPreview::Motion;
+        pill.preview = super::PillPreview::Motion { slow: true };
         let mut rt = Runtime::new(pill, pill_view, PILL_SURFACE_SIZE, Env::new(true, 1.0));
         rt.poll = Some(pill_poll);
         rt.frame(0.0);
@@ -3174,7 +3462,7 @@ mod tests {
             rt.frame(1.0 / 60.0);
             match frame {
                 30 => assert!(matches!(rt.state.status, HudStatus::Listening { .. })),
-                90 => assert!(matches!(rt.state.status, HudStatus::Transcribing)),
+                90 => assert!(matches!(rt.state.status, HudStatus::Transcribing { .. })),
                 132 => assert!(matches!(rt.state.status, HudStatus::Success { .. })),
                 200 => assert!(matches!(rt.state.status, HudStatus::Idle)),
                 _ => {}
@@ -3196,7 +3484,9 @@ mod tests {
         rt.click("recording_overlay_pill");
         assert!(matches!(rx.try_recv(), Ok(CoordEvent::StopDictation)));
 
-        rt.state.status = HudStatus::Transcribing;
+        rt.state.status = HudStatus::Transcribing {
+            since: Instant::now(),
+        };
         rt.frame(0.0);
         rt.click("recording_overlay_pill");
         assert!(rx.try_recv().is_err());
@@ -3243,6 +3533,8 @@ mod tests {
 
         let mut panel_rt = panel_runtime(panel);
         panel_rt.frame(0.0);
+        // The first frame can take longer than the badge lasts on a busy computer.
+        panel_rt.state.copied = Some(("k1".into(), Instant::now()));
         panel_rt.update(|s, tx| {
             assert!(!panel_poll(s, 0.0, tx));
         });
@@ -3296,6 +3588,7 @@ mod tests {
             &mut pill_rt,
             ViewChange::Listening {
                 wave: None,
+                words: LiveWords::default(),
                 #[cfg(windows)]
                 target: None,
             },
@@ -3306,7 +3599,10 @@ mod tests {
             &mut pill_rt,
             ViewChange::Transcribing { at_limit: true },
         );
-        assert_eq!(panel_rt.state.status, HudStatus::Transcribing);
+        assert!(matches!(
+            panel_rt.state.status,
+            HudStatus::Transcribing { .. }
+        ));
         assert!(panel_rt.state.has_recovery());
 
         apply(
@@ -3339,10 +3635,7 @@ mod tests {
         apply(
             &mut panel_rt,
             &mut pill_rt,
-            ViewChange::TakeError(TakeError {
-                message: "Mic lost.".into(),
-                kind: ErrorKind::Microphone,
-            }),
+            ViewChange::TakeError("The recording stopped too early.".into()),
         );
         assert!(matches!(panel_rt.state.status, HudStatus::Error { .. }));
         assert!(panel_rt.state.has_recovery());

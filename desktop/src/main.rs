@@ -45,7 +45,7 @@ use rune::{
 #[cfg(any(windows, target_os = "macos"))]
 use rune::{DisplayTarget, OverlayPlacement};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ui::hud::{
     panel_on_key_capture, panel_poll, panel_view, pill_poll, pill_view, HudStatus, PanelState,
     PillState, SettingsTab, PANEL_SCENES, PILL_SCENES, PILL_SURFACE_SIZE,
@@ -198,32 +198,21 @@ fn main() {
     let hotkey_label = hotkey_binding.display();
 
     let model_dir = settings.get(|config| config.model_dir.clone());
-    let initial_device = if settings.get(|config| config.use_gpu) {
-        trit::Device::Gpu
-    } else {
-        trit::Device::Cpu
-    };
+    let device = settings.get(|config| config.device());
     let stt_engine = EngineSlot::default();
-    stt_engine.set(
-        if let Some(dir) = models::find_dir(model_spec, model_dir.as_deref()) {
-            log::note(&format!(
-                "{} speech model found at: {}",
-                model_spec.label,
-                dir.display()
-            ));
-            Some(Arc::new(SttEngine::new_with_device(
-                &dir,
-                model_spec,
-                initial_device,
-            )))
-        } else {
-            log::note(&format!(
-                "{} is not downloaded. Open Settings to download it.",
-                model_spec.label
-            ));
-            None
-        },
-    );
+    if let Some(dir) = models::find_dir(model_spec, model_dir.as_deref()) {
+        log::note(&format!(
+            "{} speech model found at: {}",
+            model_spec.label,
+            dir.display()
+        ));
+        stt_engine.swap(Some(Arc::new(SttEngine::new(&dir, model_spec, device))));
+    } else {
+        log::note(&format!(
+            "{} is not downloaded. Open Settings to download it.",
+            model_spec.label
+        ));
+    }
 
     let update_state = Arc::new(Mutex::new(UpdatePhase::Idle));
     #[cfg(target_os = "linux")]
@@ -469,6 +458,10 @@ fn main() {
     exit_now(0);
 }
 
+/// The memory of the takes goes back to the system after this long with no
+/// take. The pauses between the takes of one text keep the warm buffers.
+const IDLE_RELEASE: Duration = Duration::from_secs(60);
+
 fn run_coordinator(
     services: Services,
     coord_rx: &Receiver<CoordEvent>,
@@ -515,11 +508,18 @@ fn run_coordinator(
     let shortcut_settings = settings.clone();
     let mut dictation = Dictation::new(recorder, stt_engine, settings, injector);
     let mut last_update = update_phase.lock().clone();
+    // When the last take ended, until its memory went back to the system.
+    let mut idle_since = None;
 
     loop {
         let poll_interval = if dictation.is_busy() {
+            idle_since = Some(Instant::now());
             Duration::from_millis(25)
         } else {
+            if idle_since.is_some_and(|at| at.elapsed() >= IDLE_RELEASE) {
+                idle_since = None;
+                std::thread::spawn(trit::release_memory);
+            }
             Duration::from_millis(200)
         };
 
@@ -802,33 +802,21 @@ fn start_services(
     });
     watch_default_input();
 
+    if settings.get(|config| config.fix_corrections) {
+        std::thread::spawn(voice_stt_desktop::stt::corrections::prepare);
+    }
+
     // Load and warm the selected model while the app opens, so a short first
     // dictation does not pay the full initialization cost after release.
     // prepare() serializes with recording and retries on failure. It
     // starts before the microphone opens, so a slow device does not
     // serialize ahead of it.
     if let Some(engine) = stt_engine.get() {
-        let slot = stt_engine.clone();
-        std::thread::spawn(move || match engine.prepare() {
-            Ok(()) => wake_loop(),
-            Err(error) => {
+        std::thread::spawn(move || {
+            if let Err(error) = engine.prepare() {
                 log::note(&format!("Could not prepare the speech model: {error}"));
-                if engine.device() == trit::Device::Gpu {
-                    log::note("Falling back to CPU because GPU initialization failed.");
-                    let cpu_engine = Arc::new(engine.with_device(trit::Device::Cpu));
-                    if slot.replace_if_same(&engine, Arc::clone(&cpu_engine)) {
-                        wake_loop();
-                        trit::release_memory();
-                        if let Err(cpu_error) = cpu_engine.prepare() {
-                            log::note(&format!(
-                                "Could not prepare the CPU fallback model: {cpu_error}"
-                            ));
-                        } else {
-                            wake_loop();
-                        }
-                    }
-                }
             }
+            wake_loop();
         });
     }
 

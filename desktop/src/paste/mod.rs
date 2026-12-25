@@ -24,7 +24,7 @@ impl std::fmt::Display for DeliverySteps {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "copy {}, focus {}, typing {}",
+            "copy {}, focus {}, insert {}",
             self.copy.as_millis(),
             self.focus.as_millis(),
             self.typing.as_millis()
@@ -32,11 +32,22 @@ impl std::fmt::Display for DeliverySteps {
     }
 }
 
+/// How the text got into the app.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Inserted {
+    /// In one paste. The text is on the clipboard already.
+    #[cfg(windows)]
+    Pasted,
+    /// As key events.
+    Typed,
+}
+
 #[derive(Debug, PartialEq)]
 pub enum DeliveryOutcome {
     Copied,
     #[cfg(any(windows, target_os = "macos"))]
-    Pasted,
+    Inserted(Inserted),
     /// The text is in the app, but the clipboard did not take it.
     #[cfg(any(windows, target_os = "macos"))]
     PastedNotCopied(String),

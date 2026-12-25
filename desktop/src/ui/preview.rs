@@ -30,6 +30,11 @@ pub fn requested() -> Option<String> {
         .filter(|value| !value.is_empty())
 }
 
+/// The day of the takes in `fixture_stats`.
+pub const FIXTURE_DAY: &str = "2026-10-06";
+/// The GPU of the preview states, as Trit names it.
+pub const FIXTURE_GPU: &str = "NVIDIA GeForce RTX 4090, CUDA sm_89, f16+i8 TC";
+
 pub fn fixture_stats(count: usize) -> AppStats {
     // Real dictations, so captures of the panel show TDT in use. The first
     // runs past the four lines the latest row shows, for the expand control.
@@ -46,21 +51,24 @@ pub fn fixture_stats(count: usize) -> AppStats {
     // Release-to-text times like those of real dictations of these lengths
     // (9 to 35 ms for short ones, about 170 ms for 40 words).
     const LATENCIES: [u64; 8] = [164, 27, 19, 22, 18, 15, 21, 14];
+    // Seconds of speech in each of the texts.
+    const SPEECH: [f32; 8] = [15.8, 3.9, 3.1, 4.2, 3.4, 2.2, 3.3, 2.1];
     let history = (0..count)
         .map(|index| HistoryItem {
             text: TEXTS[index % TEXTS.len()].to_string(),
             latency_ms: LATENCIES[index % LATENCIES.len()],
-            timestamp: format!(
-                "2026-10-06 12:{:02}:{:02}",
-                (index * 15) / 60,
-                (index * 15) % 60
-            ),
+            timestamp: format!("{FIXTURE_DAY} 12:{:02}:00", 59 - index * 7),
+            read_secs: SPEECH[index % SPEECH.len()],
+            read_ms: SPEECH[index % SPEECH.len()] * 1.2 + 9.0,
+            said: (index == 2).then(|| {
+                "Remind me to book the flight to Rome, no wait, to Berlin before Friday.".into()
+            }),
         })
         .collect();
     AppStats {
-        total_words: 128.max(count * 6),
-        total_seconds: 42.5,
-        total_transcriptions: count.max(1),
+        total_words: count * 7_815,
+        total_seconds: count as f32 * 3_168.0,
+        total_transcriptions: count * 404,
         last_latency_ms: 180,
         history,
     }

@@ -125,22 +125,33 @@ The shortcuts and automatic insertion in this section apply to Windows.
 | Change the shortcut | Settings > **Shortcut** > **Change**, then press the new keys or a side mouse button. |
 | Open Stats and Settings | Click the tray icon. |
 
-TDT types the text into the window that had focus and copies it to the
-clipboard. A recording can be up to 120 seconds long. If the text does not
+TDT pastes the text into the window that had focus, in one piece at any
+length, and leaves it on the clipboard. A recording can be up to 120 seconds long. If the text does not
 appear, press Ctrl+V; the pill tells you why. For example, Windows does not
 let TDT type into an app that runs as administrator.
 
+While you talk, the pill shows your last words, with a new read about 12 times a second. A word
+can still change as Trit hears more. The text that TDT types always comes from a read of your
+whole recording, so it does not depend on the speed of your computer.
+
+When you correct yourself, TDT writes what you meant: "I want pizza for lunch, wait, no,
+I want tacos." becomes "I want tacos for lunch." A small model of TDT's own marks the
+words that you took back. It cannot write a word, so the text has only words that you said,
+and History keeps the original under **Show more**. See
+[desktop/corrector](desktop/corrector/README.md).
+
 The time on the pill and in History is the wait you feel: from the moment you
 ask to stop (you release a hold, or press the key for a tap) until the text is
-in your app. `%LOCALAPPDATA%\TDT\tdt.log` splits each wait into three parts:
-the end of your last word, the model, and the delivery.
+in your app. **Stats** shows your typical wait and how long Trit takes to transcribe your
+speech, both measured on your last dictations. `%LOCALAPPDATA%\TDT\tdt.log` splits each
+wait into three parts: the end of your last word, the model, and the delivery.
 
-| Ready | Listening | Transcribing | Pasted |
+| Ready | Listening | Transcribing, when it takes longer | Pasted |
 |:---:|:---:|:---:|:---:|
-| <img src="docs/images/app/pill-idle.png" alt="The pill, ready" height="19"> | <img src="docs/images/app/pill-listening.png" alt="The pill while you speak, with the sound level" height="33"> | <img src="docs/images/app/pill-transcribing.png" alt="The pill while Trit transcribes" height="22"> | <img src="docs/images/app/pill-pasted.png" alt="The pill after the text is typed, with the time from the stop to the text" height="49"> |
+| <img src="docs/images/app/pill-idle.png" alt="The pill, ready" height="11"> | <img src="docs/images/app/pill-listening.png" alt="The pill while you speak, with the sound level and the words so far" height="36"> | <img src="docs/images/app/pill-transcribing.png" alt="The pill while Trit transcribes" height="14"> | <img src="docs/images/app/pill-pasted.png" alt="The pill after the text is typed, with the time from the stop to the text" height="36"> |
 
 <p align="center">
-  <img src="docs/images/app/panel-history.png" alt="The Stats tab: dictations, words, recorded time, and the recent transcripts" width="400">
+  <img src="docs/images/app/panel-history.png" alt="The Stats tab: your typical wait and the read time of your last dictations, the totals of all, and the recent transcripts" width="400">
   &nbsp;
   <img src="docs/images/app/panel-settings.png" alt="The Settings tab: shortcut, auto-paste, filler words, model, dictionary, startup, and updates" width="400">
 </p>
@@ -151,7 +162,9 @@ the end of your last word, the model, and the delivery.
 |---|---|
 | Speech model | Choose **Parakeet TDT v3 INT8** (2.51 GB, desktop default) or **Parakeet Unified English** (731 MB). A check mark shows the active model. |
 | Use GPU | Run the selected model on the GPU. The model files and precision stay the same when you switch devices. |
-| Use dictionary | Apply your saved terms. Turn this off for the Parakeet v3 CUDA decoder. Your dictionary file stays intact. |
+| Show words while you talk | Shows the words on the pill as you say them. On by default. |
+| Fix self-corrections | Leaves out the words that you take back ("Friday, no wait, Thursday"). On by default. |
+| Use dictionary | Apply your saved terms. With terms, Trit writes the text of Parakeet v3 on the CPU instead of on an NVIDIA GPU, which takes a little longer. Your dictionary file stays intact when you turn this off. |
 | Remove filler words | Removes "um", "uh", "erm", and "hmm". Words that can carry meaning, such as "like", stay. On by default. |
 | Saved terms | Edit the names and terms in your [dictionary](#dictionary). |
 | Start with Windows | Opens TDT when you sign in. |
@@ -206,6 +219,6 @@ You can use, change, and share it for any noncommercial purpose. You cannot
 sell it or use it to make money. Versions 0.3.2 and older were released
 under Apache-2.0 and stay under that license.
 
-Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.27.4/LICENSE).
+Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.29.0/LICENSE).
 Model weights and third-party code have their own licenses. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before you share them.

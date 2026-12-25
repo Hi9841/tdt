@@ -17,6 +17,13 @@ licenses remain applicable to those components.
   when you select that model.
 - [Trit](https://github.com/Hi9841/trit) speech engine (MIT). See the license below.
 - [Rune](https://github.com/anomalyco/rune) desktop UI (MIT). See the license below.
+- TDT's self-correction model (`desktop/assets/corrector.bin`) was trained by this
+  project, starting from [ELECTRA small](https://huggingface.co/google/electra-small-discriminator)
+  by Google (Apache-2.0, https://www.apache.org/licenses/LICENSE-2.0). The weights were
+  changed by the training and stored as 8-bit numbers. A part of its training texts comes from
+  [Disfl-QA](https://github.com/google-research-datasets/Disfl-QA) and
+  [Taskmaster](https://github.com/google-research-datasets/Taskmaster) by Google (CC BY 4.0,
+  changed) and from [Common Voice](https://github.com/common-voice/common-voice) (CC0).
 - See the upstream package metadata for CPAL and other Rust crates listed in
   `desktop/Cargo.lock`.
 

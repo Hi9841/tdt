@@ -1,16 +1,19 @@
+mod boost;
+pub mod corrections;
 pub mod dictionary;
 pub mod engine;
 pub mod fillers;
 pub mod models;
 pub mod segment;
+pub mod take;
 pub mod takes;
 
 pub use engine::{
-    panic_in_engine_call, ErrorKind, Latency, LiveAudio, LiveTranscript, StopTimes, SttEngine,
-    TakeDiagnostics, TakeError,
+    panic_in_engine_call, ErrorKind, Latency, LiveTranscript, SttEngine, TakeOptions,
 };
 pub use fillers::remove_fillers;
 pub use models::{DownloadPhase, CATALOG, DEFAULT_MODEL_ID};
+pub use take::{LiveAudio, StopTimes};
 
 use crate::SAMPLE_RATE;
 use parking_lot::Mutex;
@@ -20,37 +23,19 @@ use std::sync::Arc;
 pub const MAX_TAKE_SECONDS: usize = 120;
 pub const MAX_TAKE_SAMPLES: usize = MAX_TAKE_SECONDS * SAMPLE_RATE;
 
-type SharedEngine = Arc<Mutex<Option<Arc<SttEngine>>>>;
-
 /// The single STT engine slot shared by the hotkey loop and the settings UI.
 /// Hides the lock so callers cannot nest it or forget the clone.
 #[derive(Clone, Default)]
-pub struct EngineSlot(SharedEngine);
+pub struct EngineSlot(Arc<Mutex<Option<Arc<SttEngine>>>>);
 
 impl EngineSlot {
     pub fn get(&self) -> Option<Arc<SttEngine>> {
         self.0.lock().clone()
     }
 
-    pub fn set(&self, engine: Option<Arc<SttEngine>>) {
-        *self.0.lock() = engine;
-    }
-
+    /// Puts `engine` in the slot, and gives back the one before it.
     pub fn swap(&self, engine: Option<Arc<SttEngine>>) -> Option<Arc<SttEngine>> {
         std::mem::replace(&mut *self.0.lock(), engine)
-    }
-
-    pub fn replace_if_same(&self, expected: &Arc<SttEngine>, replacement: Arc<SttEngine>) -> bool {
-        let mut slot = self.0.lock();
-        if slot
-            .as_ref()
-            .is_some_and(|current| Arc::ptr_eq(current, expected))
-        {
-            *slot = Some(replacement);
-            true
-        } else {
-            false
-        }
     }
 
     pub fn is_some(&self) -> bool {

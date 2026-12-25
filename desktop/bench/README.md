@@ -67,7 +67,9 @@ pauses and reads the user's dictionary file.
 The app path gets the audio in chunks, as from the microphone. `bench-asr --chunk-ms <N>`
 sets their length (100 ms by default; the capture of the app gives about 10 ms). The text
 of a clip must be the same for each length: run the app path with two lengths after a
-change to the take path, and compare the texts.
+change to the take path, and compare the texts. `--words` also reads the words for the
+pill, as the app does; it must not change a text either. `--realtime` shows both under the
+timing of a real take.
 
 ## Engine benchmarks
 

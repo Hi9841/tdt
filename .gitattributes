@@ -6,3 +6,4 @@
 *.onnx binary
 *.aar binary
 *.jar binary
+*.bin binary

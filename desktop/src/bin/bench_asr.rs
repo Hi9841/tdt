@@ -1,6 +1,6 @@
 //! Speech benchmark: latency after release and word error rate.
 //!
-//! `cargo run --release --bin bench-asr -- [--dir PATH] [--realtime] [--repeat N] [--gap SECONDS] [--native] [--whole] [--chunk-ms N]`
+//! `cargo run --release --bin bench-asr -- [--dir PATH] [--realtime] [--repeat N] [--gap SECONDS] [--native] [--whole] [--chunk-ms N] [--words]`
 //!
 //! Each `clip.wav` may have a `clip.txt` reference transcript next to it.
 //! `--realtime` feeds audio at speaking pace, so latency is the wait a user
@@ -17,14 +17,17 @@
 //! by default). The capture of the app gives one chunk for each device packet
 //! of about 10 ms, and a longer chunk when its thread is late. The text of a
 //! clip must be the same for each chunk length.
+//! `--words` also reads the words for the pill while the audio comes in, as the
+//! app does. The text of a clip must be the same with it and without it.
 
+use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use trit::{BiasWeights, Trit};
 use voice_stt_desktop::resample::Resampler;
 use voice_stt_desktop::stt::models::{find_dir, ModelSpec, CATALOG};
-use voice_stt_desktop::stt::segment::WINDOW_SAMPLES;
-use voice_stt_desktop::stt::{LiveAudio, StopTimes, SttEngine};
+use voice_stt_desktop::stt::{LiveAudio, StopTimes, SttEngine, TakeOptions};
 use voice_stt_desktop::SAMPLE_RATE;
 
 #[global_allocator]
@@ -56,6 +59,7 @@ struct Options {
     repeat: usize,
     gap: Duration,
     chunk_ms: u64,
+    words: bool,
 }
 
 fn parse_options() -> Options {
@@ -75,6 +79,7 @@ fn parse_options() -> Options {
         repeat: 1,
         gap: Duration::ZERO,
         chunk_ms: CHUNK_MS,
+        words: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -95,6 +100,7 @@ fn parse_options() -> Options {
             "--native" => options.native = true,
             "--no-dictionary" => options.use_dictionary = false,
             "--whole" => options.whole = true,
+            "--words" => options.words = true,
             "--gap" => {
                 let seconds = args.next().and_then(|gap| gap.parse().ok()).unwrap_or(0);
                 options.gap = Duration::from_secs(seconds);
@@ -244,17 +250,35 @@ fn bench_model(spec: &ModelSpec, clips: &[Clip], options: &Options) {
     println!("Folder: {}", model_dir.display());
 
     let t0 = Instant::now();
-    let engine = SttEngine::new_with_device(&model_dir, spec, options.device);
+    let engine = SttEngine::new(&model_dir, spec, options.device);
     if let Err(e) = engine.prepare() {
         eprintln!("Failed to prepare engine: {e}");
         std::process::exit(1);
     }
+    if engine.device() != options.device {
+        // The app goes on with the CPU. A result of the bench would be wrong.
+        eprintln!("The GPU did not load the model.");
+        std::process::exit(1);
+    }
     println!("Init: {} ms", t0.elapsed().as_millis());
+    // When each text for the pill came.
+    let shown = Arc::new(Mutex::new(Vec::<Instant>::new()));
+    let take_options = TakeOptions {
+        use_dictionary: options.use_dictionary,
+        show_words: options.words.then(|| {
+            let shown = Arc::clone(&shown);
+            Arc::new(move |_: String| shown.lock().push(Instant::now())) as _
+        }),
+    };
 
     for run in 1..=options.repeat {
         let mut latencies = Vec::new();
         let mut busy = Duration::ZERO;
         let mut audio = 0.0_f64;
+        let mut speeds = Vec::new();
+        // The first words of a take after its start, and the time between two
+        // updates of the pill, in milliseconds.
+        let (mut first_words, mut gaps) = (Vec::new(), Vec::new());
         let mut errors = 0;
         let mut format_errors = 0;
         let mut reference_words = 0;
@@ -264,14 +288,17 @@ fn bench_model(spec: &ModelSpec, clips: &[Clip], options: &Options) {
             std::thread::sleep(options.gap);
             let rx = feed(clip, options.realtime, options.chunk_ms);
             let started = Instant::now();
-            match engine.transcribe_live_with_dictionary(&rx, options.use_dictionary) {
+            match engine.transcribe(&rx, take_options.clone()) {
                 Ok(res) => {
                     busy += started.elapsed();
+                    let times = std::mem::take(&mut *shown.lock());
+                    first_words.extend(times.first().map(|at| (*at - started).as_millis()));
+                    gaps.extend(times.windows(2).map(|pair| (pair[1] - pair[0]).as_millis()));
                     audio += f64::from(clip.duration_secs);
                     let latency_ms = res.latency(res.transcribed).total_ms();
                     latencies.push(latency_ms);
-                    let windows = res.duration_secs * SAMPLE_RATE as f32 > WINDOW_SAMPLES as f32;
-                    whole_runs += usize::from(windows && res.last_part_secs >= res.duration_secs);
+                    speeds.push(res.speed());
+                    whole_runs += usize::from(res.diagnostics.whole_again);
                     let mut note = String::new();
                     if let Some(reference) = &clip.reference {
                         let (e, f, w) = score(reference, &res.text);
@@ -286,6 +313,26 @@ fn bench_model(spec: &ModelSpec, clips: &[Clip], options: &Options) {
             }
         }
         latencies.sort_unstable();
+        speeds.sort_by(f32::total_cmp);
+        println!(
+            "Speed run={run} speed_p50={:.0}",
+            speeds.get(speeds.len() / 2).copied().unwrap_or(0.0)
+        );
+        if options.words {
+            let at = |times: &mut Vec<u128>, part: f64| {
+                times.sort_unstable();
+                let index = (times.len() as f64 * part) as usize;
+                times.get(index).copied().unwrap_or(0)
+            };
+            println!(
+                "Words run={run} takes_with_words={} updates={} first_p50_ms={} gap_p50_ms={} gap_p90_ms={}",
+                first_words.len(),
+                gaps.len() + first_words.len(),
+                at(&mut first_words, 0.5),
+                at(&mut gaps, 0.5),
+                at(&mut gaps, 0.9)
+            );
+        }
         if !options.realtime && latencies.len() == clips.len() {
             println!(
                 "App run={run} wall_ms={:.3} realtime_x={:.2}",
