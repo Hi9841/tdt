@@ -1,0 +1,562 @@
+We should present the [roadmap] to the board on Thursday, {hmm, thinking about it, I'd rather show them the} <revenue numbers.>
+Send the [contract] to Halima before lunch. {Ah no, what she needs is the} <signed quote.>
+Add a filter to the orders list, and I want a column for the country too.
+Put [Kwame] in charge of the onboarding, {oh, hang on, I promised that to} <Beatriz.>
+make the [header] sticky on scroll {hmm no i think it should be the} <toolbar>
+Let's do the retro on [Monday] right after standup, {sorry, I keep forgetting the holiday, it has to be on} <Tuesday.>
+We could launch in [September,] {hmm, I'd rather do it in} <October.>
+I'd like [two designers] on this project from the start, {well, realistically we need} <one designer and a writer.>
+put the [login button] in the top right corner {wait i'd rather have the} <search icon> {there}
+Make the title bigger, no need to touch the subtitle.
+Book the [small room] for the interview with Mr. Petrov, {nope, let's go with the} <one upstairs.>
+Ask [Legal] whether we can use the logo in the video, {actually it's better if you talk to} <Marketing.>
+add a [dark mode] to the settings page {actually let's start with a} <font size option>
+Can you move the [budget review] to the end of the week? {Oops, I mean, I want the} <hiring review> {there.}
+Let's [ask the client for more time.] {No, wait, forget that, I think it's better to} <cut the scope.>
+Invite the [whole team] to the kickoff in Lisbon, {no, that gets expensive, just invite the} <leads.>
+We should ship the importer next week, and I think it's better to write the docs before that.
+can you rename the [folder] to archive 2025 {sorry i was talking about the} <branch>
+Start the meeting with the [open bugs] this time, {hmm, no, let's begin with the} <customer feedback,> people are fresher then.
+The [interns] will write the summary after each call, {let me rephrase, I want the} <note taker> {to do it.}
+Send the contract to Halima, she said she needs it today.
+We need a [new laptop] for Sunita by the first, {oh wait, she said she'd prefer a} <second monitor,> the laptop's fine.
+use [redis] for the session store {no you know what let's go with} <postgres> we already run it
+Give [Rashid] access to the shared drive, {my mistake, the person who asked was} <Rashida.>
+The report goes to [Amina,] {oh no, sorry, it should go to} <Farouk.>
+Move the [invoice template] into the finance folder, {um, actually, what belongs there is the} <list of suppliers.>
+Put the search bar at the top. I also want the filters on the left.
+Let's spend [an hour] on the risks tomorrow, {ugh, that's too long, make it} <twenty minutes.>
+run the [unit tests] before every commit {hmm that takes forever just do the} <linter>
+I'll handle the [venue] for the offsite, {on second thought, I'm better with the} <catering.>
+Please print [twelve] copies of the agenda for the morning session, {hmm, fewer people signed up, we only need} <eight.>
+let the [user] pick the color of the label {nah it should be the} <admin> {who picks it}
+I'd rather do the demo myself, but Kwame knows the product better.
+[I'll call the supplier this afternoon.] {Actually, that's silly,} <I'll just email the supplier.>
+Tell the client that the [first draft] will be ready on Friday, {I got that wrong, they're getting the} <final version.>
+Put the [pricing slide] right after the introduction, {nah, I'd rather see the} <demo video> {there,} it wakes everybody up.
+move the [validation] into the api layer {oops i mean i want the} <logging> {in there}
+Let's hire [a contractor] for the migration, {I've changed my mind, we should go with} <an agency.>
+Let's go with the blue logo, it should be easy to print.
+Schedule the call with Lagos for [nine] in the morning, {that's too early for them, so better do} <eleven.>
+Have [Dmitri] walk us through the numbers at the all-hands, {or no, it would be nicer to hear it from} <Aiko.>
+show [the file size] next to each attachment {i changed my mind i want to see} <who uploaded it>
+[Make the whole card clickable.] {Hmm, bad idea, just do this,} <make the title a link.>
+Add [a line about parking] to the invitation, {scrap that, what people ask about is} <the dress code.>
+Book the small room for Tuesday, and we need a big one on Thursday.
+Share the [recording] with everyone who missed the workshop, {hmm, it's three hours long, I think they'd prefer the} <summary.>
+delete the [comments] in the config file {no don't touch those i only want you to remove the} <blank lines>
+The [German] office approves the travel costs from now on, {wrong country, it's the} <Austrian> {one.}
+You can reach [me] on the second line after four, {sorry, I'm out by then, you'll get} <Thandiwe.>
+make the button round i want it to look friendly
+Let's have the [sales people] sit at the front during the launch, {hold on, I'd like the} <engineers> {at the front,} they did the work.
+write a [python script] that renames all the photos {hmm it's easier if you give me a} <one line command>
+We're giving [every customer] a free month because of the outage, {I should be careful here, it's only for} <the ones who lost data.>
+[We need to rewrite the parser.] {I take it back,} <we only need to fix the date handling.>
+Send a [thank you card] to the speakers, {come to think of it, I'd rather give them a} <small gift.>
+set the [timeout] to thirty seconds in the client {wait no i wanted to change the} <retry delay>
+use postgres for the orders and i want redis for the sessions
+The quarterly report needs a [chart] on the first page, {no no, what the director wants is a} <short summary.>
+Let [Ingrid] open the session on security, {oh dear, she's on leave, so let's ask} <Mateo.>
+I'd like to leave at [four,] {well, to be safe it should be} <three thirty.>
+load the [avatars] lazily on the members page {oh that's not the slow part i need the} <charts> {to be lazy}
+We'll keep the [printer] in the hallway, {uh, I was thinking of the} <coffee machine,> the printer goes upstairs.
+Move the standup to ten. Actually, Priya asked for that last week.
+Order [sandwiches] for the training on Wednesday, {eh, we had those last time, let's get} <soup and bread.>
+the [back button] should close the dialog {let me say it differently i want the} <escape key> {to do that}
+I told Yusuf that the [deadline] had moved to March, {let me correct myself, I told him the} <launch> {had.}
+[she should present the results first] {no i think it's nicer if} <we begin with a short demo>
+Ask the agency for [three more logos] by the end of the month, {that's greedy, I'd be happy with} <one good logo.>
+hmm I think it's better to do the exporter after the release, what do you think
+The [keynote] should take place in the main hall, {no, sorry, I was talking about the} <panel.>
+keep the [error message] under the input field {ah no i meant to say the} <hint>
+Put [my] name at the bottom of the letter, {it's better coming from the top, so let's have} <Dr. Varga's.>
+Give Rashid access to the drive, and make sure it's read only.
+Let's cut the [marketing] budget by ten percent next year, {forget I said that, I'd sooner touch the} <travel> {budget.}
+use [tailwind] {nah let's go with} <plain css> for the landing page
+cache the [user profile] for five minutes {that was the wrong thing it's the} <exchange rate> {that we cache}
+Can someone take the [visitors] to the airport on Sunday? {Um, no, I was asking about the} <equipment.>
+Reserve a table for [six] near the window, {hang on, Priyanka's bringing her partner, so we're} <seven.>
+We need two designers, and we need them before March.
+give the [sidebar] a light grey background {i don't know it looks dull let's do that for the} <footer> {instead}
+I want the minutes [on the wiki] by tomorrow evening, {hmm, nobody reads the wiki, just drop them} <in the chat.>
+The password needs at least [eight,] {hmm, security said they want} <twelve characters.>
+Show the [old prices] in the second column of the letter, {I'd rather not, let's put the} <savings> {there.}
+Put Kwame on the support shift. He said he'd rather do support than sales.
+Get [Carlos] to sign the delivery note, {oh sorry, it must be signed by} <the warehouse manager.>
+put the [tests] in a separate folder next to the source {hm no what i want there is the} <fixtures>
+Let's sell the [training] together with the licence, {hmm, it makes more sense to bundle the} <support plan.>
+[Can you translate the whole page?] {Oh, never mind, that's a lot.} <Could you just translate the title?>
+The [phone number] on our business cards is out of date, {what was I saying, I was looking at the} <address.>
+Show the file size next to each attachment, and I'd like to see the date there as well.
+ask [the agent] to review the migration before we merge {i don't trust it with sql so get} <mei ling> {to look}
+Bring the [projector] from the basement for Monday's talk, {oh, I just remembered it's broken, so I need the} <big screen.>
+Let's hire an agency. It should be one that knows healthcare.
+We can offer them [a discount] if they sign before June, {rather not, Finance would kill me, let's give them} <an extra month.>
+the export should give me [a csv file] with all the orders {hmm honestly i'd prefer} <an excel sheet>
+[Put the logo on the left.] {Ugh, no, I hate that, let's} <center the logo.>
+For the all-hands, seat the [new people] in the first row. {I said that backwards, I want the} <managers> {in the first row.}
+I want the report on Friday, no excuses.
+drop the [orders table] from the test database {oh god no i meant the} <temp table>
+Have the courier collect the [samples] from reception at noon, {excuse me, he's coming for the} <returns.>
+Ping me when [the build is done,] {I mean, I want to know when} <it's on the test server.>
+scroll to the [top] when the filter changes {well actually people want to go to the} <first result>
+Wait until the tests are green, then merge it, and I want a short note in the channel.
+Put [Noor] down as the contact for the landlord, {she's leaving in May, so I'd better give them} <Stefan.>
+open the [details] in a new tab {not the details i'm thinking of the} <pdf>
+No, I think it's better to ask her first.
+[I could come on Saturday.] {Sorry, that doesn't work after all,} <I can come on Sunday afternoon.>
+let's write the [backend] in rust first {hmm hold on better start with the} <parser>
+She said the invoice is wrong, and we need a new one by Monday.
+The meeting is about the [new office,] {well, no, she said it's about the} <parking situation.>
+pass the [user id] to the worker through the queue {no need for that just give it the} <job id>
+Sorry, I can't make it today, let's go with Thursday at two.
+The homework for chapter [four] is due on Monday, {oh, my bad, we finished that one, it's chapter} <five.>
+Dear Professor Lindqvist, I would like to ask for [more time] for my thesis, {sorry, what I really need is} <a second reader.>
+Put the date in front of the file name, I want to find things fast.
+I am writing because [my order] did not arrive yesterday, {excuse my English, I want to say} <half of my order.>
+can you put the [date] in front of the file name {i tried that and it sorts badly i want the} <project code> {there}
+The students will read [two poems] before the exam, {the plan says something else, it's} <one poem and a short story.>
+The class starts at [nine,] {oh, the new timetable, it starts at} <nine fifteen> from now on.
+Attach the price list, and Mrs. Haddad also asked for the catalogue.
+Put the group work at the [end] of tomorrow's lesson, {they're always tired by then, so I'd do it at the} <beginning.>
+explain the [code] in this file to me like i'm a beginner {oh the code is fine i need help with the} <regex>
+Tell the parents that the [trip] costs forty euros per child, {oops, the trip is free, it's the} <museum ticket> {that costs that much.}
+My teacher wants a [summary] of the book by next week, {let me check the email, right, she wants a} <review.>
+My homework is done, but I need help with the slides.
+make the [table] scroll on small screens {whoops it's the} <whole page> {that should scroll}
+I'll bring the [cake,] {my sister wants to do that, so I'll bring the} <plates.>
+Could you correct the [grammar] in my application letter? {Ah, the grammar is okay I think, please look at the} <tone.>
+Write an email to my landlord that the [heating] has been broken since Sunday. {I'm mixing things up, it's the} <hot water> {that's broken.}
+Let's meet at my office on Thursday. I'd prefer the morning.
+email the [teacher] that aisha is sick today {its the weekend haha send it to the} <coach>
+Let's practise the [past tense] for ten minutes today, {well, we did that on Tuesday, how about the} <conditional.>
+Please send me the login for the [old system.] {Ah, found it, now I need the one for the} <new system.>
+Everyone hands in the [poster] at the end of class, {I'm sorry, I'm collecting only the} <outline> {today.}
+The students read two poems, and next week they'll read a short story.
+i need [three] volunteers for saturday morning {we are only two in the kitchen so let me say} <four>
+I want to learn [French] next year at the evening school, {oh, I decided yesterday that I prefer} <Portuguese.>
+The exam will cover the [whole book] this time, {don't panic, I was wrong, she said it's just the} <last three units.>
+[Delete the branch.] {Or don't, actually.} Just close the pull request.
+Tell Oksana the samples are on the way, the brochures come next month.
+remind [me] to lock the back door tonight {i'm away tell} <oscar> {to do it}
+Ask [the teaching assistant] to check my calculation before Friday, {he never answers, so it's better to ask} <Professor Adeyemi.>
+For the science fair I need a [volcano] by Thursday evening, {you know what, everybody brings a volcano, get me a} <potato battery.>
+Rename the function to something shorter, and I'd like the file to have the same name.
+add a [test] for the empty cart {we have that one already what's missing is a} <screenshot>
+Cc [Fernando] on the reply to the supplier, {whoops, he moved to another team, so cc} <Lucía.>
+I live in [Antwerp,] {well, not really, I live in} <a village near Antwerp.>
+Attach the [price list] to the email for Mrs. Haddad, {she's already got that, please attach the} <catalogue.>
+I want to learn French next year. My brother wants to learn Portuguese.
+put the [blue] folder on the shelf by the window {oops its the} <grey> {one}
+Write to [all the applicants] that the position is filled, {careful, we're still talking to two of them, write to} <the people we rejected.>
+Reply to Tomasz that [Wednesday] works for the call, {I'm looking at the wrong week, tell him} <Thursday.>
+could you check the grammar in my letter i think the tone is okay
+turn the [list] into a table with three columns {that's not what i wanted i wanted to say turn the} <settings> {into one}
+Start the email with [Dear Sir or Madam] and then one line about who we are, {ooh, too stiff, let's say} <Hello everyone.>
+you can pay [by card] {the machine is broken today so please pay} <in cash>
+Thank them for the [dinner] last night and keep it short, {oh wait, that was the other client, thank them for the} <tour of the factory.>
+The trip is free, it's the museum that costs forty euros.
+my presentation is about [wind] energy in my country {excuse me i changed it last week it is about} <solar> {energy}
+Sign it with my [full name] at the bottom, {eh, we've known each other for years, I'd just use my} <first name.>
+Let them know the [invoice] was paid this morning, {strike that, what we paid this morning was the} <deposit.>
+Don't use a popup when somebody hits save, I'd rather have a small toast.
+we should translate the [manual] before the launch {thinking about it customers never read it i'd translate the} <website>
+[We'll refund the whole amount.] {Let me take that back, our policy says} <we'll refund half of the amount.>
+Forward [this thread] to the lawyers today, {I'd be careful with the whole thread, so just send them} <the last message.>
+Tell Oksana the [samples] are on the way, {the samples come next month, I'm talking about the} <brochures.>
+Log only the failed requests, we don't need the rest.
+show the [error code] in red at the bottom of the form {users don't care about codes show the} <reason>
+Keep [Tuesday afternoon] free for the auditors, {looking at the calendar again, they're coming on} <Wednesday morning.>
+The bug happens in [Firefox only,] {I stand corrected, I've just seen it in Edge, so it happens in} <every browser except Chrome.>
+Let's meet at [my office] for the handover, {it's a mess right now, so I'd rather do it at} <yours.>
+The plumber said between eight and ten, so I'll stay at home until he's been.
+the agent should ask before it deletes [a file] in this folder {it asks too often already so i'd say only if it's} <more than ten files>
+Block [two] hours for the code review on Friday, {that was optimistic, I'm sure we'll need} <three.>
+My flight leaves at [six] from terminal two, {hold on, I've got the ticket here, it says} <six forty.>
+remind me tonight to renew the domain and tomorrow to call the bank
+give me [five] ideas for the birthday of my boss {that's a lot to read i only want} <two>
+[Tell the agent to start over.] {Oh, it fixed itself, just} <tell the agent to continue.>
+Set the weekly sync to every [Monday] from now on, {Mondays are awful, I'd go for every} <other Tuesday.>
+The plumber will be here [between eight and ten] tomorrow, {I've just read his text, he says it'll be} <after lunch.>
+Please excuse my English, I want to say thank you for everything.
+check the [spelling] in the whole document please {word does that for me already check the} <numbers>
+Remind me [tonight] to renew the domain, {I'll be at a concert, so please remind me} <tomorrow at nine.>
+[I think we should fire the agency.] {That's too harsh, what I think is that} <we should talk to the agency first.>
+We'll pick up the keys on the [third] of March, {apologies, the agent wrote the} <fifth.>
+Keep the tests in the same folder, it should be easy to find them.
+send [karim] the link to the design {wait karim is on holiday i should send it to} <yara>
+Put the dentist on [my] calendar for the twelfth at two, {it's for Leo and I'll be travelling, so it should be on} <Karin's.>
+Can we push the [whole workshop] back by a week? {Or, hmm, it would be enough to move the} <last session.>
+I'll bring the cake and my sister wants to bring the plates.
+sort the [projects] by date in the sidebar {i take that back projects are fine by name sort the} <chats> {by date}
+The file is in the [downloads folder,] {I moved it, so look in the} <project folder.>
+Put [batteries] at the top of the shopping list for the office, {we have a whole box, what we're out of is} <toner.>
+Get Ravi to [water the plants] while I'm away, {that's Sofie's job already, he could} <feed the fish.>
+We've paid the deposit. The invoice for the rest should come in June.
+i have to finish the [essay] by sunday night {whats wrong with me the essay is done i have to finish the} <slides>
+Make [cleaning the storage room] the first task for the new guy, {that's mean, let him start with} <sorting the mail.>
+My son is in the [third,] {time flies, he's already in the} <fourth grade.>
+Assign the [printer ticket] to Goran for this sprint, {he asked for something harder, so give him the} <login bug.>
+Block two hours for the review, I'm sure we'll need them.
+write a [commit message] for these changes {the message is easy what i want is a} <changelog entry>
+Someone has to call the [bank] before noon about the transfer, {I was wrong there, they told us to call the} <accountant.>
+[Can I borrow your car on Saturday?] {Silly question, you need it,} <could you drive me to the station on Saturday?>
+Make the [title] of the card bold and a bit larger, {uh, that's loud, I'd like the} <price> {to be bold,} and leave everything else.
+Sorry for the late reply, I was away, and I'd love to join on Friday.
+use the [camera icon] for the upload button {people will think it takes a photo use the} <paperclip>
+I want you to split [this component] into smaller files, {you don't have to touch the component, I only care about} <the stylesheet.>
+the rent is [nine hundred] {i forgot the heating so it comes to} <nine eighty> a month
+Log [every request] to a file in the data folder, {that'll fill up the disk in a day, so I'd log} <only the failed requests.>
+use the paperclip icon for the upload button and the camera icon for the photo button
+on the first of the month the system sends [a reminder] to every tenant {im describing it badly it sends} <an invoice>
+Return [null] from the function when the user isn't found, {we never do that here, please give back} <an empty object.>
+When somebody hits save, show a [popup] in the middle of the screen, {popups are annoying, make that a} <small toast.>
+let's ask the [customers] what they think about the new price {we can't ask customers before the announcement lets ask the} <resellers>
+The login bug is fixed. What I need now is a test for it.
+Rename the [function] to something shorter, {what I'm really after is the} <file> {that needs a shorter name.}
+close the [window] when the download is done {dont close the window close the} <progress bar> {i mean}
+[Every test needs its own database.] {That'd be slow, I'd rather} <let all the tests share one database.>
+Call [the old endpoint] from the mobile app for now, {Jamal says that one's being shut down, so it should use} <version two.>
+Store [the full address] in the orders table, {privacy will complain, we'd better keep} <only the postal code.>
+move the meeting with the [school] to the evening {they close at four so i can only move the one with the} <bank>
+Let the tests run on [every push] from now on, {on reflection that's a waste, let's run them on} <pull requests only.>
+i would like to change my [address] in your system {i am sorry the address is good i want to change my} <phone number>
+Take the [second] example out of the readme, {I counted wrong, it should be the} <third.>
+Good morning team, a few notes for today. The [lift] is out of order until noon, {oh, hold on, the lift works again, it's the} <front door> {that's stuck.} Please use the side entrance and tell your visitors. Thanks.
+Hi Marguerite, thanks for the draft. I'd move the [conclusion] up to the first page, {well, maybe not, it'd be nicer with the} <key numbers> {up there.} The rest is great, I only fixed two typos.
+The lift works again, it's the front door that's stuck now.
+Write a function that takes [a list of names] and sorts it by last name, {let me start over, it should take} <a list of users.> Keep the old order when two names are the same.
+can we get [the intern] to test this on an old phone {she's out today let's ask} <jonas>
+We start at [eight] tomorrow, {oh, my phone says} <seven thirty.>
+Invite [Dana] too, {whoops, I always mix them up, the one I want is} <Dina.>
+Let's take the [train,] {the strike, I forgot, we'd better take the} <bus.>
+Let's show the map on the landing page, and I'd rather not show the phone number.
+Is the [projector] working? {I meant to ask whether the} <microphone> {is.}
+let's meet in the [library] after class {its closed on fridays we should go to the} <cafeteria>
+Lunch is on [Viktor] today, {he paid yesterday, so it should be on} <me.>
+Give the [second graders] more time for the reading test, {I've got the classes mixed up, the ones who need it are the} <first graders.>
+The older children have a test, so the younger ones will help with the stage.
+Let's put the [test results] in the appendix of the paper, {the reviewers will look for them, what I'd put there are the} <long tables.>
+so for homework you do exercise [five] on page ninety {i looked at it again and it's too hard do exercise} <six>
+[Print the tickets.] {Nobody prints tickets these days,} <send the tickets to my phone.>
+Please tell the driver to wait at the [north] gate until we're done, {pardon, it's the} <east> {gate this time.}
+Swap the [first and second] paragraphs of the cover letter, {ah, that's wrong, what I'd like to swap is the} <second and third.>
+Order the tiles in white, Gustavo says we should take the big ones.
+when i press enter it should send the [message] right away {that's working already what it should send is the} <file>
+The bakery delivers [thirty] rolls to the office every Friday, {I just checked the order, it says} <forty.>
+Let the [older] children help with the stage, {the older ones have a test that day, so we'll take the} <younger> {ones.}
+She's the head of [design,] {she got promoted, she's now the head of} <the whole product team.>
+Links must stay blue, and I want the headings in dark red.
+put the [chart] next to the text on slide four {the chart is too wide for that put the} <photo>
+I want the tooltip to open on [click] when you're on the settings page, {clicking is annoying, it should open on} <hover.>
+Don't show the [archived] projects in the search, {oh, those can stay, I don't want to see the} <deleted> {ones.}
+Our team will take care of the [backend] for the new portal, {you're right, we agreed on the} <frontend.>
+Is the projector working, and do we need a microphone?
+[Ask the agent to write the code and the tests.] {Too much at once, I'd say} <ask the agent to write the tests first.>
+please add my [wife] to the insurance from january {we are not married yet so i have to say my} <girlfriend>
+When the upload fails, try again [three times] before you show an error, {that's a long wait, I think it's enough to try} <once.>
+Wrap the [button] in a link so that people can open it in a new tab, {I'm an idiot, the button already is a link, wrap the} <image.>
+We need somebody who speaks Spanish. The group is from Peru.
+Add a comment above every [line] that explains what it does, {that's way too many, a comment above every} <function> {will do.}
+i think [python] is the best choice for this little tool {we don't have anyone who knows python so i think} <javascript>
+This ticket is [high] priority, {calm down, it's} <medium.>
+Could somebody from [support] join the interview with the hospital? {Sorry, that was badly put, I need somebody from} <research.>
+let's meet in the library after class it should be open until six
+Order the tiles in [white] for the kitchen upstairs, {Gustavo saw them and he says we should take} <cream.>
+change the color of the [links] to dark red {links must stay blue do that with the} <headings>
+Let's show [the map] on the landing page, {it takes ages to load, so let's show} <a photo of the office.>
+You get the wifi password from the [note on the door,] {they took it down, you get it from the} <woman at the desk.>
+Write the tests before you touch the code, I want to see them fail first.
+Email [everybody] that the server goes down at six, {that would scare people, it's enough if you tell} <the night shift.>
+the boss wants the [numbers] on her desk by five {i asked again she wants the} <signed copy>
+I put your parcel [next to the stairs] this morning, {wait, I'm thinking of the other parcel, yours is} <behind the counter.>
+You should read the [second chapter] before the seminar on Tuesday, {I looked it up, the professor wants us to read the} <introduction.>
+The intro is the best part, so cut the credits and keep the rest.
+i work as a [nurse] {in this country not yet i work as a} <care assistant> in a home for old people
+The intern can start in [June] if the contract is ready, {I just heard she has exams in June, so she'll start in} <July.>
+i sent the wrong file to [anita] yesterday {it was not anita i sent it to} <anika>
+I need the agent to write [the tests] before it touches the code, {let me think, I want it to write} <a plan> {first.}
+My colleague Jean-Luc will pick you up, he just told me he has a new car.
+Replace the [icons] with the new ones from the design file, {oh, the icons are done, it's the} <fonts> {that are still missing.}
+give each team [twenty] minutes to present {we have nine teams that won't work give them} <ten>
+I'd like to apply for the position of [team lead,] {that's the old ad, excuse me, it should be} <project manager.>
+Please make the [headline] shorter so that it fits on a phone, {the headline fits if I turn it, what doesn't fit is the} <menu.>
+Put the wine in the fridge and the juice on the table, and I need two more glasses.
+My colleague [Jean-Luc] will pick you up from the station, {he just told me his car broke down, so it'll be} <Océane.>
+store the [photos] on the phone and not in the cloud {photos are way too big it's the} <notes> {i want on the phone}
+The form should ask for the [date of birth] right at the start, {legally we can't ask that, so let it ask for the} <age group.>
+[Can we have the meeting tomorrow?] {Tomorrow's full, I see it now, so} <can we have the meeting on Monday?>
+you did most of the work so your name should be first
+Put [two] chairs in the meeting room for the photo, {they're five people, what was I thinking, we need} <five.>
+the bus to the airport leaves from platform [two] every half hour {they changed it it goes from platform} <nine>
+I'd paint the [ceiling] before the new floor goes in, {oh shoot, I said ceiling, I'd paint the} <walls.>
+For the newsletter, take the photo of the [harbour] for the top, {the harbour one is blurry, I'd go for the one of the} <old town.>
+There should be a timer next to the question. What I also want is a progress bar at the top.
+the build takes [two minutes] {i was reading the wrong line it takes} <six minutes>
+Let me know by [Thursday] if the price is okay for you, {oh, Thursday's the deadline for the printer, so I'd need to know by} <Wednesday.>
+take the [apostrophe] out of the file name {apostrophes are fine on linux it's the} <colon> {that breaks it}
+Add [Zeynep's] comments to the final version of the paper, {I've got nothing from Zeynep yet, the comments are} <Haruto's.>
+We can't ask for the date of birth, so let's ask for the age group.
+There should be a [timer] next to the question in the quiz, {timers stress people, I'd rather see a} <progress bar.>
+Add a [checkbox,] {there are three options, so it needs to be a} <dropdown,> and save the choice for next time.
+We ordered the [large] boxes for the move, {I'm reading the invoice now and it says} <medium.>
+write [a long email] to the team about the new rules {long emails don't get read i'd write} <three short points>
+Tell Dad that we land at ten, Mum is asleep by then.
+The guide told us to wait inside the [church] until the rain stops, {I misheard him, he said the} <café.>
+Let the script read the password from [the config file] when it starts, {that's a security hole, it must come from} <an environment variable.>
+open the file and look for the word [invoice] in the first ten lines {it's german so look for} <rechnung>
+[We should tell the customer today.] {It's Sunday there, so I think} <we should tell the customer on Monday.>
+Our French teacher gave us ten words for tomorrow and twenty for Monday.
+Set the font of the [code blocks] to sixteen pixels, {code should stay small, I meant to say that about the} <paragraphs.>
+we need somebody who speaks [spanish] at the front desk {the group is from brazil so what we need is} <portuguese>
+Have a look at the [login page] before you go home, please, {Nuria did that already, the one that needs a look is the} <checkout.>
+Tell [Mum] that we land at ten, {she's asleep by then, it makes more sense to text} <Dad.>
+The slides are ready. I think it should take about ten minutes.
+let the [left] column scroll and keep the rest fixed {i always confuse them it has to be the} <right> {one}
+Our French teacher gave us [ten] words to learn for tomorrow, {Paul says I've missed a page, it's} <twenty.>
+I'm allergic to [nuts,] {I don't know the exact word, let me see, I'm allergic to} <peanuts.>
+The slides need our [address] on the last page, {nobody writes letters, just put our} <website.>
+I looked it up, the introduction is forty pages long, and I want to read it before Tuesday.
+can you turn the [music] down during the exam {there is no music i think its the} <fan>
+Make sure the [customers] get the email before the press does, {customers can wait, the ones who must know first are the} <employees.>
+we'll have the party at [our place] on the twentieth {it's too small for thirty people we'd better do it at} <the boat club>
+Write down that [Sergio] broke the window, {I'm being unfair, what the kids say is that it was} <the wind.>
+take the train it's faster and i'd rather not drive in the snow
+[Set up a call with all five suppliers.] {That'd take all day, I'd be happier if you} <send all five suppliers a short questionnaire.>
+Put the [wine] in the fridge before the guests arrive, {it's red, silly me, put the} <juice> {in.}
+the invoice should go out on the [first] of every month {accounting needs two days so they want it on the} <third>
+Let's order the [printed] version of the handbook for the whole department, {paper is so last century, let's get the} <digital> {one.}
+I always mix them up, which one is Dana and which one is Dina?
+cut the [intro] from the video before you upload it {the intro is the best part cut the} <credits>
+the package is for apartment [twelve] i think {let me read the label it's for apartment} <twenty one>
+Her birthday is on the [ninth,] {I'm terrible with dates, her sister's is on the ninth, hers is on the} <nineteenth.>
+we have to cancel the [trip] because of the storm {that's not true the trip is on we just have to cancel the} <boat tour>
+The printer needs toner, we have a whole box of paper.
+put [my] name first on the list of authors {you did most of the work it should be} <your> {name}
+I was wrong about the invoice, please tell them we're sorry.
+Let me start over with a clean branch, this one is a mess.
+We could start with the [mobile app] in the spring, {actually, I think we should do the} <website> {first.}
+Show the [total] at the bottom of the cart, {wait, actually, I want the} <delivery date> {there.}
+Make the sidebar narrower, and I think we should make the font a bit smaller too.
+Hide the [sidebar] on small screens, {hmm, wait, I think we should hide the} <toolbar.>
+the [icons] feel too heavy next to the text {wait i think it's the} <lines> {that are too heavy}
+Use a [carousel] for the customer quotes, {or, you know, let's just do a} <simple grid.>
+Let's go with dark [green,] {hmm, actually, I think I want dark} <blue.>
+I want a spinner while the data is loading. I also want a message when it takes longer than ten seconds.
+I want [round] corners on all the pictures, {actually, no, it looks nicer with} <sharp> {ones.}
+Fill the background with [light blue] on every page, {hmm, let me see, I think I want} <off white.>
+i want the [price] to be the first thing people see {wait no i want the} <free trial> {to be first}
+Put a shadow under the [cards] on the home page, {sorry, I want it under the} <buttons.>
+Hide the toolbar on small screens, I think it takes too much space.
+Space out the [rows] a little more, {the rows are okay, actually, I'd like more room between the} <columns.>
+I don't like the [red] in the second draft, it's too loud. {Sorry, I mean I don't like the} <orange.>
+Ship it on [Thursday,] {wait, I think it's better to ship it on} <Monday.>
+take the [picture] from the old site for now {actually i think we should only take the} <text>
+Set the headline in [capital] letters across the whole page, {I've tried it and it shouts, so please use} <normal> {letters.}
+i want the price at the top and the free trial button right under it
+Let the [logo] move a little when the page loads, {actually leave the logo alone, I want the} <arrow> {to move.}
+the menu should open from the [left] when you swipe {hmm i think the} <right> {is better}
+Could we try a [serif font] for the long articles? {Um, what I'd really like to try is a} <bigger line height.>
+i want [tabs] {no sorry i want} <a dropdown>
+Check if the database is running. I think you have to start it by hand.
+add a [spinner] while the data is loading {no wait i want a} <skeleton>
+let's do [three blog posts] about the launch {honestly i think we should make} <one good video>
+Give the agent access to the [whole repo] for this job, {on the other hand, I think it only needs the} <docs folder.>
+[Refactor the whole module.] {Actually, I'd rather you} <fix the bug first.>
+Ask the agent to fix the [warnings] in the build, {wait, I think I want it to fix the} <failing test> {first.}
+Let's write a blog post about the launch, and maybe we should do a video later.
+check if the [server] is running before you start {or wait i think you have to check the} <database>
+Run the migration on [production] tonight, {whoa, no, I want it on} <staging.>
+use the [big] model for the summaries {hmm it's expensive let's try the} <small> {one first}
+Put the keys in the [readme] so that everybody finds them, {that's a terrible idea, they should go into the} <password manager.>
+Actually I want the agent to read the docs before it writes any code.
+Let's deploy on [Friday] after the last meeting, {what am I saying, nobody deploys on Fridays, let's do it on} <Monday.>
+Write [the docs] for this module today, {hmm, I think I'd rather have} <a short example.>
+The title should be [Getting started,] {hmm, I think it should be} <First steps.>
+Make the function return a [string] in every case, {wait, it'd be cleaner if it returned a} <result object.>
+Give the agent access to the docs folder, it only needs that one.
+Sort the imports by [length] in every file, {ha, sorry, nobody does that, I want them by} <name.>
+put the meeting notes in the [shared folder] after every call {actually i want them in the} <channel>
+The script should print the [error] and then stop, {actually I'd like it to print the} <line number.>
+Save the results as [JSON] in the output folder, {hmm, it's for Excel, so I think it should be} <CSV.>
+the button says submit and i think that sounds a bit like school
+we should talk to the [designer] {wait i think we should talk to the} <customer>
+Keep a copy of the [old config] in case something breaks, {sorry, I was thinking about the} <database.>
+make the [left] half of the screen darker {wait sorry i think it should be the} <right> {half}
+Don't change the [API] in this pull request, {I mean, you can change the API, but please don't touch the} <tests.>
+Save the results as CSV, I want to open them in Excel.
+Explain [every step] before you run anything, {that would drive me mad, just explain} <the dangerous steps.>
+Build the [login screen] with the new components, {actually, wait, let's try them on the} <settings page> {first.}
+[Give every user a free month.] {Sorry, that's too generous, let's} <give every user ten percent off.>
+Name the variable [data] in all three functions, {ugh, that says nothing, I'd call it} <rows.>
+Cedric has the key to the storage room, I think Nia has one too.
+ask [mr okafor] if we can use the gym on sunday {no i think we have to ask} <the principal>
+The error says the file is missing in the [build] folder on the server, {let me read that again, it says the} <cache> {folder.}
+Open an issue for the [slow search] and assign it to me, {oh wait, there already is one, I need an issue for the} <broken export.>
+The exam is in room [twelve,] {hold on, I think it's in room} <twenty.>
+I think we should hire a writer. We need somebody who can explain things simply.
+Let me see [every change] before you commit, {hmm, that's too much, I only want to see} <the big changes.>
+buy [two] bottles of water for the trip {hmm i think we need} <six>
+Translate the interface into [Dutch] for the trial next week, {sorry, the trial's in Antwerp but the customer wants} <French.>
+The button should say [Submit] in the last step, {hmm, that sounds like school, I think it should say} <Send order.>
+We sold six hundred tickets in the first week, and we should sell the same again in the second.
+Ask [Nia] for the key to the storage room, {wait, I think} <Cedric> {has it.}
+For lunch I'd like the [soup,] {oh, actually, I'll have the} <salad.>
+we start the lesson with a [song] and then we read {actually i prefer to start with a} <game>
+Let's paint the meeting room [yellow] before the visitors come, {actually I think we should go for} <a warm white.>
+Run it on staging first. When it works, I want it on production the same day.
+Put the [training] on the agenda for next week, {hmm, wait, I think we need to talk about the} <budget> {first.}
+bring your [passport] to the appointment on monday {sorry i think you need your} <residence card> {for that}
+Give the new people a [tour of the building] on their first day, {well, they know the building, give them a} <proper lunch.>
+My name is spelled with a [K,] {sorry, that's my brother, mine is with a} <C.>
+i would like to do my internship in a hospital my sister wants to work in a school
+The cleaning company comes [every evening] from March on, {hold on, the new contract says} <twice a week.>
+We should thank the [volunteers] in the opening speech, {oh, they get a dinner already, I'd like to thank the} <sponsors.>
+i want to do my internship in a [hospital] next summer {actually i think i would like to do it in a} <school>
+I'd call the project [Phoenix] in all the documents, {every second project is called Phoenix, let's call it} <Heron.>
+The doors come on Tuesday, the windows on Thursday, and somebody should be there from seven.
+Let's ask for [ten] thousand in the first round, {wait, I think we can ask for} <fifteen.>
+[I think the agent should ask me first.] {Hmm, that gets boring, I think} <the agent should just do it and tell me after.>
+tell the agent to use [yarn] in this project {no wait we should use} <pnpm> {here}
+Don't tell [Renata] about the party yet, {oh, Renata's organizing it, I mean don't tell} <Ulrich.>
+Don't touch the API in this pull request, I want to look at it with Nuria.
+Have [the lawyer] read the contract before we sign, {she costs a fortune, let's just have} <Imran> {read it.}
+the [first] tab should be open when the page loads {or you know what i think the} <last used> {one is better}
+Use [var,] {whoa, what year is it, use} <const> everywhere.
+put a [border] around the selected image {hmm i think a} <glow> {looks better}
+the settings page is done we should try the new components on the login screen next
+add the [company name] to the top of the invoice {wait it's there already i need the} <tax number> {at the top}
+let people log in with their [phone number] from now on {actually i think it should be their} <email>
+The plane leaves from gate [B7,] {wait, the screen has changed, it's now gate} <C2.>
+we can practice the [dialogue] in pairs {sorry i think first we practice the} <new words>
+Hmm, I think it looks better with sharp corners, but let's ask the others.
+print the [poster] in color for the open day {wait i only want the} <map> {in color}
+in the meeting i will speak about the [sales] of last year {sorry my english i must speak about the} <costs>
+the agent should send me [an email] when it's finished {hmm actually i'd prefer} <a text message>
+[We'll need a second server.] {Actually, I don't think so, I think} <we'll need a bigger disk.>
+I'd like the soup, and could I have some bread with it?
+we have to hand in the [lab report] before the holidays {no that's after the holidays what's due is the} <reading log>
+Hi Lorenzo, quick update from the site. The [windows] are coming on Tuesday, {wait, I've got the delivery note here, it's the} <doors> {on Tuesday.} Somebody has to be there from seven. If you can't make it, tell Kemal, he lives around the corner.
+For the trip to Kraków we need a few volunteers. Ms. Baptiste takes care of the [tickets] for the group, {sorry, I think she offered to do the} <snacks.> I'll collect the money by the end of the month.
+Explain what you changed, I don't want to read the whole diff.
+I've looked at the new screens. They're good. I'd move the [search field] into the header, {hmm, wait, I think I'd rather have the} <account menu> {up there,} and the rest can stay as it is. Let me know when I can show it to Adaeze.
+Please build a small page for the job ads. Each ad has a title, a place, and a short text. Show the [salary] next to the title, {actually, salaries aren't public, so I think we should show the} <start date> {there.} And don't forget a link for questions.
+The deposit is [two hundred,] {let me look it up, the contract says} <two fifty.>
+Dear Mrs. Nowak, thank you for your message. We can offer you an appointment on [Monday] at half past two, {I'm sorry, I'm looking at last week, it has to be} <Wednesday.> Please bring your insurance card.
+It's better to talk to the customer first, I think, and then to the designer.
+ok so the plan for the agent is like this first it reads the [tickets] from the last month {hmm actually i think it should read the} <chats> then it makes a list of the ten most common questions and then it writes an answer for each of them
+My homework plan for the weekend. On Saturday I do [maths] with Ibrahim, {wait, he's good at languages, I should do} <French> {with him.} On Sunday I finish the poster and pack my bag.
+Let's have a look at the numbers. We sold [four hundred] tickets in the first week, {sorry, I skipped a line, we sold} <six hundred,> and that's without the school groups.
+I never deploy on Fridays. We should do it on Monday after the standup.
+[Jana] is giving the talk about water on the second day of the conference, {oh, the program's changed, it's} <Abdou> {now.}
+We'll [repaint] the old bikes for the school fair, {that's too much work, we'll just} <clean> {them.}
+Jana is giving the talk on the second day, and Abdou wants to do the workshop after that.
+I [called] the landlord about the heating this morning, {well, to be exact, I} <emailed> {him.}
+Could you [scan] the signed pages and put them in the case file? {Or, actually, it's quicker if you} <photograph> {them.}
+i always [forget] the passwords for the old systems {no i dont forget them i} <mix up> {them}
+He was late because of the [train] yesterday, {let me get this right, he told me it was because of the} <dentist.>
+The app is for [students,] {well, when I think about it, it's for} <anyone who learns a language.>
+Please scan the signed pages, and send me the photos from the party too.
+The meeting was [really useful] for everybody from the north office, {well, let's be honest, it was} <far too long.>
+can you [close] the window behind you please {oh its hot can you} <open> {it}
+My manager [approved] the extra week for the audit, {oh no, I read it too fast, she} <refused> {it.}
+We need to [rewrite] the introduction before it goes to the editor, {it's good, actually, we just need to} <shorten> {it.}
+The meeting was useful, but it was far too long.
+The old server should be [switched off] by the end of June, {hang on, somebody still uses it, so it should be} <moved.>
+my daughter has [piano] on wednesdays after school {oh this year its} <judo>
+[Delete] the duplicate contacts in the list, {careful, don't delete anything, I only want you to} <mark> {them.}
+[Merge both branches.] {Wait, don't, I'd first} <rebase the small branch.>
+I emailed the landlord this morning, and I want to call him again tomorrow.
+Let's [postpone] the workshop on interviews, {hmm, if I think about who's coming, we'd better} <cancel> {it.}
+put [salt] on the list for the shared kitchen {theres salt in the drawer we need} <sugar>
+I would like to [cancel] my appointment for tomorrow morning, {sorry, wrong word, I would like to} <move> {it.}
+The agent may [edit] the files in the config folder, {wait, I only want it to} <read> {them.}
+Don't delete anything, I only want you to mark the duplicates.
+You have to [press] the green button for three seconds, {I explained it wrong, you have to} <hold> {it.}
+the agent should [delete] the old logs every night {better not it should} <compress> {them}
+Please [print] the photos from the summer party for the wall, {actually, I'd like to see them first, so please} <send me> {them.}
+The students will [write] a short dialogue in the second half, {they're tired by then, so I'd let them} <act out> {one.}
+can you open the window its hot and could you close the door too
+we take the [stairs] {my knee says hello so we take the} <lift>
+Let's meet [in the lobby] at quarter to nine, {the lobby's full of boxes, so let's meet} <by the lifts.>
+we [won] the second game by three points {sorry i got excited we} <lost> {it}
+I'd be happy to help with the [translation] next week, {oh, Chiara's got that, I'd rather help with the} <proofreading.>
+She speaks decent Arabic, and she'd like to learn some Farsi as well.
+The prize goes to the team with the [most] points after five rounds, {we play it the other way around, it goes to the one with the} <fewest> {points.}
+for the poster we use a [photo] of the whole class {some parents said no so we use a} <drawing>
+She speaks [fluent] Arabic after a year in Amman, {well, fluent is a big word, I'd say she speaks} <decent> {Arabic.}
+[The customer is angry about the price.] {I've read the mail again,} <the customer is angry about the delay.>
+We lost the second game by three points. We should win the next one.
+It's a [small] change to the checkout, {who am I fooling, it's a} <big> {one.}
+i have two [sisters] in the same city {i always say it wrong i have two} <cousins>
+Put the heater on [high] in the waiting room until the patients arrive, {it smells when it's on high, so put it on} <medium.>
+Our office in [Warsaw] has a free desk from April on, {oops, the one with the free desk is} <Gdańsk.>
+The sync runs every five minutes, and I want the backup to run every night.
+The doctor said I should rest for [two weeks] after the operation, {I've got the paper here, and it says} <ten days.>
+the [red] line in the chart is last year {let me look again last year is the} <dotted> {one}
+Let's send the parents a [letter] about the new lunch times, {nobody opens letters, I'd send them a} <message in the app.>
+Our stand is in hall [four,] {let me look at the badge, it says hall} <six,> right next to the café.
+We need three rooms for the fourth. Paolo and Enzo are fine with sharing.
+Each row needs [an edit button] on the right side, {hmm, I think people would rather have} <a small menu.>
+let's call the function [get data] in the new file {thats so vague lets call it} <load invoices>
+The app should remember the [last search] when you come back, {users found that creepy, it should only remember the} <language.>
+Take the colors from the [old theme] for the dark version, {wait, those are wrong as well, take them from the} <brand guide.>
+The old server is switched off. Somebody still uses the address, so we should keep it.
+[Could you send me the slides?] {Found them, never mind, but} <could you send me the recording?>
+The sync runs every [five] minutes in the background, {ah, according to the code it's every} <fifteen.>
+send the invoice by [post] to the address on file {they want everything digital now so send it by} <email>
+Use the same spinner on [every page] of the admin area, {meh, I only need it on} <the report page.>
+breakfast is included and parking is ten euros a day
+Group the messages by [person] in the left column, {after playing with it for a while I'd group them by} <day.>
+Allow uploads of up to [ten] megabytes in the free plan, {the designers will scream, let's allow} <twenty five.>
+i have to take the [blue] pills before breakfast {wait the blue ones are for the evening its the} <white> {ones}
+Write the error message in [plain English] for the end users, {they're all in Porto, so it should be in} <Portuguese.>
+Could we meet next week? The week after I'm in Oslo.
+I'll write the tests [tonight,] {I'm too tired, let me do it} <first thing tomorrow.>
+When the list is empty, show [an illustration] in the middle, {we've got no budget for drawings, just show} <a short text.>
+tell grandma we come by [car] on sunday {the car is at the garage so we come by} <train>
+After the payment, send the customer to the [home page] right away, {it'd be kinder to send them to the} <order overview.>
+i have two sisters and i think you have met one of them
+Put the version number in the [footer] of the start screen, {support needs it faster than that, so I'd like it in the} <title bar.>
+the field should accept [letters] and nothing else {oh it's for phone numbers so it should accept} <digits>
+Let the user undo the last [step] with one key, {one step is nothing, let them undo the last} <ten steps.>
+[Remove the login.] {That sounds dramatic, I just want you to} <remove the link to the login.>
+Send it by email. They want everything digital now.
+We charge for each [export] in the cheap plan, {Legal didn't like that, so now we charge for each} <user.>
+we can do the demo on [my] laptop in the big room {my battery is dead we do it on} <silvias>
+The search should ignore [capital letters] in the product names, {it does that already, I mean it should ignore} <accents.>
+Let's store the times in [local time] in the database, {I'll regret that, let's do} <UTC.>
+The heater smells when it's on high, so we keep it on medium.
+turn off the [notifications] during the test please {not the notifications they need those turn off the} <wifi>
+Tell Mr. Fitzgerald that we've [accepted] the offer from last week, {oh, Legal will kill me, tell him that we've} <received> {it.}
+The new colleague comes from [Estonia,] {she's told me twice and I still get it wrong, she comes from} <Latvia.>
+Can we meet [next week] to talk about the lease? {I'm so behind, it'd be better} <the week after.>
+I'll write the tests tonight, and tomorrow I want to look at the docs.
+i understood [everything] in the lecture today {haha no i understood} <the first half>
+We'd need your answer by the [fifteenth] because of the printer, {my colleague is shaking her head, so it's the} <twelfth.>
+Put me [in the front row] if there's still a seat, {my back, I forgot, I need to sit} <on the aisle.>
+[We should translate everything into Spanish.] {That's a huge job, so for now} <we should translate the menu into Spanish.>
+They want a meeting. I think what they really want is an apology.
+in our language we write the [first name] at the beginning {oh my god i explain it wrong we write the} <family name>
+I'm free on [Monday morning] for a short call, {oh, I've double booked myself, I'm free on} <Tuesday after four.>
+Let's give every speaker a [bottle of wine] at the end, {some of them don't drink, so I'd give them a} <good book.>
+they want to meet on the [second] {gosh i can't read my own writing they want to meet on the} <seventh>
+Everybody calls me Sasha, Alexander is only in my passport.
+The reception starts at [six] in the garden, {Marisol just corrected me, it starts at} <half past six.>
+make the buttons [bigger] on the phone version {they are big enough make them} <rounder>
+We'd like to invite [the whole class] to the opening, {there's not enough room, I'm afraid, so we can only invite} <ten students.>
+[Let the agent choose the library.] {I've been burned by that before,} <ask me before you choose a library.>
+my daughter has piano on wednesdays and this year she wants to try judo on fridays
+Tell the hotel that we need [three] rooms for the night of the fourth, {Paolo and Enzo are fine with sharing, so we need} <two.>
+start with the [hard part] when you build this {hmm the agent needs context id start with the} <data model>
+Ask them if [breakfast] is included in that price, {breakfast always is, ask them if} <parking> {is.}
+Please call me [Alexander,] {that's only in my passport, everybody calls me} <Sasha.>
+Please let the agent read the config, and tell it to ask me before it changes anything.
+we sell [three] kinds of bread on saturdays {ah since last week it's} <four>
+reserve the [gym] for the parents evening {sofia says its too cold in there reserve the} <music room>
+[Is the test on Monday?] {Dumb question, it says so in the chat, but} <is the test on the whole chapter?>
+you will find the key [under the mat] when you arrive {everybody looks there so we put it} <in the mailbox>
+Our stand is in hall six, it's right next to the café, you can't miss it.
+let's use version [three] of the api everywhere {they pulled it yesterday so lets use version} <two>
+We'll need [forty,] {the caretaker says that won't fit, so} <thirty chairs> and a small table.
+the workshop is for [beginners] in both offices {how do i say it it's more for} <curious people>

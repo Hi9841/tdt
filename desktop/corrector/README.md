@@ -19,13 +19,13 @@ Inference in `src/kernel.rs` packs weights into `[N/16][K/4][16][4]` panels and 
 
 ## Threshold and accuracy
 
-TDT applies a correction only when the lowest probability among non-`Keep` marks is at least `0.98` (`desktop/src/stt/corrections.rs`). A missed correction costs little; a wrong one loses what the user said.
+TDT applies a correction only when the lowest probability among non-`Keep` marks is at least `0.995` (`desktop/src/stt/corrections.rs`). A missed correction costs little; a wrong one loses what the user said.
 
 | Set | Exact fix | Harmed | False positive |
 |---|---|---|---|
-| Locked `people.txt` (300 corrections + 300 plain) | 52.0% | 4.7% | 0.33% (1/300) |
-| Locked `adversarial.txt` (250 hard + 250 traps) | 38.4% | 4.4% | 5.20% (13/250) |
-| Unseen real sentences (5,000, Taskmaster/Common Voice) | — | — | 0.040% (2/5,000) |
+| Locked `people.txt` (300 corrections + 300 plain) | 56.7% | 4.3% | 0.33% (1/300) |
+| Locked `adversarial.txt` (250 hard + 250 traps) | 46.4% | 4.8% | 3.60% (9/250) |
+| Unseen real sentences (182,335, Taskmaster/Common Voice) | — | — | 0.0176% (32/182,335; mostly real corrections) |
 | Owner's saved takes (162) | — | — | 0.000% (0/162) |
 
 On an AMD Ryzen 9 7950X3D (8 threads, AVX-512VNNI, steady-state `corrector-check time`): 17 tokens `0.45 ms` p50, 36 tokens `0.67 ms` p50, 74 tokens `1.20 ms` p50, 147 tokens `2.70 ms` p50.

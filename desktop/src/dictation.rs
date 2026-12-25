@@ -1033,3 +1033,27 @@ fn log_delivery(
         take.text.chars().count()
     ));
 }
+
+#[cfg(test)]
+mod tests {
+    use voice_stt_desktop::stt::corrections;
+
+    #[test]
+    fn bundled_corrector_handles_chained_and_plain_dictation() {
+        assert_eq!(
+            corrections::fix(
+                "I wanna eat tacos for dinner. No, I wanna eat pizza. No, actually I wanna eat some Jewish food."
+            )
+            .as_deref(),
+            Some("I wanna eat some Jewish food for dinner.")
+        );
+        assert_eq!(
+            corrections::fix("Send it to Bob. Scratch that. Call Alice.").as_deref(),
+            Some("Call Alice.")
+        );
+        assert_eq!(
+            corrections::fix("I wanna eat tacos for dinner. No, I don't like pizza at all."),
+            None
+        );
+    }
+}

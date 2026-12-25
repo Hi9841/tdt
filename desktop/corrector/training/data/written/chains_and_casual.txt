@@ -1,0 +1,212 @@
+I wanna eat [tacos] for dinner. {No, I wanna eat} [pizza.] {No, actually I wanna eat} <some Thai food.>
+I wanna eat [sushi] for lunch. {No, I wanna eat} [ramen.] {Actually, no, I wanna eat} <a big Mediterranean salad.>
+I wanna get [coffee] on the way. {No, I wanna get} [tea.] {Wait no, I wanna get} <an iced matcha latte.>
+I wanna grab [burgers] tonight. {No, I wanna grab} [pasta.] {No, actually I wanna grab} <some Indian takeout.>
+I wanna order [Chinese] for the team. {Wait, no, I wanna order} [sandwiches.] {Actually, I wanna order} <fresh wood fired pizza.>
+I want to eat [tacos] for dinner. {No, I want to eat} [wings.] {No, actually I want to eat} <some homemade chicken soup.>
+I want to watch [a comedy] tonight. {No, I want to watch} [a thriller.] {No, actually I want to watch} <a short nature documentary.>
+I wanna buy [a blue shirt] tomorrow. {No, I wanna buy} [a jacket.] {Actually no, I wanna buy} <two pairs of running shoes.>
+I wanna play [chess] after work. {No, I wanna play} [soccer.] {No, actually I wanna play} <some quick pickup basketball.>
+I wanna visit [Rome] in May. {No, I wanna visit} [Madrid.] {Wait, no, I wanna visit} <the south of Portugal.>
+Let's meet on [Monday] morning. {No, let's meet on} [Tuesday.] {No, actually let's meet on} <next Wednesday afternoon.>
+Let's go to [the beach] on Sunday. {No, let's go to} [the park.] {Actually, let's go to} <that new science museum.>
+We should book [the Hilton] near the station. {No, we should book} [the Hyatt.] {No, actually we should book} <a small boutique hotel downtown.>
+I'm gonna call [David] after lunch. {No, I'm gonna call} [Sarah.] {No, actually I'm gonna call} <the main support desk.>
+I'm gonna drive to [Austin] on Friday. {Wait, no, I'm gonna drive to} [Dallas.] {Actually, I'm gonna drive to} <my sister's place in Houston.>
+We're gonna ship [Android] first. {No, we're gonna ship} [Linux.] {No, actually we're gonna ship} <the Windows desktop installer.>
+I gotta send [the invoice] before noon. {No, I gotta send} [the draft.] {Actually, no, I gotta send} <the signed final contract.>
+Can you bring [chips] to the party? {No, bring} [soda.] {No, actually bring} <a couple of cold drinks.>
+Put [the lamp] in the corner. {No, put} [the chair.] {No, actually put} <that tall wooden bookshelf.>
+Let's paint the bedroom [blue.] {No, let's paint it} [green.] {No, actually let's paint it} <a warm off white.>
+I wanna eat [pizza] for lunch, {wait no, I want} <tacos.>
+I wanna eat [pasta] for dinner, {wait, no, I want} <some grilled salmon.>
+I wanna get [a sandwich] right now, {no wait, I want} <a hot bowl of ramen.>
+I wanna go to [the gym] after work, {wait no, I want to go to} <the grocery store.>
+I wanna talk to [Mark] about the bug, {no wait, I want} <Elena.>
+I wanna use [Postgres] for this service, {wait no, I want} <SQLite.>
+I wanna test [the login] first, {actually no, I want to test} <the payment checkout flow.>
+I wanna run [five miles] today, {wait no, I want} <three.>
+I'm gonna buy [a laptop] this week, {no wait, I'm going to buy} <a new ultrawide monitor.>
+I'm gonna leave at [six] tonight, {wait no, I'm going to leave at} <seven thirty.>
+I'm gonna check [the server] first, {no wait, I'm going to check} <the local cache logs.>
+I'm gonna fly to [Boston] on Monday, {wait no, I'm going to fly to} <Chicago.>
+I gotta finish [the slides] tonight, {wait no, I have to finish} <the quarterly budget report.>
+I gotta call [the bank] before five, {no wait, I have to call} <my insurance agent.>
+I gotta pick up [milk] on the way home, {actually no, I have to pick up} <some fresh bread and eggs.>
+I wanna eat [tacos] for dinner. {No, I wanna eat} <some Mediterranean food.>
+I wanna eat [a burger] for lunch. {No, actually I wanna eat} <a warm bowl of pho.>
+I wanna order [fries] with that. {Wait, no, I wanna order} <a side of roasted vegetables.>
+I wanna book [a flight] for Friday. {No, actually I wanna book} <an early morning express train.>
+I wanna try [the cake] for dessert. {No, I wanna try} <some fresh berry gelato.>
+I want [tacos] for dinner. {No, I want} <some Japanese curry rice.>
+I want [coffee] right now. {Actually no, I want} <a tall glass of cold water.>
+I want [a sedan] for the rental. {No, wait, I want} <a roomy four door SUV.>
+Let's order [pizza] for the meeting. {No, let's order} <some fresh Lebanese wraps.>
+Let's meet at [two] tomorrow. {No, actually let's meet at} <half past four in the afternoon.>
+Let's go to [Target] after lunch. {No, wait, let's go to} <the farmer's market downtown.>
+Let's pick [red] for the cover. {No, actually let's pick} <a deep navy blue.>
+Send [a note] to Rachel today. {No, send} <the full weekly status summary.>
+Grab [an apple] from the kitchen. {No, actually grab} <a handful of roasted almonds.>
+We need [a chair] in the hallway. {No, we need} <a small wooden storage bench.>
+I wanna eat [some spicy Thai food] for dinner. {No, I wanna eat} <pizza.>
+I wanna buy [a big wooden dining table] next month. {No, actually I wanna buy} <chairs.>
+Let's meet at [that quiet little coffee shop downtown] tomorrow. {No, let's meet at} <home.>
+I'm gonna read [that long science fiction trilogy] on vacation. {No, I'm gonna read} <essays.>
+We should hire [two senior backend engineers] this quarter. {Wait, no, we should hire} <one.>
+Order [a large pepperoni and mushroom pizza] for us. {Actually no, order} <sushi.>
+Bring [the heavy black rolling suitcase] upstairs. {No, bring} <backpacks.>
+Let's schedule [a ninety minute architecture review] on Thursday. {No, let's schedule} <standup.>
+[Send it to Bob.] {Scratch that.} Call Alice.
+[Send the report to David.] {Scratch that.} Email Maya instead.
+[Book the flight for Tuesday.] {Scratch that.} Drive down on Wednesday morning.
+[Deploy the backend right now.] {Scratch that.} Run the integration suite first.
+[Cancel the Friday demo.] {Scratch that.} Move it to Monday at ten.
+[Delete the staging database.] {Scratch that.} Just clear the test cache.
+[Tell Tom we are ready.] {Scratch that.} Ask him for two more days.
+[Buy milk and eggs.] {Scratch that.} We are eating out tonight.
+[Meet me at the lobby.] {Scratch that.} Come straight up to the fourth floor.
+[Order twenty boxes.] {Scratch that.} Wait until the vendor confirms the price.
+[Turn left at the bridge.] {Never mind.} Stay on the highway until exit nine.
+[Push the branch to main.] {Wait, scratch that.} Open a draft pull request first.
+[Ping Sarah on Slack.] {Forget that.} I will walk over to her desk.
+[Write the query in SQL.] {Actually, scratch that.} Use the existing helper function.
+[Start the timer for ten minutes.] {No, scratch that.} Let's take a quick break first.
+[I'm going to call the landlord today.] {Scratch that.} Let's send a written notice instead.
+[Let's eat at the diner.] {Actually, forget that.} I can cook pasta at home.
+[Add a new button to the top bar.] {No, never mind.} Put it inside the settings menu.
+[Schedule the interview for noon.] {Wait, never mind.} Check with recruiting first.
+[Rename the folder to archive.] {Scratch that.} Leave the path as it is.
+[We should rewrite the whole parser.] {Scratch that.} Fix the one edge case and ship.
+[Ask Leo to review the PR.] {No, scratch that.} Assign it to Priya.
+[Copy the logs to my desktop.] {Forget that.} Attach them to the ticket directly.
+[Take the bus to the airport.] {Actually, scratch that.} Let's split a cab.
+[Pick up the dry cleaning at three.] {Never mind.} They close early on Wednesdays.
+[Let's order tacos tonight.] {No,} [let's order pizza.] {No, actually,} I'll just cook some pasta at home.
+[Let's go to the movies tonight.] {No,} [let's go bowling.] {Actually, no,} let's stay in and play board games.
+[Call Mark at five.] {No,} [call Ben at five.] {Wait no,} send them both a group message.
+[We'll fly out on Thursday.] {No,} [we'll fly out on Friday.] {Actually,} we'll take the Saturday morning train.
+[Paint the fence white.] {No,} [paint it dark gray.] {Actually, forget it,} leave the wood natural.
+Let's meet on [Monday,] {no} [Tuesday,] {no actually} <Wednesday.>
+Let's meet on [Monday,] {no,} [Tuesday,] {no wait,} <Thursday> at 3 PM.
+The call is at [nine,] {no} [ten,] {no actually} <eleven> tomorrow.
+Send [five] copies, {no} [ten,] {wait no} <fifteen> copies to the office.
+We need [red,] {no} [yellow,] {no actually} <bright orange> markers.
+Book table for [two,] {no} [four,] {actually no} <six> people at seven.
+He lives in [Miami,] {no} [Tampa,] {no wait} <Orlando> now.
+Set the timeout to [five,] {no} [ten,] {no actually} <thirty> seconds.
+Put [Ana,] {no} [Luis,] {wait no} <Sofia> on the invite list.
+The file is in [docs,] {no} [assets,] {no actually} <scripts> right now.
+I bought [apples,] {no} [pears,] {no wait} <some sweet ripe peaches> at the stand.
+She chose [Paris,] {no} [Lyon,] {no actually} <a small coastal town in Brittany.>
+Let's eat [soup,] {no} [salad,] {wait no} <some fresh grilled fish> tonight.
+Grab [water,] {no} [juice,] {no actually} <two bottles of sparkling lemonade.>
+We tested [Chrome,] {no} [Edge,] {no wait} <both Firefox and Safari.>
+It costs [ten,] {no} [twelve,] {no actually} <about fifteen dollars> each.
+Check [line five,] {no} [line twelve,] {wait no} <the bottom of the config file.>
+Start on [May first,] {no} [May eighth,] {no actually} <the second Monday of June.>
+The meeting moved to [room A,] {no} [room B,] {no wait} <the big glass conference room.>
+Give it to [Sam,] {no} [Dan,] {no actually} <the person at the front desk.>
+i wanna eat [tacos] for dinner {no i wanna eat} [pizza] {no actually i wanna eat} <some mexican street corn>
+i wanna eat [burger] for lunch {wait no i want} <some grilled chicken>
+lets meet on [monday] {no} [tuesday] {no actually} <next wednesday afternoon>
+[send it to bob] {scratch that} call alice
+i gotta buy [milk] {no i gotta buy} [eggs] {no actually i gotta buy} <a whole bag of coffee beans>
+im gonna take [the bus] {no im gonna take} [the train] {actually no im going to take} <an uber straight there>
+can we do [three] tomorrow {no} [four] {no actually} <half past five>
+put [the red one] in the box {no wait put} <the smaller silver laptop>
+I wanna eat [tacos] for dinner. {No, I wanna eat} <pizza.>
+I wanna eat [pizza] for dinner. {No, I wanna eat} <tacos.>
+I wanna eat [sushi] for lunch. {Actually no, I wanna eat} <some Korean barbecue.>
+I want to eat [salad] for lunch. {No, I want to eat} <a hot turkey club sandwich.>
+I wanna drink [coffee] now. {No, I wanna drink} <some cold green tea.>
+I wanna go to [the mall] later. {No, actually I wanna go to} <the botanical garden.>
+We wanna stay in [Denver] tonight. {No, we wanna stay in} <Boulder.>
+They wanna meet on [Friday] night. {No, actually they wanna meet on} <Saturday afternoon.>
+She wants to see [the play] on Sunday. {No, she wants to see} [the opera.] {Actually no, she wants to see} <the jazz concert.>
+He wants to buy [a bike] this spring. {No, he wants to buy} [a scooter.] {No, actually he wants to buy} <a used electric moped.>
+We need to fix [the audio] first. {No, we need to fix} [the hotkey.] {No, actually we need to fix} <the clipboard paste timing.>
+Let's upgrade [the database] tonight. {No, let's upgrade} [the cache.] {Wait, no, let's upgrade} <the whole build pipeline.>
+Please pass [the salt] over here. {No, please pass} [the pepper.] {No, actually please pass} <the bottle of olive oil.>
+Tell [Mike] to wait outside. {No, tell} [Chris.] {No, actually tell} <everyone on the third floor.>
+Ask [the waiter] for the check. {No, ask} [the host.] {Actually no, ask} <the manager on duty.>
+Open [the settings] tab first. {No, open} [history.] {No, actually open} <the keyboard shortcut dialog.>
+Move [the couch] against the wall. {No, move} [the desk.] {Wait no, move} <the two tall filing cabinets.>
+Bring [a sweater] for the hike. {No, bring} [a vest.] {No, actually bring} <a waterproof windbreaker jacket.>
+Call [the dentist] in the morning. {No, call} [the pharmacy.] {No, actually call} <the clinic reception desk.>
+Write [a memo] to the team. {No, write} [an email.] {Wait no, write} <a short post in the announcements channel.>
+Let's try [Vietnamese] for lunch. {No, let's try} [Mexican.] {No, actually let's try} <that new Ethiopian spot on Fifth.>
+I'll wear [boots] to the dinner. {No, I'll wear} [sneakers.] {Actually, no, I'll wear} <my dark brown loafers.>
+Pick [card one] from the deck. {No, pick} [card two.] {No, actually pick} <any card in the bottom half.>
+Read [chapter one] before class. {No, read} [chapter two.] {Wait no, read} <the last two pages of the appendix.>
+Set the alarm for [six] tomorrow. {No, set it for} [seven.] {No, actually set it for} <six forty five sharp.>
+Save the file as [draft] first. {No, save it as} [temp.] {No, actually save it as} <final release notes.>
+I wanna eat tacos for dinner. No, I don't like pizza at all.
+I wanna eat tacos for dinner. No, she wants pizza instead.
+I wanna eat tacos for dinner. Actually, we had pizza yesterday and it was great.
+I wanna eat pizza for lunch, and I want tacos for dinner.
+I want tacos for dinner, not pizza, because we had pizza on Monday.
+No, I wanna eat tacos for dinner, not burgers.
+No, actually I wanna eat some Jewish food with my family tonight.
+Wait, no, I don't want to go to the restaurant right now.
+She said no, I wanna eat pizza, and he said no, I want tacos.
+First I wanted tacos, then I wanted pizza, and in the end we ordered sushi.
+We had tacos on Monday, pizza on Tuesday, and Jewish food on Friday.
+Send it to Bob. Don't scratch that off the checklist yet.
+Tell him to scratch that itch and stop worrying about it.
+Scratch that surface and you will see the primer underneath.
+Call Alice after you send it to Bob.
+I said no, wait for me at the corner, and he kept walking.
+Actually, I wanna eat some Jewish food too, so let's go together.
+No, I wanna eat dinner early tonight because I have an early flight.
+Wait no, that's not what I asked, I asked whether the build finished.
+Do you wanna eat tacos for dinner, or do you wanna eat pizza?
+Either tacos for dinner or pizza, whichever arrives faster.
+Is it Monday, Tuesday, or Wednesday that the dentist is open?
+It is not Monday, and it is not Tuesday, it is Wednesday.
+No, Tuesday does not work for me, and Wednesday is tight too.
+Actually, Tuesday works fine, so let's keep Tuesday on the calendar.
+I'm gonna buy a laptop, and I'm gonna buy a monitor next month.
+I gotta call the bank, and then I gotta call the dentist.
+No, I didn't say pizza, I said pasta.
+Wait, is that Jewish food or Greek food on the menu?
+Never mind the rain, let's walk to the cafe anyway.
+Forget that old password and generate a new one in the manager.
+No, I mean it, that really was the best dinner we had all year.
+What I mean is that tacos are faster to make than pizza.
+Sorry, I'm running ten minutes late because of the train.
+Actually, that sounds awesome, count me in for Friday night.
+Let's meet on Monday, and if Monday rains, we'll meet on Tuesday instead.
+We tested Chrome, Edge, and Firefox before cutting the release.
+Put the lamp in the corner, and put the chair beside the window.
+I want pizza, and my brother wants tacos, and Mom wants salad.
+No, don't cancel the Friday demo, the client is flying in for it.
+Wait for the installer to finish, then restart the app.
+There is no wait at the bakery if you go before eight.
+He told me to scratch that line from the poem, but I kept it.
+We can do Monday or Tuesday, no preference on my side.
+Actually, no, I haven't tried that place yet, is it good?
+No, I wanna stay home tonight, I'm too tired to go out.
+No, actually, I'm free at three, let's talk then.
+I wanna eat something light for lunch, maybe soup or a salad.
+I wanna get coffee first, and then I wanna grab some breakfast.
+I'm gonna finish the slides, and then I'm gonna send the email.
+Let's ship Windows first, and then Linux, and then macOS.
+Use tabs, not spaces, in Makefiles.
+It costs twenty dollars, not thirty, with the student discount.
+She asked if I wanted tacos, and I said no, I already ate.
+He asked if we met on Monday, and I said no, we met on Tuesday.
+No, actually that's completely fine, leave it where it is.
+Wait, no, don't delete the staging database yet!
+I didn't mean Monday, I meant to say the deadline was never moved.
+We tried Redis first, then SQLite, and finally settled on Postgres.
+First it was rain, then snow, and now it's bright sunshine.
+I thought about tacos, thought about pizza, and decided to cook at home.
+No, I wanna keep both options on the menu for the guests.
+Actually, no, leave Bob on the thread and add Alice as well.
+Send it to Bob, and also call Alice when you get a chance.
+Let's meet on Friday at 3 PM, no need to move it to Thursday.
+I wanna eat dinner at seven, no earlier than that.
+No wait, let me check the calendar before I promise anything.
+Sorry, no, we don't deliver to that zip code anymore.
+I mean, tacos are good, pizza is good, everything there is good.
+You can pick red, blue, or green, whatever matches your desk.

@@ -12,17 +12,22 @@ p.add_argument('--batch', type=int, default=64); p.add_argument('--real', type=i
 p.add_argument("--memory", type=float, default=.2); p.add_argument('--keep', type=float, default=1.0, help='weight of the words to keep: above 1 gives fewer wrong corrections')
 p.add_argument('--teacher', help='a trained model whose probabilities this one learns'); p.add_argument('--heat', type=float, default=1.5)
 p.add_argument('--start', help='go on from this trained model')
+p.add_argument('--layers', help='comma-separated encoder layer indices to keep (e.g. 0,1,3,5,8,11)')
+p.add_argument('--sure', type=float, default=.9, help='confidence threshold for checkpoint selection')
+p.add_argument('--smooth', type=float, default=.02, help='cross-entropy label smoothing')
+p.add_argument('--near', type=float, default=1.0, help='extra weight on non-KEEP KL tokens during distillation')
 a = p.parse_args()
 torch.set_num_threads(2); torch.cuda.set_per_process_memory_fraction(a.memory); torch.manual_seed(a.seed); R = synth.R; R.seed(a.seed)
 DEV = 10  # 1 of 10 written lines is for the choice of the model, and never for training
 is_dev = lambda line: zlib.crc32(line.strip().lower().encode()) % DEV == 0
 
 lines = [l.strip() for f in sorted(glob.glob('data/written/*.txt')) for l in open(f, encoding='utf-8') if l.strip()]
+judged = [parse(l.strip()) for f in glob.glob('data/written/judged*.txt') for l in open(f, encoding='utf-8') if l.strip() and not is_dev(l)]
 written = [parse(l) for l in lines if not is_dev(l)]; dev = [parse(l) for l in lines if is_dev(l)]
 signals = synth.signals_of(written)
 known = {tuple(synth.norm(w) for w in s.split()) for s in signals}
 disfl = synth.disfl('train', known); disfl_dev = synth.disfl('dev', known)
-signals = type(signals)({s: c for s, c in signals.items() if c > 1 or len(s.split()) <= 3})
+signals = type(signals)({s: c for s, c in signals.items() if c >= (5 if len(s.split()) == 1 else 3)})
 # A real sentence with one of the common signals can hold a real correction that nobody marked.
 doubt = re.compile(r"\b(no wait|i mean|scratch that|actually no|or rather|make that|sorry i|sorry no|wait no|no make|no actually)\b")
 sents = [l.strip() for f in ('spoken', 'plain') for l in open(f'corpora/{f}.txt', encoding='utf-8')]
@@ -33,16 +38,25 @@ print(f'{len(written)} written, {len(dev)} dev, {len(disfl)} disfl, {len(signals
 
 tok = AutoTokenizer.from_pretrained(a.base)
 model = AutoModelForTokenClassification.from_pretrained(a.start or a.base, num_labels=4).cuda()
+if a.layers:
+    ids = [int(x) for x in a.layers.split(',')]
+    old = model.electra.encoder.layer
+    model.electra.encoder.layer = torch.nn.ModuleList(old[i] for i in ids)
+    model.config.num_hidden_layers = len(ids)
+    for i, layer in enumerate(model.electra.encoder.layer):
+        if hasattr(layer.attention.self, 'layer_idx'):
+            layer.attention.self.layer_idx = i
 teacher = AutoModelForTokenClassification.from_pretrained(a.teacher).cuda().eval() if a.teacher else None
 
 
 def epoch():
-    rows = [r for r in written for _ in range(2)] + disfl
+    # The real sentences that fooled an earlier model count three times more.
+    rows = [r for r in written for _ in range(2)] + disfl + judged * 3
     rows += [(w, [KEEP] * len(w)) for w in (result(*r).split() for r in written if any(r[1])) if w and R.random() < .7]
     rows += [(s.split(), [KEEP] * len(s.split())) for s in R.sample(sents, a.real)]
     made = 0
     while made < a.made:
-        row = maker.swap(*R.choice(swaps)) if swaps else maker.make(R.choice(sents))
+        row = maker.swap(*R.choice(swaps)) if (swaps and R.random() < .7) else maker.make(R.choice(sents))
         if row: rows.append(row); made += 1
     R.shuffle(rows)
     return [synth.rough(synth.beside(r, sents)) for r in rows]
@@ -75,17 +89,17 @@ for e in range(a.epochs):
     for n, part in enumerate(batches(rows)):
         x, y = encode(part)
         with torch.autocast('cuda', dtype=torch.bfloat16): logits = model(**x).logits
-        loss = torch.nn.functional.cross_entropy(logits.float().view(-1, 4), y.view(-1), weight=weight, ignore_index=-100, label_smoothing=.02)
+        loss = torch.nn.functional.cross_entropy(logits.float().view(-1, 4), y.view(-1), weight=weight, ignore_index=-100, label_smoothing=a.smooth)
         if teacher:
             with torch.no_grad(), torch.autocast('cuda', dtype=torch.bfloat16): t = teacher(**x).logits
             seen = y >= 0
             soft = torch.nn.functional.kl_div((logits.float()[seen] / a.heat).log_softmax(-1), (t.float()[seen] / a.heat).log_softmax(-1), log_target=True, reduction='none').sum(-1)
-            # Most words stay: the words of corrections count for as much as all others.
+            # Most words stay: focus mildly on correction tokens without flooding false positives.
             near = 1 - t.float()[seen].softmax(-1)[:, KEEP]
-            loss = .3 * loss + .7 * a.heat ** 2 * (soft.mean() + (soft * near).sum() / near.sum().clamp(min=1))
+            loss = .3 * loss + .7 * a.heat ** 2 * (soft.mean() + a.near * (soft * near).sum() / near.sum().clamp(min=1))
         loss.backward(); torch.nn.utils.clip_grad_norm_(model.parameters(), 1.); opt.step(); sched.step(); opt.zero_grad(); total += loss.item()
-    s = evaluate(model, tok, dev); d = evaluate(model, tok, disfl_dev); c = evaluate(model, tok, dev, .9)
-    print(f'epoch {e + 1}: loss {total / (n + 1):.4f}, dev {show(s)} | sure {show(c)} | disfl {d['fixed']:.1%} | {time.time() - t0:.0f} s', flush=True)
+    s = evaluate(model, tok, dev); d = evaluate(model, tok, disfl_dev); c = evaluate(model, tok, dev, a.sure)
+    print(f'epoch {e + 1}: loss {total / (n + 1):.4f}, dev {show(s)} | sure@{a.sure} {show(c)} | disfl {d['fixed']:.1%} | {time.time() - t0:.0f} s', flush=True)
     score = s['fixed'] - s['harmed'] - 2 * s['false'] + c['fixed'] - 2 * c['harmed'] - 10 * c['false']
     if score > best:
         best = score; model.save_pretrained(a.out, safe_serialization=True); tok.save_pretrained(a.out)
