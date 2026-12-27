@@ -74,7 +74,6 @@ fn salvage_config(content: &str) -> Option<AppConfig> {
         remove_fillers: json_field(object, "remove_fillers").unwrap_or(defaults.remove_fillers),
         use_dictionary: json_field(object, "use_dictionary").unwrap_or(defaults.use_dictionary),
         show_pill: json_field(object, "show_pill").unwrap_or(defaults.show_pill),
-        show_words: json_field(object, "show_words").unwrap_or(defaults.show_words),
         fix_corrections: json_field(object, "fix_corrections").unwrap_or(defaults.fix_corrections),
         check_updates: json_field(object, "check_updates").unwrap_or(defaults.check_updates),
         hotkey: json_field(object, "hotkey").unwrap_or(defaults.hotkey),
@@ -141,8 +140,6 @@ pub struct AppConfig {
     pub use_dictionary: bool,
     /// Show the floating pill independently of the recording sounds.
     pub show_pill: bool,
-    /// Show the words on the pill while the user talks.
-    pub show_words: bool,
     /// Drop the words that the user takes back ("Friday, no wait, Thursday").
     pub fix_corrections: bool,
     /// Look for a new release at start, every hour, and when the panel opens.
@@ -165,7 +162,6 @@ impl Default for AppConfig {
             remove_fillers: true,
             use_dictionary: true,
             show_pill: true,
-            show_words: true,
             fix_corrections: true,
             check_updates: true,
             hotkey: crate::hotkey::HotkeyBinding::DEFAULT.display(),
@@ -298,12 +294,14 @@ pub struct HistoryItem {
     pub text: String,
     /// Kept for older builds, which required this field and included delivery.
     pub latency_ms: u64,
-    /// Absent on older entries whose transcription time cannot be recovered.
+    /// TDT 0.9.40 stored the wait after release here. Keep it separate.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub transcription_ms: Option<u64>,
+    /// Trit inference time across the windows used for this transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trit_ms: Option<u64>,
     pub timestamp: String,
-    /// The speech of the last read of the take, and how long the model took
-    /// for it. 0 for a take of TDT 0.9.35 or older.
+    /// Older versions measured only the last window in these fields.
     #[serde(default)]
     pub read_secs: f32,
     #[serde(default)]
@@ -326,8 +324,8 @@ pub struct AppStats {
 /// What the last takes had, for the Stats page.
 #[derive(Clone, Copy, Debug)]
 pub struct RecentSpeed {
-    /// Median stop-to-transcript time for entries with this measurement.
-    pub wait_ms: u64,
+    /// Median Trit time for entries with this measurement.
+    pub trit_ms: u64,
     /// The number of takes behind these figures.
     pub takes: usize,
 }
@@ -366,7 +364,8 @@ impl AppStats {
             HistoryItem {
                 text: take.text.clone(),
                 latency_ms,
-                transcription_ms: Some(latency_ms),
+                transcription_ms: None,
+                trit_ms: Some(latency_ms),
                 timestamp: crate::clock::local_hms(),
                 read_secs: take.read_secs,
                 read_ms: take.read_took.as_secs_f32() * 1e3,
@@ -382,15 +381,15 @@ impl AppStats {
     /// The figures of the takes in History that TDT measured, or `None`
     /// before the first one.
     pub fn recent_speed(&self) -> Option<RecentSpeed> {
-        let mut waits: Vec<_> = self
+        let mut times: Vec<_> = self
             .history
             .iter()
-            .filter_map(|item| item.transcription_ms)
+            .filter_map(|item| item.trit_ms)
             .collect();
-        waits.sort_unstable();
-        let takes = waits.len();
+        times.sort_unstable();
+        let takes = times.len();
         Some(RecentSpeed {
-            wait_ms: *waits.get(takes / 2)?,
+            trit_ms: *times.get(takes / 2)?,
             takes,
         })
     }
@@ -419,15 +418,15 @@ mod tests {
     #[test]
     fn old_delivery_times_are_not_transcription_measurements() {
         let mut stats: super::AppStats = serde_json::from_str(
-            r#"{"history":[{"text":"Old","timestamp":"yesterday","latency_ms":900,"read_ms":30}]}"#,
+            r#"{"history":[{"text":"Old","timestamp":"yesterday","latency_ms":900,"read_ms":30,"transcription_ms":0}]}"#,
         )
         .unwrap();
         assert!(stats.recent_speed().is_none());
         let mut new = stats.history[0].clone();
-        new.transcription_ms = Some(70);
+        new.trit_ms = Some(70);
         stats.history.push(new);
         let measured = stats.recent_speed().unwrap();
-        assert_eq!((measured.takes, measured.wait_ms), (1, 70));
+        assert_eq!((measured.takes, measured.trit_ms), (1, 70));
     }
 
     #[test]

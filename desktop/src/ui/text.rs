@@ -50,20 +50,6 @@ pub fn format_count(count: usize) -> String {
     out
 }
 
-/// The whole words at the end of `text` that `max_chars` characters hold, and
-/// at least the last one.
-pub fn last_words(text: &str, max_chars: usize) -> &str {
-    let mut start = text.len();
-    for word in text.split_whitespace().rev() {
-        let at = word.as_ptr() as usize - text.as_ptr() as usize;
-        if start < text.len() && text[at..].chars().count() > max_chars {
-            break;
-        }
-        start = at;
-    }
-    &text[start..]
-}
-
 pub fn format_duration(secs: f32) -> String {
     let total = secs.max(0.0) as u64;
     if total < 60 {

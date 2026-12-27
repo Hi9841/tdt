@@ -2,13 +2,13 @@
 
 use crate::audio::{LiveWave, VIS_BARS};
 use crate::config::{AppConfig, AppStats, Settings};
-use crate::dictation::{LiveWords, ViewChange};
+use crate::dictation::ViewChange;
 use crate::paste::PasteInjector;
 use crate::ui::controls::{self, ButtonVariant, Severity};
 use crate::ui::preview;
 use crate::ui::text::{
     adapter_name, clip_text, first_sentence, format_count, format_duration, format_latency_ms,
-    last_words, short_time,
+    short_time,
 };
 use crate::ui::theme;
 use crate::update::{self, CheckKind, UpdatePhase};
@@ -47,8 +47,8 @@ const LIVE_BAR_W: f32 = 2.0;
 const LIVE_BAR_GAP: f32 = 2.0;
 const LIVE_BAR_MIN: f32 = 3.0;
 const LIVE_BAR_MAX: f32 = 13.0;
-const MESSAGE_H: f32 = 36.0;
-const MESSAGE_PAD: f32 = 16.0;
+const MESSAGE_H: f32 = 41.0;
+const MESSAGE_PAD: f32 = 18.0;
 const MESSAGE_MAX_W: f32 = 360.0;
 const ERROR_MAX_W: f32 = 230.0;
 const SNIPPET_CHARS: usize = 80;
@@ -61,15 +61,6 @@ const TIP_GAP: f32 = 6.0;
 const TIP_DELAY: Duration = Duration::from_millis(140);
 const WAVE_FRAME: Duration = Duration::from_millis(16);
 const LIMIT_SLOT: f32 = 24.0;
-/// The pill with the words said so far. One width for all of them: a pill
-/// that follows each word would never hold still.
-const WORDS_W: f32 = 340.0;
-/// About this many characters fit next to the wave.
-const WORDS_CHARS: usize = 35;
-/// Most texts are ready sooner than this after the stop. The live pill waits
-/// for them, and only a slower take shows the finishing pose.
-const FINISHING_AFTER: Duration = Duration::from_millis(140);
-
 /// The model that the model-change previews switch to.
 const PREVIEW_OTHER_MODEL: &str = models::UNIFIED_ID;
 const NO_SPEECH: &str = "No speech detected. Try again and check your microphone.";
@@ -84,9 +75,7 @@ pub enum HudStatus {
     Listening {
         started_at: Instant,
     },
-    Transcribing {
-        since: Instant,
-    },
+    Transcribing,
     Success {
         transcription_ms: u64,
         finished_at: Instant,
@@ -215,13 +204,8 @@ fn release_engine(engine: Arc<SttEngine>) {
 #[derive(Clone, Copy)]
 enum PillPreview {
     Live,
-    Still {
-        elapsed: u64,
-    },
-    /// A take from start to end. A slow one shows the finishing pose.
-    Motion {
-        slow: bool,
-    },
+    Still { elapsed: u64 },
+    Motion,
 }
 
 pub struct PillState {
@@ -234,11 +218,6 @@ pub struct PillState {
     wave_peaks: [f32; LIVE_BARS],
     wave_time: Option<f64>,
     wave_source: Option<LiveWave>,
-    /// The words said so far.
-    words: String,
-    /// The pill showed words before this state, so it is already wide.
-    after_words: bool,
-    words_source: Option<LiveWords>,
     preview: PillPreview,
     ui_tx: Option<Sender<CoordEvent>>,
 }
@@ -260,9 +239,6 @@ impl PillState {
             wave_peaks: [0.0; LIVE_BARS],
             wave_time: None,
             wave_source: None,
-            words: String::new(),
-            after_words: false,
-            words_source: None,
             preview: if preview {
                 PillPreview::Still { elapsed: 0 }
             } else {
@@ -279,63 +255,12 @@ impl PillState {
         self.update_available = false;
         self.has_recovery = false;
         self.pill_hovered = false;
-        self.end_live();
-        self.after_words = false;
-        if self.hotkey_labels.is_empty() {
-            self.hotkey_labels = vec!["Ctrl".into(), ";".into()];
-        }
-    }
-
-    /// Forgets the audio and the words of the last take.
-    fn end_live(&mut self) {
         self.wave_source = None;
         self.wave_peaks = [0.0; LIVE_BARS];
         self.wave_time = None;
-        self.words_source = None;
-        self.words.clear();
-    }
-
-    /// The pill shows a take: it records, or its text is due any moment.
-    fn is_live(&self) -> bool {
-        match self.status {
-            HudStatus::Listening { .. } => true,
-            HudStatus::Transcribing { since } => {
-                matches!(self.preview, PillPreview::Live) && since.elapsed() < FINISHING_AFTER
-            }
-            _ => false,
+        if self.hotkey_labels.is_empty() {
+            self.hotkey_labels = vec!["Ctrl".into(), ";".into()];
         }
-    }
-
-    /// Seconds since the take started, while it records.
-    fn take_seconds(&self) -> Option<u64> {
-        let HudStatus::Listening { started_at } = self.status else {
-            return None;
-        };
-        Some(match self.preview {
-            PillPreview::Still { elapsed } => elapsed,
-            PillPreview::Live | PillPreview::Motion { .. } => started_at.elapsed().as_secs(),
-        })
-    }
-
-    /// Takes the newest words of the take.
-    fn sample_words(&mut self, tx: &mut Tx) {
-        let Some(words) = self
-            .words_source
-            .as_ref()
-            .and_then(|source| source.newer_than(&self.words))
-        else {
-            return;
-        };
-        if self.words.is_empty() {
-            // The pill grows for the first words.
-            pill_motion(tx, false);
-        }
-        self.words = words;
-    }
-
-    fn preview_words(&mut self, seconds: u64, words: &str) {
-        self.preview_listening(seconds, true);
-        self.words = words.into();
     }
 
     fn preview_listening(&mut self, seconds: u64, loud: bool) {
@@ -358,7 +283,7 @@ impl PillState {
 
     /// One finite, clock-driven take for Rune strips. The named still
     /// fixtures remain frozen and no device or coordinator is involved.
-    fn preview_motion(&mut self, t: f64, slow: bool, tx: &mut Tx) -> bool {
+    fn preview_motion(&mut self, t: f64, tx: &mut Tx) -> bool {
         if t < 0.2 {
             tx.wake_after(Duration::from_secs_f64(0.2 - t));
             return false;
@@ -373,36 +298,19 @@ impl PillState {
             let mut input = preview_wave(true);
             input.rotate_left((t * 40.0) as usize % WAVE_BARS);
             self.sample_wave(&input, t);
-            // One more word each 100 ms.
-            const SAID: &str = "Restart the Kubernetes pod, then check the PostgreSQL logs";
-            let count = ((t - 0.4).max(0.0) * 10.0) as usize;
-            let mut ends = SAID.match_indices(' ').map(|(at, _)| at);
-            let end = count
-                .checked_sub(1)
-                .map(|nth| ends.nth(nth).unwrap_or(SAID.len()));
-            let text = &SAID[..end.unwrap_or(0)];
-            if self.words.is_empty() && !text.is_empty() {
-                pill_motion(tx, false);
-            }
-            self.words = text.into();
             tx.wake_after(WAVE_FRAME);
-        } else if slow && t < 1.8 {
+        } else if t < 1.8 {
             tx.wake_after(Duration::from_secs_f64(1.8 - t));
-            if matches!(self.status, HudStatus::Transcribing { .. }) {
+            if matches!(self.status, HudStatus::Transcribing) {
                 return false;
             }
-            self.status = HudStatus::Transcribing {
-                since: Instant::now(),
-            };
-            self.end_live();
+            self.status = HudStatus::Transcribing;
             pill_motion(tx, true);
         } else if t < 2.6 {
             tx.wake_after(Duration::from_secs_f64(2.6 - t));
             if matches!(self.status, HudStatus::Success { .. }) {
                 return false;
             }
-            self.after_words = !self.words.is_empty();
-            self.end_live();
             self.preview_success();
             pill_motion(tx, false);
         } else {
@@ -478,7 +386,7 @@ impl PillState {
                 Some(("Start dictation", CoordEvent::StartDictation))
             }
             HudStatus::Listening { .. } => Some(("Stop dictation", CoordEvent::StopDictation)),
-            HudStatus::Transcribing { .. } => None,
+            HudStatus::Transcribing => None,
             HudStatus::Success { .. } if !self.has_recovery => None,
             HudStatus::Idle
             | HudStatus::Error { .. }
@@ -515,22 +423,17 @@ impl HudStatus {
 
 pub fn pill_poll(s: &mut PillState, t: f64, tx: &mut Tx) -> bool {
     match s.preview {
-        PillPreview::Motion { slow } => return s.preview_motion(tx.t(), slow, tx),
+        PillPreview::Motion => return s.preview_motion(tx.t(), tx),
         PillPreview::Still { .. } => return false,
         PillPreview::Live => {}
     }
     let mut dirty = false;
-    if let Some(source) = s.wave_source.clone() {
-        if s.is_live() {
+    if let HudStatus::Listening { .. } = &s.status {
+        if let Some(source) = &s.wave_source {
             s.sample_wave(&source.bars_at(Instant::now()), t);
-            s.sample_words(tx);
+            dirty = true;
             tx.wake_after(WAVE_FRAME);
-        } else {
-            // The text takes longer than usual: say that TDT works on it.
-            s.end_live();
-            pill_motion(tx, true);
         }
-        dirty = true;
     }
     if s.status.expire_or_schedule(s.has_recovery, tx) {
         s.has_recovery = false;
@@ -556,33 +459,32 @@ pub fn pill_view(s: &PillState, cx: &mut Cx<PillState>) -> El {
             inner
                 .key("pill_message")
                 // Let the shell clear the text bounds before revealing glyphs.
-                .enter_delay(if s.after_words {
-                    0.0
-                } else {
-                    theme::MESSAGE_REVEAL
-                })
+                .enter_delay(theme::MESSAGE_REVEAL)
                 .transition_motion(theme::EXIT, rune::Anim::INSTANT)
                 .instant_changes(),
         );
         MESSAGE_H
-    } else if s.is_live() {
-        let limit = voice_stt_desktop::stt::MAX_TAKE_SECONDS as u64;
-        let limit_left = s
-            .take_seconds()
-            .map(|elapsed| limit.saturating_sub(elapsed))
-            .filter(|left| *left <= 10);
-        let (width, height) = if !s.words.is_empty() {
-            (WORDS_W, MESSAGE_H)
-        } else if limit_left.is_some() {
-            (LIVE_W + LIMIT_SLOT + theme::GAP_TIGHT, LIVE_H)
+    } else if let HudStatus::Listening { started_at } = &s.status {
+        let elapsed = if let PillPreview::Still { elapsed } = s.preview {
+            elapsed
         } else {
-            (LIVE_W, LIVE_H)
+            started_at.elapsed().as_secs()
         };
-        pill = pill
-            .size(width, height)
-            .child(render_live(s, limit_left, cx.is_reduced_motion()));
-        height
-    } else if matches!(s.status, HudStatus::Transcribing { .. }) {
+        let limit = voice_stt_desktop::stt::MAX_TAKE_SECONDS as u64;
+        let limit_left =
+            (elapsed >= limit.saturating_sub(10)).then(|| limit.saturating_sub(elapsed));
+        let width = if limit_left.is_some() {
+            LIVE_W + LIMIT_SLOT + theme::GAP_TIGHT
+        } else {
+            LIVE_W
+        };
+        pill = pill.size(width, LIVE_H).child(render_live_wave(
+            &s.wave_peaks,
+            limit_left,
+            cx.is_reduced_motion(),
+        ));
+        LIVE_H
+    } else if matches!(s.status, HudStatus::Transcribing) {
         pill = pill.size(FINISHING.0, FINISHING.1).child(
             controls::pulsing_dots(theme::text())
                 .key("transcribing")
@@ -670,9 +572,9 @@ fn pill_hover(s: &mut PillState, inside: bool, tx: &mut Tx) {
     }
 }
 
-fn render_live(s: &PillState, limit_left: Option<u64>, reduced: bool) -> El {
+fn render_live_wave(peaks: &[f32; LIVE_BARS], limit_left: Option<u64>, reduced: bool) -> El {
     let mut wave = row().center_y().gap(LIVE_BAR_GAP).h(LIVE_BAR_MAX);
-    for (idx, &peak) in s.wave_peaks.iter().enumerate() {
+    for (idx, &peak) in peaks.iter().enumerate() {
         // Keep the microphone level visible without movement under Reduce Motion.
         let h = if reduced {
             LIVE_BAR_MIN + 4.0
@@ -692,32 +594,23 @@ fn render_live(s: &PillState, limit_left: Option<u64>, reduced: bool) -> El {
         );
     }
 
-    let mut live = row()
+    let mut container = row()
         .key("live_wave")
         .enter_delay(theme::WAVE_REVEAL)
         .instant_changes()
         .transition_motion(theme::ENTER, theme::EXIT)
         .center_y()
         .gap(theme::GAP_TIGHT)
-        .child(orb(LIVE_ORB).key("live_orb"))
+        .child(
+            el().key("live_orb")
+                .size(LIVE_ORB, LIVE_ORB)
+                .radius(LIVE_ORB / 2.0)
+                .pixels(&orb_pixels()),
+        )
         .child(wave);
 
-    if !s.words.is_empty() {
-        let room = WORDS_CHARS - if limit_left.is_some() { 5 } else { 0 };
-        live = live.w_full().px(MESSAGE_PAD).child(
-            text(last_words(&s.words, room))
-                .key("live_words")
-                .grow(1.0)
-                .min_w(0.0)
-                .ml(theme::GAP_TIGHT)
-                .truncate_head()
-                .font(theme::PILL_SNIPPET)
-                .color(theme::text()),
-        );
-    }
-
     if let Some(left) = limit_left {
-        live = live.child(
+        container = container.child(
             row().w(LIMIT_SLOT).center().child(
                 text(format!("{left}s"))
                     .font(theme::PILL_LIMIT)
@@ -727,7 +620,7 @@ fn render_live(s: &PillState, limit_left: Option<u64>, reduced: bool) -> El {
         );
     }
 
-    live
+    container
 }
 
 fn render_rest_tip(s: &PillState) -> El {
@@ -1057,7 +950,7 @@ impl PanelState {
     fn model_busy(&self) -> bool {
         matches!(
             self.status,
-            HudStatus::Listening { .. } | HudStatus::Transcribing { .. }
+            HudStatus::Listening { .. } | HudStatus::Transcribing
         )
     }
 
@@ -1478,17 +1371,15 @@ impl PanelState {
                 );
                 self.active_tab = SettingsTab::Settings;
             }
-            ViewChange::Listening { wave, words, .. } => {
-                live = wave.map(|wave| (wave, words));
+            ViewChange::Listening { wave, .. } => {
+                live = wave;
                 self.recovery = None;
                 self.status = HudStatus::Listening {
                     started_at: Instant::now(),
                 };
             }
             ViewChange::Transcribing { at_limit } => {
-                self.status = HudStatus::Transcribing {
-                    since: Instant::now(),
-                };
+                self.status = HudStatus::Transcribing;
                 if at_limit {
                     self.recovery = Some(Recovery {
                         message: format!(
@@ -1626,7 +1517,7 @@ impl PanelState {
 
     fn pill_update(
         &self,
-        live: Option<(LiveWave, LiveWords)>,
+        wave: Option<LiveWave>,
     ) -> impl FnOnce(&mut PillState, &mut Tx) + Send + 'static {
         let status = self.status.clone();
         let model_ready = self.stt_engine.is_some();
@@ -1636,23 +1527,15 @@ impl PanelState {
             if !model_ready || !matches!(status, HudStatus::Idle) {
                 p.pill_hovered = false;
             }
-            if let Some((wave, words)) = live {
-                p.end_live();
-                p.wave_source = Some(wave);
-                p.words_source = Some(words);
-            }
-            // A second update of the same state keeps its entrance as it is.
-            if std::mem::discriminant(&p.status) != std::mem::discriminant(&status) {
-                p.after_words = p.is_live() && !p.words.is_empty();
-            }
-            if matches!(
-                status,
-                HudStatus::Listening { .. } | HudStatus::Transcribing { .. }
-            ) {
-                // The live pill stays until the text is there (`is_live`).
+            if matches!(status, HudStatus::Listening { .. }) {
+                if wave.is_some() {
+                    p.wave_source = wave;
+                }
                 tx.wake_after(WAVE_FRAME);
             } else {
-                p.end_live();
+                p.wave_source = None;
+                p.wave_peaks = [0.0; LIVE_BARS];
+                p.wave_time = None;
             }
             p.status = status;
             p.model_ready = model_ready;
@@ -1661,7 +1544,10 @@ impl PanelState {
             if p.status.expire_or_schedule(has_recovery, tx) {
                 p.has_recovery = false;
             }
-            pill_motion(tx, matches!(p.status, HudStatus::Idle));
+            pill_motion(
+                tx,
+                matches!(p.status, HudStatus::Idle | HudStatus::Transcribing),
+            );
         }
     }
 
@@ -1957,8 +1843,8 @@ fn render_engine_card(s: &PanelState) -> El {
         .child(heading);
     if let Some(recent) = recent {
         let figures = row().w_full().gap(8.0).child(figure(
-            format_latency_ms(recent.wait_ms),
-            "typical transcription time after you stop".into(),
+            format_latency_ms(recent.trit_ms),
+            "typical Trit transcription time".into(),
         ));
         card = card
             .child(figures)
@@ -2117,7 +2003,7 @@ fn render_stats_tab(s: &PanelState) -> El {
                             text(format!(
                                 "{}{}{}",
                                 short_time(&item.timestamp, &today),
-                                item.transcription_ms
+                                item.trit_ms
                                     .map(|ms| format!(" · {}", format_latency_ms(ms)))
                                     .unwrap_or_default(),
                                 if item.said.is_some() {
@@ -2455,16 +2341,14 @@ fn render_settings_tab(s: &PanelState) -> El {
         }
     }
 
-    let (show_pill, show_words, fix_corrections, remove_fillers, use_dictionary) =
-        s.settings.get(|config| {
-            (
-                config.show_pill,
-                config.show_words,
-                config.fix_corrections,
-                config.remove_fillers,
-                config.use_dictionary,
-            )
-        });
+    let (show_pill, fix_corrections, remove_fillers, use_dictionary) = s.settings.get(|config| {
+        (
+            config.show_pill,
+            config.fix_corrections,
+            config.remove_fillers,
+            config.use_dictionary,
+        )
+    });
     dictation = dictation.row(controls::switch_row(
         "show_pill_row",
         "Show floating pill",
@@ -2479,21 +2363,6 @@ fn render_settings_tab(s: &PanelState) -> El {
             }
         },
     ));
-    if show_pill {
-        dictation = dictation.row(controls::switch_row(
-            "show_words_row",
-            "Show words while you talk",
-            if show_words {
-                "The pill shows what you said so far."
-            } else {
-                "The pill shows only the sound level."
-            },
-            show_words,
-            |s: &mut PanelState, _| {
-                s.save_setting(|config| config.show_words = !config.show_words);
-            },
-        ));
-    }
     dictation = dictation
         .row(controls::switch_row(
             "corrections_row",
@@ -2850,21 +2719,11 @@ macro_rules! scenes {
 
 pub const PILL_SCENES: &[SceneEntry<PillState>] = scenes!(s;
     "bubble.idle" => (),
-    "bubble.motion" => s.preview = PillPreview::Motion { slow: false },
-    "bubble.motion.slow" => s.preview = PillPreview::Motion { slow: true },
+    "bubble.motion" => s.preview = PillPreview::Motion,
     "bubble.hover" => s.pill_hovered = true,
     "bubble.listening.quiet" => s.preview_listening(12, false),
     "bubble.listening.loud" => s.preview_listening(12, true),
-    "bubble.words" => s.preview_words(4, "Restart the Kubernetes pod, then check"),
-    "bubble.words.long" => s.preview_words(
-        12,
-        "I moved the design review to Thursday at 3 PM so the whole team can join",
-    ),
-    "bubble.words.limit" => s.preview_words(
-        115,
-        "Then we can go through the open questions about the onboarding flow",
-    ),
-    "bubble.transcribing" => s.status = HudStatus::Transcribing { since: Instant::now() },
+    "bubble.transcribing" => s.status = HudStatus::Transcribing,
     "bubble.success.copied" => s.preview_success(),
     "bubble.success.pasted" => s.preview_success(),
     "bubble.error" => s.preview_error("Microphone was disconnected"),
@@ -2992,7 +2851,7 @@ mod tests {
         PanelState, PillState, SettingsTab, PILL_SURFACE_SIZE,
     };
     use crate::config::{AppConfig, Settings};
-    use crate::dictation::{LiveWords, ViewChange};
+    use crate::dictation::ViewChange;
     #[cfg(not(target_os = "linux"))]
     use crate::hotkey::HotkeyBinding;
     use crate::paste::PasteInjector;
@@ -3059,9 +2918,7 @@ mod tests {
         assert!(panel.model_error.is_none());
         assert!(Arc::ptr_eq(panel.loading().unwrap(), &current));
 
-        panel.status = HudStatus::Transcribing {
-            since: Instant::now(),
-        };
+        panel.status = HudStatus::Transcribing;
         panel.selected_use_gpu = false;
         let engine = Arc::new(SttEngine::new(
             std::path::Path::new("."),
@@ -3115,7 +2972,7 @@ mod tests {
     }
 
     #[test]
-    fn hiding_pill_preserves_live_word_preference() {
+    fn pill_visibility_toggles_without_live_words() {
         let mut panel = test_panel(None);
         panel.active_tab = SettingsTab::Settings;
         let mut rt = panel_runtime(panel);
@@ -3123,15 +2980,11 @@ mod tests {
         scroll_to(&mut rt, "show_pill_row");
         rt.click("show_pill_row");
         rt.frame(0.2);
-        assert!(rt.find("show_words_row").is_none());
-        assert!(rt
-            .state
-            .settings
-            .get(|config| !config.show_pill && config.show_words));
+        assert!(!rt.state.settings.get(|config| config.show_pill));
         rt.click("show_pill_row");
         rt.frame(0.3);
-        assert!(rt.find("show_words_row").is_some());
-        assert!(rt.state.settings.get(|config| config.show_words));
+        assert!(rt.state.settings.get(|config| config.show_pill));
+        assert!(rt.find("show_words_row").is_none());
     }
 
     #[test]
@@ -3466,9 +3319,7 @@ mod tests {
         assert!(!rt.animating() && rt.next_wake().is_none());
         rt.set_system_reduced_motion(true);
         rt.update(|s, _| {
-            s.status = HudStatus::Transcribing {
-                since: Instant::now() - Duration::from_secs(1),
-            };
+            s.status = HudStatus::Transcribing;
         });
         rt.frame(0.5);
         assert!(!rt.animating() && rt.next_wake().is_none());
@@ -3477,15 +3328,19 @@ mod tests {
     #[test]
     fn preview_take_finishes_and_stops_scheduling_frames() {
         let mut pill = PillState::new(vec![], true, true, None);
-        pill.preview = super::PillPreview::Motion { slow: true };
+        pill.preview = super::PillPreview::Motion;
         let mut rt = Runtime::new(pill, pill_view, PILL_SURFACE_SIZE, Env::new(true, 1.0));
         rt.poll = Some(pill_poll);
         rt.frame(0.0);
         for frame in 1..=200 {
             rt.frame(1.0 / 60.0);
             match frame {
-                30 => assert!(matches!(rt.state.status, HudStatus::Listening { .. })),
-                90 => assert!(matches!(rt.state.status, HudStatus::Transcribing { .. })),
+                30 | 60 => {
+                    assert!(matches!(rt.state.status, HudStatus::Listening { .. }));
+                    assert!(rt.find("live_wave").is_some());
+                    assert!(rt.find("live_words").is_none(), "no partial transcript");
+                }
+                90 => assert!(matches!(rt.state.status, HudStatus::Transcribing)),
                 132 => assert!(matches!(rt.state.status, HudStatus::Success { .. })),
                 200 => assert!(matches!(rt.state.status, HudStatus::Idle)),
                 _ => {}
@@ -3507,9 +3362,7 @@ mod tests {
         rt.click("recording_overlay_pill");
         assert!(matches!(rx.try_recv(), Ok(CoordEvent::StopDictation)));
 
-        rt.state.status = HudStatus::Transcribing {
-            since: Instant::now(),
-        };
+        rt.state.status = HudStatus::Transcribing;
         rt.frame(0.0);
         rt.click("recording_overlay_pill");
         assert!(rx.try_recv().is_err());
@@ -3580,17 +3433,17 @@ mod tests {
     }
 
     #[test]
-    fn success_pill_shows_only_stop_to_transcript_time() {
+    fn success_pill_shows_only_trit_time() {
         use voice_stt_desktop::stt::{engine::LiveTranscript, StopTimes};
 
         let asked = Instant::now();
         let at = |ms| asked + Duration::from_millis(ms);
-        let take = LiveTranscript {
+        let mut take = LiveTranscript {
             text: "Ship it.".into(),
             said: None,
             audio: Vec::new(),
-            duration_secs: 2.0,
-            read_secs: 2.0,
+            duration_secs: 60.0,
+            read_secs: 60.0,
             read_took: Duration::from_millis(150),
             stop: StopTimes {
                 asked,
@@ -3608,8 +3461,11 @@ mod tests {
             PILL_SURFACE_SIZE,
             Env::new(true, 1.0),
         );
-        let expected = "70 ms";
-        for delivered in [85, 102] {
+        let expected = "150 ms";
+        for (stop_wait, delivered) in [(70, 85), (0, 102)] {
+            take.stop.dispatched = at(stop_wait.min(12));
+            take.stop.closed = at(stop_wait.min(15));
+            take.transcribed = at(stop_wait);
             assert_eq!(take.latency(at(delivered)).total_ms(), delivered);
             let change = ViewChange::Success {
                 transcription_ms: take.transcription_ms(),
@@ -3619,7 +3475,9 @@ mod tests {
             pill.frame(0.0);
             let tree = pill.accessibility_json().to_string();
             assert!(tree.contains(expected), "missing {expected} in {tree}");
-            for unwanted in ["Pasted", "Copied", "Ship it.", "85 ms", "102 ms"] {
+            for unwanted in [
+                "Pasted", "Copied", "Ship it.", "70 ms", "85 ms", "102 ms", "60 s", "<1 ms",
+            ] {
                 assert!(!tree.contains(unwanted), "unexpected {unwanted} in {tree}");
             }
         }
@@ -3653,7 +3511,6 @@ mod tests {
             &mut pill_rt,
             ViewChange::Listening {
                 wave: None,
-                words: LiveWords::default(),
                 #[cfg(windows)]
                 target: None,
             },
@@ -3664,10 +3521,7 @@ mod tests {
             &mut pill_rt,
             ViewChange::Transcribing { at_limit: true },
         );
-        assert!(matches!(
-            panel_rt.state.status,
-            HudStatus::Transcribing { .. }
-        ));
+        assert!(matches!(panel_rt.state.status, HudStatus::Transcribing));
         assert!(panel_rt.state.has_recovery());
 
         apply(

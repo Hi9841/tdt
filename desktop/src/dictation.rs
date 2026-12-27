@@ -24,22 +24,6 @@ use voice_stt_desktop::stt::{
     StopTimes, SttEngine, TakeOptions,
 };
 
-/// The words said so far, for the pill to sample on each frame.
-#[derive(Clone, Default)]
-pub struct LiveWords(Arc<Mutex<String>>);
-
-impl LiveWords {
-    fn set(&self, words: String) {
-        *self.0.lock() = words;
-    }
-
-    /// The words, when they are not the ones in `shown`.
-    pub fn newer_than(&self, shown: &str) -> Option<String> {
-        let words = self.0.lock();
-        (*words != shown).then(|| words.clone())
-    }
-}
-
 /// A take from its start until its pump has sent the last audio.
 struct LiveTake {
     stop: Arc<Mutex<Option<StopTimes>>>,
@@ -184,7 +168,6 @@ pub enum ViewChange {
     NeedModel,
     Listening {
         wave: Option<LiveWave>,
-        words: LiveWords,
         #[cfg(windows)]
         target: Option<isize>,
     },
@@ -613,15 +596,8 @@ impl Dictation {
         let events = self.events_tx.clone();
         let injector = Arc::clone(&self.injector);
         let settings = self.settings.clone();
-        let words = LiveWords::default();
-        let (use_dictionary, show_words) =
-            settings.get(|config| (config.use_dictionary, config.show_pill && config.show_words));
         let options = TakeOptions {
-            use_dictionary,
-            show_words: show_words.then(|| {
-                let words = words.clone();
-                Arc::new(move |said| words.set(said)) as _
-            }),
+            use_dictionary: settings.get(|config| config.use_dictionary),
         };
         self.take = Some(LiveTake::start(
             handle,
@@ -651,7 +627,6 @@ impl Dictation {
         self.phase = Phase::Recording;
         changes.push(ViewChange::Listening {
             wave: Some(wave),
-            words,
             #[cfg(windows)]
             target,
         });
@@ -1027,7 +1002,7 @@ fn log_delivery(
         String::new()
     };
     log::note(&format!(
-        "Delivery: {result}. App: {app}. Latency: {latency}. Take {:.1} s, last read {:.1} s in {:.0} ms ({:.0}x), {} characters ({steps}).{details}",
+        "Delivery: {result}. App: {app}. Latency: {latency}. Take {:.1} s, Trit read {:.1} s in {:.0} ms ({:.0}x), {} characters ({steps}).{details}",
         take.duration_secs,
         take.read_secs,
         take.read_took.as_secs_f32() * 1e3,

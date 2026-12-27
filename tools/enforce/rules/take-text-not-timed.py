@@ -4,7 +4,7 @@ MESSAGE = (
     "Do not let time choose the text of a take: join the read of its whole audio. "
     "TDT 0.9.12 to 0.9.35 took a read that was ready within 10 ms and had missed up to 120 ms "
     "of speech, so takes lost their last word on some computers and not on others. "
-    "Only `Preview`, which is never the text, may look at whether a read is done."
+    "Use the audio endpoint to select the read and join it even if it is still running."
 )
 
 FILES = [f"desktop/src/stt/{name}.rs" for name in ("take", "engine", "segment")]
@@ -12,9 +12,6 @@ FILES = [f"desktop/src/stt/{name}.rs" for name in ("take", "engine", "segment")]
 TIMED = {"recv_timeout", "recv_deadline", "wait_for", "wait_until", "wait_timeout", "wait_while_for", "park_timeout"}
 # A look at whether the read is done, which has another answer on each computer.
 LOOKS = {"is_done", "is_finished", "try_recv"}
-# Where a look cannot change the text.
-FREE = {"Preview", "Background"}
-
 BAD = [
     {
         "desktop/src/stt/engine.rs": """
@@ -53,14 +50,6 @@ impl Take {
         self.ahead.join().unwrap_or_else(|| self.read_all())
     }
 }
-impl Preview {
-    fn update(&mut self) {
-        if !self.read.is_done() { return; }
-    }
-}
-impl<T> Background<T> {
-    fn is_done(&self) -> bool { self.thread.is_finished() }
-}
 fn receive(audio: &Receiver<LiveAudio>) {
     let next = audio.try_recv();
 }
@@ -77,19 +66,8 @@ def check(repo):
             if callee is None or callee.kind() != "field_expression":
                 continue
             name = callee.field("field").text()
-            if name in TIMED:
+            # The pump sends Finish. An empty audio channel is not an endpoint.
+            if name == "try_recv" and callee.field("value").text() == "audio":
+                continue
+            if name in TIMED or name in LOOKS:
                 yield path, call
-            elif name in LOOKS and not allowed(call, callee, name):
-                yield path, call
-
-
-def allowed(call, callee, name):
-    # The audio channel: the pump ends each take with `Finish`, so an empty
-    # channel only means that there is no more audio yet.
-    if name == "try_recv" and callee.field("value").text() == "audio":
-        return True
-    for node in call.ancestors():
-        if node.kind() == "impl_item":
-            owner = node.field("type").text().split("<")[0]
-            return owner in FREE
-    return False

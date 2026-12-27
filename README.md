@@ -115,7 +115,7 @@ package manager. Your models and dictionary stay in your data directory.
 The shortcuts and automatic insertion in this section apply to Windows.
 
 <p align="center">
-  <img src="docs/images/app/usage-example.png" alt="Hold Ctrl+; and speak; Trit transcribes on your computer; the text is typed into your app and the pill shows Pasted" width="920">
+  <img src="docs/images/app/usage-example.png" alt="Hold Ctrl+; and speak; Trit transcribes on your computer; the text is typed into your app and the pill shows the transcription time" width="920">
 </p>
 
 | Action | How |
@@ -130,9 +130,8 @@ length, and leaves it on the clipboard. A recording can be up to 120 seconds lon
 appear, press Ctrl+V; the pill tells you why. For example, Windows does not
 let TDT type into an app that runs as administrator.
 
-While you talk, the pill shows your last words, with a new read about 12 times a second. A word
-can still change as Trit hears more. The text that TDT types always comes from a read of your
-whole recording, so it does not depend on the speed of your computer.
+While you talk, the pill shows the microphone level. TDT delivers the finished
+transcript once you stop recording.
 
 When you correct yourself, TDT writes what you meant: "I want pizza for lunch, wait, no,
 I want tacos." becomes "I want tacos for lunch." A small model of TDT's own marks the
@@ -140,14 +139,15 @@ words that you took back. It cannot write a word, so the text has only words tha
 and History keeps the original under **Show more**. See
 [desktop/corrector](desktop/corrector/README.md).
 
-After dictation, the pill shows only the time from releasing a hold or tapping
-to stop until the speech engine returns the transcript. Cleanup, copying and
-pasting happen afterward. History shows the same time for new dictations.
-Stats shows the median transcription time for recent measured dictations.
+After dictation, the pill shows the time Trit spent transcribing the audio.
+For a long recording, TDT adds up the time for the segments used in the final
+transcript, including those processed before you stopped. Recording time,
+pauses, text cleanup, copying and pasting are excluded. History and Stats use
+the same measurement for new dictations.
 
 | Ready | Listening | Transcribing, when it takes longer |
 |:---:|:---:|:---:|
-| <img src="docs/images/app/pill-idle.png" alt="The pill, ready" height="11"> | <img src="docs/images/app/pill-listening.png" alt="The pill while you speak, with the sound level and the words so far" height="36"> | <img src="docs/images/app/pill-transcribing.png" alt="The pill while Trit transcribes" height="14"> |
+| <img src="docs/images/app/pill-idle.png" alt="The pill, ready" height="11"> | <img src="docs/images/app/pill-listening.png" alt="The pill while you speak, with the sound level" height="25"> | <img src="docs/images/app/pill-transcribing.png" alt="The pill while Trit transcribes" height="14"> |
 
 <p align="center">
   <img src="docs/images/app/panel-history.png" alt="The Stats tab: your typical transcription time, the totals of all, and the recent transcripts" width="400">
@@ -162,7 +162,6 @@ Stats shows the median transcription time for recent measured dictations.
 | Speech model | Choose **Parakeet TDT v3 INT8** (2.51 GB, desktop default) or **Parakeet Unified English** (731 MB). A check mark shows the active model. |
 | Use GPU | Run the selected model on the GPU. The model files and precision stay the same when you switch devices. |
 | Show floating pill | Hide the pill during and between dictations. Recording sounds stay on. Turn it back on from Settings. |
-| Show words while you talk | Shows the words on the pill as you say them. On by default. |
 | Fix self-corrections | Leaves out the words that you take back ("Friday, no wait, Thursday"). On by default. |
 | Use dictionary | Apply your saved terms. With terms, Trit writes the text of Parakeet v3 on the CPU instead of on an NVIDIA GPU, which takes a little longer. Your dictionary file stays intact when you turn this off. |
 | Remove filler words | Removes "um", "uh", "erm", and "hmm". Words that can carry meaning, such as "like", stay. On by default. |
@@ -219,6 +218,6 @@ You can use, change, and share it for any noncommercial purpose. You cannot
 sell it or use it to make money. Versions 0.3.2 and older were released
 under Apache-2.0 and stay under that license.
 
-Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.30.0/LICENSE).
+Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.30.2/LICENSE).
 Model weights and third-party code have their own licenses. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before you share them.
