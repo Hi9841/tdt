@@ -57,6 +57,7 @@ pub fn fixture_stats(count: usize) -> AppStats {
         .map(|index| HistoryItem {
             text: TEXTS[index % TEXTS.len()].to_string(),
             latency_ms: LATENCIES[index % LATENCIES.len()],
+            transcription_ms: Some(LATENCIES[index % LATENCIES.len()]),
             timestamp: format!("{FIXTURE_DAY} 12:{:02}:00", 59 - index * 7),
             read_secs: SPEECH[index % SPEECH.len()],
             read_ms: SPEECH[index % SPEECH.len()] * 1.2 + 9.0,

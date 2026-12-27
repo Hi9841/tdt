@@ -128,6 +128,13 @@ pub struct LiveTranscript {
 }
 
 impl LiveTranscript {
+    /// Time from the stop request until the speech engine returns its text.
+    pub fn transcription_ms(&self) -> u64 {
+        self.transcribed
+            .saturating_duration_since(self.stop.asked)
+            .as_millis() as u64
+    }
+
     /// The wait from the stop request until `delivered`, in its parts.
     pub fn latency(&self, delivered: Instant) -> Latency {
         Latency {
@@ -148,8 +155,7 @@ impl LiveTranscript {
     }
 }
 
-/// The wait the user feels after a take, from the stop request until the
-/// text is in the app.
+/// Time from the stop request through input submission or clipboard delivery.
 #[derive(Clone, Copy, Debug)]
 pub struct Latency {
     /// The microphone stayed open for the end of the last word.

@@ -395,7 +395,7 @@ fn main() {
                 },
             );
         }
-        if !open_panel {
+        if !open_panel && services.settings.get(|config| config.show_pill) {
             pill_handle.show();
         }
     }
@@ -586,8 +586,8 @@ fn run_coordinator(
                         app_handle.update(|panel, _| panel.hotkey_capturing = false);
                     }
                     #[cfg(any(windows, target_os = "macos"))]
-                    HotkeyAction::PressStarted(generation) => {
-                        input.push(Input::Press(generation));
+                    HotkeyAction::PressStarted { asked, generation } => {
+                        input.push(Input::Press { asked, generation });
                     }
                     #[cfg(any(windows, target_os = "macos"))]
                     HotkeyAction::HoldReleased { asked, generation } => {
@@ -767,13 +767,11 @@ fn dispatch_changes(
         }
         if close_settings && panel.keep_running_on_close {
             panel.restore_focus_on_close = true;
+            panel.show_pill_if_enabled();
             tx.close_window();
         }
     });
 
-    if close_settings && keep_running_on_close {
-        pill_handle.show();
-    }
     if need_model {
         open_panel_ui(
             app_handle,

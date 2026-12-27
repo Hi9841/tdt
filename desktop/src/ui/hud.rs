@@ -50,7 +50,6 @@ const LIVE_BAR_MAX: f32 = 13.0;
 const MESSAGE_H: f32 = 36.0;
 const MESSAGE_PAD: f32 = 16.0;
 const MESSAGE_MAX_W: f32 = 360.0;
-const SNIPPET_MAX_W: f32 = 170.0;
 const ERROR_MAX_W: f32 = 230.0;
 const SNIPPET_CHARS: usize = 80;
 const PILL_GAP: f32 = 10.0;
@@ -89,9 +88,7 @@ pub enum HudStatus {
         since: Instant,
     },
     Success {
-        text: String,
-        auto_pasted: bool,
-        latency_ms: u64,
+        transcription_ms: u64,
         finished_at: Instant,
     },
     Error {
@@ -406,7 +403,7 @@ impl PillState {
             }
             self.after_words = !self.words.is_empty();
             self.end_live();
-            self.preview_success(true);
+            self.preview_success();
             pill_motion(tx, false);
         } else {
             self.status = HudStatus::Idle;
@@ -416,11 +413,9 @@ impl PillState {
         true
     }
 
-    fn preview_success(&mut self, auto_pasted: bool) {
+    fn preview_success(&mut self) {
         self.status = HudStatus::Success {
-            text: "Restart the Kubernetes pod, then check the PostgreSQL logs.".into(),
-            auto_pasted,
-            latency_ms: 27,
+            transcription_ms: 27,
             finished_at: Instant::now(),
         };
     }
@@ -453,20 +448,14 @@ impl PillState {
                 )
             }
             HudStatus::Success {
-                text: said,
-                auto_pasted,
-                latency_ms,
-                ..
+                transcription_ms, ..
             } => {
-                let message = message
-                    .child(label(if *auto_pasted { "Pasted" } else { "Copied" }))
-                    .child(pill_snippet(said, theme::soft(), SNIPPET_MAX_W))
-                    .child(
-                        text(format_latency_ms(*latency_ms))
-                            .font(theme::PILL_META)
-                            .color(theme::soft())
-                            .nowrap(),
-                    );
+                let message = message.child(
+                    text(format_latency_ms(*transcription_ms))
+                        .font(theme::PILL_META)
+                        .color(theme::text())
+                        .nowrap(),
+                );
                 if !self.has_recovery {
                     return Some(message);
                 }
@@ -1007,7 +996,13 @@ impl PanelState {
             if restore {
                 crate::ui::window_util::restore_previous_foreground();
             }
-            if let Some(pill) = &self.pill_handle {
+            self.show_pill_if_enabled();
+        }
+    }
+
+    pub(crate) fn show_pill_if_enabled(&self) {
+        if let Some(pill) = &self.pill_handle {
+            if self.settings.get(|config| config.show_pill) {
                 pill.show();
             }
         }
@@ -1505,9 +1500,7 @@ impl PanelState {
                 }
             }
             ViewChange::Success {
-                text,
-                auto_pasted,
-                latency_ms,
+                transcription_ms,
                 notice,
             } => {
                 if !self.preview {
@@ -1515,9 +1508,7 @@ impl PanelState {
                 }
                 self.recovery = notice.map(|(message, kind)| Recovery { message, kind });
                 self.status = HudStatus::Success {
-                    text,
-                    auto_pasted,
-                    latency_ms,
+                    transcription_ms,
                     finished_at: Instant::now(),
                 };
             }
@@ -1965,17 +1956,10 @@ fn render_engine_card(s: &PanelState) -> El {
         .border(1.0, theme::edge())
         .child(heading);
     if let Some(recent) = recent {
-        let figures = row()
-            .w_full()
-            .gap(8.0)
-            .child(figure(
-                format_latency_ms(recent.wait_ms),
-                "typical wait after you stop".into(),
-            ))
-            .child(figure(
-                format_latency_ms(recent.read_ms.round() as u64),
-                format!("to transcribe {:.1} s", recent.read_secs),
-            ));
+        let figures = row().w_full().gap(8.0).child(figure(
+            format_latency_ms(recent.wait_ms),
+            "typical transcription time after you stop".into(),
+        ));
         card = card
             .child(figures)
             .child(el().w_full().h(1.0).fill(theme::edge()));
@@ -2131,9 +2115,11 @@ fn render_stats_tab(s: &PanelState) -> El {
                         .gap(8.0)
                         .child(
                             text(format!(
-                                "{} · {}{}",
+                                "{}{}{}",
                                 short_time(&item.timestamp, &today),
-                                format_latency_ms(item.latency_ms),
+                                item.transcription_ms
+                                    .map(|ms| format!(" · {}", format_latency_ms(ms)))
+                                    .unwrap_or_default(),
                                 if item.said.is_some() {
                                     " · corrected"
                                 } else {
@@ -2469,16 +2455,32 @@ fn render_settings_tab(s: &PanelState) -> El {
         }
     }
 
-    let (show_words, fix_corrections, remove_fillers, use_dictionary) = s.settings.get(|config| {
-        (
-            config.show_words,
-            config.fix_corrections,
-            config.remove_fillers,
-            config.use_dictionary,
-        )
-    });
-    dictation = dictation
-        .row(controls::switch_row(
+    let (show_pill, show_words, fix_corrections, remove_fillers, use_dictionary) =
+        s.settings.get(|config| {
+            (
+                config.show_pill,
+                config.show_words,
+                config.fix_corrections,
+                config.remove_fillers,
+                config.use_dictionary,
+            )
+        });
+    dictation = dictation.row(controls::switch_row(
+        "show_pill_row",
+        "Show floating pill",
+        "Sounds still play when hidden.",
+        show_pill,
+        |s: &mut PanelState, _| {
+            s.save_setting(|config| config.show_pill = !config.show_pill);
+            if let Some(pill) = &s.pill_handle {
+                if !s.settings.get(|config| config.show_pill) {
+                    pill.hide();
+                }
+            }
+        },
+    ));
+    if show_pill {
+        dictation = dictation.row(controls::switch_row(
             "show_words_row",
             "Show words while you talk",
             if show_words {
@@ -2490,7 +2492,9 @@ fn render_settings_tab(s: &PanelState) -> El {
             |s: &mut PanelState, _| {
                 s.save_setting(|config| config.show_words = !config.show_words);
             },
-        ))
+        ));
+    }
+    dictation = dictation
         .row(controls::switch_row(
             "corrections_row",
             "Fix self-corrections",
@@ -2861,8 +2865,8 @@ pub const PILL_SCENES: &[SceneEntry<PillState>] = scenes!(s;
         "Then we can go through the open questions about the onboarding flow",
     ),
     "bubble.transcribing" => s.status = HudStatus::Transcribing { since: Instant::now() },
-    "bubble.success.copied" => s.preview_success(false),
-    "bubble.success.pasted" => s.preview_success(true),
+    "bubble.success.copied" => s.preview_success(),
+    "bubble.success.pasted" => s.preview_success(),
     "bubble.error" => s.preview_error("Microphone was disconnected"),
     "bubble.setup" => s.model_ready = false,
     "bubble.no-speech" => {
@@ -2872,9 +2876,7 @@ pub const PILL_SCENES: &[SceneEntry<PillState>] = scenes!(s;
     "bubble.copy-failed" => s.preview_error("Could not copy text. Open History to copy the saved transcript."),
     "bubble.paste-fallback" => {
         s.status = HudStatus::Success {
-            text: "This transcript is ready to paste.".into(),
-            auto_pasted: false,
-            latency_ms: 240,
+            transcription_ms: 240,
             finished_at: Instant::now(),
         };
         s.has_recovery = true;
@@ -3113,6 +3115,26 @@ mod tests {
     }
 
     #[test]
+    fn hiding_pill_preserves_live_word_preference() {
+        let mut panel = test_panel(None);
+        panel.active_tab = SettingsTab::Settings;
+        let mut rt = panel_runtime(panel);
+        rt.frame(0.0);
+        scroll_to(&mut rt, "show_pill_row");
+        rt.click("show_pill_row");
+        rt.frame(0.2);
+        assert!(rt.find("show_words_row").is_none());
+        assert!(rt
+            .state
+            .settings
+            .get(|config| !config.show_pill && config.show_words));
+        rt.click("show_pill_row");
+        rt.frame(0.3);
+        assert!(rt.find("show_words_row").is_some());
+        assert!(rt.state.settings.get(|config| config.show_words));
+    }
+
+    #[test]
     fn panel_fillers_and_gpu_switches_toggle_cross_platform() {
         let mut panel = test_panel(None);
         panel.active_tab = SettingsTab::Settings;
@@ -3123,6 +3145,7 @@ mod tests {
         let mut rt = panel_runtime(panel);
         rt.frame(0.0);
 
+        scroll_to(&mut rt, "fillers_row");
         rt.click("fillers_row");
         assert_eq!(
             rt.state.settings.get(|config| config.remove_fillers),
@@ -3497,9 +3520,7 @@ mod tests {
         // Pill poll schedules a wake while Success is fresh, then expires to Idle.
         let mut pill = PillState::new(vec!["Ctrl".into(), ";".into()], true, false, None);
         pill.status = HudStatus::Success {
-            text: "Hello world.".into(),
-            auto_pasted: true,
-            latency_ms: 42,
+            transcription_ms: 42,
             finished_at: Instant::now(),
         };
         let mut pill_rt = Runtime::new(pill, pill_view, PILL_SURFACE_SIZE, Env::new(true, 1.0));
@@ -3512,9 +3533,7 @@ mod tests {
         assert!(matches!(pill_rt.state.status, HudStatus::Success { .. }));
 
         pill_rt.state.status = HudStatus::Success {
-            text: "Hello world.".into(),
-            auto_pasted: true,
-            latency_ms: 42,
+            transcription_ms: 42,
             finished_at: Instant::now() - Duration::from_secs(3),
         };
         pill_rt.update(|s, tx| {
@@ -3558,6 +3577,52 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn success_pill_shows_only_stop_to_transcript_time() {
+        use voice_stt_desktop::stt::{engine::LiveTranscript, StopTimes};
+
+        let asked = Instant::now();
+        let at = |ms| asked + Duration::from_millis(ms);
+        let take = LiveTranscript {
+            text: "Ship it.".into(),
+            said: None,
+            audio: Vec::new(),
+            duration_secs: 2.0,
+            read_secs: 2.0,
+            read_took: Duration::from_millis(150),
+            stop: StopTimes {
+                asked,
+                dispatched: at(12),
+                closed: at(15),
+                packet_age_ms: 0,
+            },
+            transcribed: at(70),
+            diagnostics: Default::default(),
+        };
+        let mut panel = panel_runtime(test_panel(None));
+        let mut pill = Runtime::new(
+            PillState::new(vec![], true, false, None),
+            pill_view,
+            PILL_SURFACE_SIZE,
+            Env::new(true, 1.0),
+        );
+        let expected = "70 ms";
+        for delivered in [85, 102] {
+            assert_eq!(take.latency(at(delivered)).total_ms(), delivered);
+            let change = ViewChange::Success {
+                transcription_ms: take.transcription_ms(),
+                notice: None,
+            };
+            panel.update(|s, tx| pill.update(s.apply_change(change, tx)));
+            pill.frame(0.0);
+            let tree = pill.accessibility_json().to_string();
+            assert!(tree.contains(expected), "missing {expected} in {tree}");
+            for unwanted in ["Pasted", "Copied", "Ship it.", "85 ms", "102 ms"] {
+                assert!(!tree.contains(unwanted), "unexpected {unwanted} in {tree}");
+            }
+        }
     }
 
     #[test]
@@ -3609,9 +3674,7 @@ mod tests {
             &mut panel_rt,
             &mut pill_rt,
             ViewChange::Success {
-                text: "Ship it.".into(),
-                auto_pasted: true,
-                latency_ms: 85,
+                transcription_ms: 85,
                 notice: None,
             },
         );

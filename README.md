@@ -140,18 +140,17 @@ words that you took back. It cannot write a word, so the text has only words tha
 and History keeps the original under **Show more**. See
 [desktop/corrector](desktop/corrector/README.md).
 
-The time on the pill and in History is the wait you feel: from the moment you
-ask to stop (you release a hold, or press the key for a tap) until the text is
-in your app. **Stats** shows your typical wait and how long Trit takes to transcribe your
-speech, both measured on your last dictations. `%LOCALAPPDATA%\TDT\tdt.log` splits each
-wait into three parts: the end of your last word, the model, and the delivery.
+After dictation, the pill shows only the time from releasing a hold or tapping
+to stop until the speech engine returns the transcript. Cleanup, copying and
+pasting happen afterward. History shows the same time for new dictations.
+Stats shows the median transcription time for recent measured dictations.
 
-| Ready | Listening | Transcribing, when it takes longer | Pasted |
-|:---:|:---:|:---:|:---:|
-| <img src="docs/images/app/pill-idle.png" alt="The pill, ready" height="11"> | <img src="docs/images/app/pill-listening.png" alt="The pill while you speak, with the sound level and the words so far" height="36"> | <img src="docs/images/app/pill-transcribing.png" alt="The pill while Trit transcribes" height="14"> | <img src="docs/images/app/pill-pasted.png" alt="The pill after the text is typed, with the time from the stop to the text" height="36"> |
+| Ready | Listening | Transcribing, when it takes longer |
+|:---:|:---:|:---:|
+| <img src="docs/images/app/pill-idle.png" alt="The pill, ready" height="11"> | <img src="docs/images/app/pill-listening.png" alt="The pill while you speak, with the sound level and the words so far" height="36"> | <img src="docs/images/app/pill-transcribing.png" alt="The pill while Trit transcribes" height="14"> |
 
 <p align="center">
-  <img src="docs/images/app/panel-history.png" alt="The Stats tab: your typical wait and the read time of your last dictations, the totals of all, and the recent transcripts" width="400">
+  <img src="docs/images/app/panel-history.png" alt="The Stats tab: your typical transcription time, the totals of all, and the recent transcripts" width="400">
   &nbsp;
   <img src="docs/images/app/panel-settings.png" alt="The Settings tab: shortcut, auto-paste, filler words, model, dictionary, startup, and updates" width="400">
 </p>
@@ -162,6 +161,7 @@ wait into three parts: the end of your last word, the model, and the delivery.
 |---|---|
 | Speech model | Choose **Parakeet TDT v3 INT8** (2.51 GB, desktop default) or **Parakeet Unified English** (731 MB). A check mark shows the active model. |
 | Use GPU | Run the selected model on the GPU. The model files and precision stay the same when you switch devices. |
+| Show floating pill | Hide the pill during and between dictations. Recording sounds stay on. Turn it back on from Settings. |
 | Show words while you talk | Shows the words on the pill as you say them. On by default. |
 | Fix self-corrections | Leaves out the words that you take back ("Friday, no wait, Thursday"). On by default. |
 | Use dictionary | Apply your saved terms. With terms, Trit writes the text of Parakeet v3 on the CPU instead of on an NVIDIA GPU, which takes a little longer. Your dictionary file stays intact when you turn this off. |

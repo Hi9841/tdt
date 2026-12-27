@@ -1,5 +1,7 @@
 pub fn format_latency_ms(latency_ms: u64) -> String {
-    if latency_ms < 1000 {
+    if latency_ms == 0 {
+        "<1 ms".to_string()
+    } else if latency_ms < 1000 {
         format!("{latency_ms} ms")
     } else {
         format!("{:.1} s", latency_ms as f32 / 1e3)
@@ -93,4 +95,17 @@ pub fn first_sentence(text: &str) -> &str {
         .match_indices(['.', '!', '?'])
         .find(|(end, _)| trimmed[end + 1..].starts_with(char::is_whitespace))
         .map_or(trimmed, |(end, _)| &trimmed[..end])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::format_latency_ms;
+
+    #[test]
+    fn submillisecond_wait_does_not_claim_instant_delivery() {
+        assert_eq!(format_latency_ms(0), "<1 ms");
+        assert_eq!(format_latency_ms(1), "1 ms");
+        assert_eq!(format_latency_ms(999), "999 ms");
+        assert_eq!(format_latency_ms(1500), "1.5 s");
+    }
 }

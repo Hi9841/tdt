@@ -15,7 +15,7 @@ pub struct DeliverySteps {
     pub copy: Duration,
     pub focus: Duration,
     pub typing: Duration,
-    /// When the text was in the app. The wait of the user ends here.
+    /// When the OS accepted the final input. The target may render it later.
     #[cfg(any(windows, target_os = "macos"))]
     pub typed_at: Option<Instant>,
 }

@@ -73,6 +73,7 @@ fn salvage_config(content: &str) -> Option<AppConfig> {
         auto_paste: json_field(object, "auto_paste").unwrap_or(defaults.auto_paste),
         remove_fillers: json_field(object, "remove_fillers").unwrap_or(defaults.remove_fillers),
         use_dictionary: json_field(object, "use_dictionary").unwrap_or(defaults.use_dictionary),
+        show_pill: json_field(object, "show_pill").unwrap_or(defaults.show_pill),
         show_words: json_field(object, "show_words").unwrap_or(defaults.show_words),
         fix_corrections: json_field(object, "fix_corrections").unwrap_or(defaults.fix_corrections),
         check_updates: json_field(object, "check_updates").unwrap_or(defaults.check_updates),
@@ -138,6 +139,8 @@ pub struct AppConfig {
     pub remove_fillers: bool,
     /// Apply saved spellings on the next take without modifying the dictionary file.
     pub use_dictionary: bool,
+    /// Show the floating pill independently of the recording sounds.
+    pub show_pill: bool,
     /// Show the words on the pill while the user talks.
     pub show_words: bool,
     /// Drop the words that the user takes back ("Friday, no wait, Thursday").
@@ -161,6 +164,7 @@ impl Default for AppConfig {
             auto_paste: cfg!(windows),
             remove_fillers: true,
             use_dictionary: true,
+            show_pill: true,
             show_words: true,
             fix_corrections: true,
             check_updates: true,
@@ -292,7 +296,11 @@ impl Settings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryItem {
     pub text: String,
+    /// Kept for older builds, which required this field and included delivery.
     pub latency_ms: u64,
+    /// Absent on older entries whose transcription time cannot be recovered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcription_ms: Option<u64>,
     pub timestamp: String,
     /// The speech of the last read of the take, and how long the model took
     /// for it. 0 for a take of TDT 0.9.35 or older.
@@ -318,11 +326,8 @@ pub struct AppStats {
 /// What the last takes had, for the Stats page.
 #[derive(Clone, Copy, Debug)]
 pub struct RecentSpeed {
-    /// The middle wait from the stop until the text was in the app.
+    /// Median stop-to-transcript time for entries with this measurement.
     pub wait_ms: u64,
-    /// The average speech of the read that ended a text, and its time.
-    pub read_secs: f32,
-    pub read_ms: f32,
     /// The number of takes behind these figures.
     pub takes: usize,
 }
@@ -349,7 +354,8 @@ impl AppStats {
     }
 
     /// Adds a take to the totals and to History, in memory.
-    pub fn record(&mut self, take: &LiveTranscript, latency_ms: u64) {
+    pub fn record(&mut self, take: &LiveTranscript) {
+        let latency_ms = take.transcription_ms();
         self.total_words += take.text.split_whitespace().count();
         self.total_seconds += take.duration_secs;
         self.total_transcriptions += 1;
@@ -360,6 +366,7 @@ impl AppStats {
             HistoryItem {
                 text: take.text.clone(),
                 latency_ms,
+                transcription_ms: Some(latency_ms),
                 timestamp: crate::clock::local_hms(),
                 read_secs: take.read_secs,
                 read_ms: take.read_took.as_secs_f32() * 1e3,
@@ -375,17 +382,15 @@ impl AppStats {
     /// The figures of the takes in History that TDT measured, or `None`
     /// before the first one.
     pub fn recent_speed(&self) -> Option<RecentSpeed> {
-        let measured: Vec<_> = self.history.iter().filter(|it| it.read_ms > 0.0).collect();
-        let mut waits: Vec<u64> = measured.iter().map(|item| item.latency_ms).collect();
+        let mut waits: Vec<_> = self
+            .history
+            .iter()
+            .filter_map(|item| item.transcription_ms)
+            .collect();
         waits.sort_unstable();
         let takes = waits.len();
-        let average = |of: fn(&HistoryItem) -> f32| {
-            measured.iter().map(|item| of(item)).sum::<f32>() / takes as f32
-        };
         Some(RecentSpeed {
             wait_ms: *waits.get(takes / 2)?,
-            read_secs: average(|item| item.read_secs),
-            read_ms: average(|item| item.read_ms),
             takes,
         })
     }
@@ -412,6 +417,20 @@ mod tests {
     use super::AppConfig;
 
     #[test]
+    fn old_delivery_times_are_not_transcription_measurements() {
+        let mut stats: super::AppStats = serde_json::from_str(
+            r#"{"history":[{"text":"Old","timestamp":"yesterday","latency_ms":900,"read_ms":30}]}"#,
+        )
+        .unwrap();
+        assert!(stats.recent_speed().is_none());
+        let mut new = stats.history[0].clone();
+        new.transcription_ms = Some(70);
+        stats.history.push(new);
+        let measured = stats.recent_speed().unwrap();
+        assert_eq!((measured.takes, measured.wait_ms), (1, 70));
+    }
+
+    #[test]
     fn default_use_gpu_is_false() {
         assert!(!AppConfig::default().use_gpu);
     }
@@ -430,6 +449,16 @@ mod tests {
         assert!(!parsed.auto_paste);
         assert_eq!(parsed.model_id, "parakeet-redux");
         assert!(parsed.use_dictionary);
+        assert!(parsed.show_pill);
+    }
+
+    #[test]
+    fn hidden_pill_survives_reload_and_salvage() {
+        let text = r#"{"show_pill":false}"#;
+        let saved =
+            serde_json::to_string(&serde_json::from_str::<AppConfig>(text).unwrap()).unwrap();
+        assert!(!serde_json::from_str::<AppConfig>(&saved).unwrap().show_pill);
+        assert!(!super::salvage_config(&saved).unwrap().show_pill);
     }
 
     #[test]

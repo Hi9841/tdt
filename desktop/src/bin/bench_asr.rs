@@ -295,7 +295,7 @@ fn bench_model(spec: &ModelSpec, clips: &[Clip], options: &Options) {
                     first_words.extend(times.first().map(|at| (*at - started).as_millis()));
                     gaps.extend(times.windows(2).map(|pair| (pair[1] - pair[0]).as_millis()));
                     audio += f64::from(clip.duration_secs);
-                    let latency_ms = res.latency(res.transcribed).total_ms();
+                    let latency_ms = res.transcription_ms();
                     latencies.push(latency_ms);
                     speeds.push(res.speed());
                     whole_runs += usize::from(res.diagnostics.whole_again);

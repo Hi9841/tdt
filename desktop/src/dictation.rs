@@ -192,9 +192,7 @@ pub enum ViewChange {
         at_limit: bool,
     },
     Success {
-        text: String,
-        auto_pasted: bool,
-        latency_ms: u64,
+        transcription_ms: u64,
         notice: Option<(String, ErrorKind)>,
     },
     #[cfg(any(windows, target_os = "macos"))]
@@ -233,7 +231,7 @@ enum Restart {
 #[derive(Clone, Copy, Debug)]
 pub enum Input {
     #[cfg(any(windows, target_os = "macos"))]
-    Press(u64),
+    Press { asked: Instant, generation: u64 },
     #[cfg(any(windows, target_os = "macos"))]
     HoldReleased { asked: Instant, generation: u64 },
     #[cfg(any(windows, target_os = "macos"))]
@@ -363,7 +361,10 @@ impl Dictation {
         if clicked && !self.is_busy() {
             #[cfg(any(windows, target_os = "macos"))]
             {
-                input.push(Input::Press(typed_generation()));
+                input.push(Input::Press {
+                    asked: Instant::now(),
+                    generation: typed_generation(),
+                });
                 input.push(Input::Toggled(Instant::now()));
             }
             #[cfg(target_os = "linux")]
@@ -412,8 +413,11 @@ impl Dictation {
                 // restart has no purpose.
                 #[cfg(any(windows, target_os = "macos"))]
                 let (restart, pressed) = (
-                    Input::Press(_generation),
-                    input.iter().any(|i| matches!(i, Input::Press(_))),
+                    Input::Press {
+                        asked: Instant::now(),
+                        generation: _generation,
+                    },
+                    input.iter().any(|i| matches!(i, Input::Press { .. })),
                 );
                 #[cfg(target_os = "linux")]
                 let (restart, pressed) = (
@@ -432,7 +436,9 @@ impl Dictation {
         for input in input {
             match input {
                 #[cfg(any(windows, target_os = "macos"))]
-                Input::Press(generation) => self.press(generation, &mut changes, &mut stop_now),
+                Input::Press { asked, generation } => {
+                    self.press(asked, generation, &mut changes, &mut stop_now)
+                }
                 #[cfg(any(windows, target_os = "macos"))]
                 Input::HoldReleased { asked, generation } => {
                     self.release(asked, Some(generation), &mut stop_now)
@@ -441,7 +447,7 @@ impl Dictation {
                 Input::Toggled(asked) => self.release(asked, None, &mut stop_now),
                 #[cfg(target_os = "linux")]
                 Input::Start | Input::Toggle if !self.is_busy() => {
-                    self.press(0, &mut changes, &mut stop_now)
+                    self.press(Instant::now(), 0, &mut changes, &mut stop_now)
                 }
                 #[cfg(target_os = "linux")]
                 Input::Toggle | Input::Stop if self.recording() => stop_now = true,
@@ -528,7 +534,13 @@ impl Dictation {
         }
     }
 
-    fn press(&mut self, generation: u64, changes: &mut Vec<ViewChange>, stop_now: &mut bool) {
+    fn press(
+        &mut self,
+        asked: Instant,
+        generation: u64,
+        changes: &mut Vec<ViewChange>,
+        stop_now: &mut bool,
+    ) {
         // Snapshot the before-press state; it is cleared on every release,
         // so a swallowed press can never stop a take it did not start.
         self.recording_before_press = self.recording();
@@ -536,7 +548,7 @@ impl Dictation {
             if let Some(take) = &self.take {
                 take.typing_generation.store(generation, Ordering::SeqCst);
             }
-            self.stop_on_shortcut(Instant::now());
+            self.stop_on_shortcut(asked);
             *stop_now = true;
         }
         // One take at a time: the recorder and the engine have one session.
@@ -603,7 +615,7 @@ impl Dictation {
         let settings = self.settings.clone();
         let words = LiveWords::default();
         let (use_dictionary, show_words) =
-            settings.get(|config| (config.use_dictionary, config.show_words));
+            settings.get(|config| (config.use_dictionary, config.show_pill && config.show_words));
         let options = TakeOptions {
             use_dictionary,
             show_words: show_words.then(|| {
@@ -674,10 +686,8 @@ impl Dictation {
         while let Ok(event) = self.events_rx.try_recv() {
             match event {
                 InternalEvent::TranscribeSuccess {
-                    text,
-                    auto_pasted,
                     notice,
-                    latency_ms,
+                    transcription_ms,
                 } => {
                     let late_start = self.end_take();
                     play_sound(SoundEffect::Success);
@@ -697,9 +707,7 @@ impl Dictation {
                             })
                         });
                     changes.push(ViewChange::Success {
-                        text,
-                        auto_pasted,
-                        latency_ms,
+                        transcription_ms,
                         notice,
                     });
                 }
@@ -753,10 +761,8 @@ impl Dictation {
 /// What the engine thread of a take tells the UI loop.
 enum InternalEvent {
     TranscribeSuccess {
-        text: String,
-        auto_pasted: bool,
         notice: Option<String>,
-        latency_ms: u64,
+        transcription_ms: u64,
     },
     #[cfg(any(windows, target_os = "macos"))]
     PostDelivery {
@@ -817,14 +823,12 @@ fn enqueue_post_delivery(job: PostDeliveryJob) {
     // Keep the queue order even if the UI starts the next take as soon as it sees success.
     let _submit = SUBMIT.lock();
     #[cfg(any(windows, target_os = "macos"))]
-    if let CopyPlan::Inserted(latency, _) = job.plan {
+    if let CopyPlan::Inserted(..) = job.plan {
         emit_event(
             &job.events,
             InternalEvent::TranscribeSuccess {
-                text: job.result.text.clone(),
-                auto_pasted: true,
                 notice: None,
-                latency_ms: latency.total_ms(),
+                transcription_ms: job.result.transcription_ms(),
             },
         );
     }
@@ -868,7 +872,7 @@ impl PostDeliveryJob {
             &self.result,
             self.steps,
         );
-        AppStats::update(|stats| stats.record(&self.result, latency.total_ms()));
+        AppStats::update(|stats| stats.record(&self.result));
         let event = match delivered {
             #[cfg(any(windows, target_os = "macos"))]
             Ok(DeliveryOutcome::Inserted(_) | DeliveryOutcome::PastedNotCopied(_)) => {
@@ -878,8 +882,6 @@ impl PostDeliveryJob {
                 }
             }
             Ok(_outcome) => InternalEvent::TranscribeSuccess {
-                text: self.result.text,
-                auto_pasted: false,
                 #[cfg(target_os = "linux")]
                 notice: None,
                 #[cfg(any(windows, target_os = "macos"))]
@@ -887,7 +889,7 @@ impl PostDeliveryJob {
                     DeliveryOutcome::CopiedFallback(reason) => Some(reason.notice()),
                     _ => None,
                 },
-                latency_ms: latency.total_ms(),
+                transcription_ms: self.result.transcription_ms(),
             },
             Err(error) => InternalEvent::TranscribeError(format!(
                 "Could not copy text. Open History to copy the saved transcript. {error}"
