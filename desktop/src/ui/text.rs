@@ -30,11 +30,15 @@ pub fn short_time(timestamp: &str, now: &str) -> String {
     parts().unwrap_or_else(|| timestamp.to_string())
 }
 
-/// The adapter of Trit (`NVIDIA GeForce RTX 4090, CUDA sm_89, f16+i8 TC`)
-/// without the maker and the technical part.
+/// Apple Silicon reports the same chip name for the CPU and the GPU.
+/// Keep the backend from Trit so both Stats and Settings identify Metal.
 pub fn adapter_name(adapter: &str) -> String {
-    let name = adapter.split(',').next().unwrap_or(adapter).trim();
-    name.strip_prefix("NVIDIA ").unwrap_or(name).to_string()
+    let mut fields = adapter.split(',').map(str::trim);
+    let name = fields.next().unwrap_or_default();
+    match fields.next() {
+        Some("Metal") => format!("Metal GPU ({name})"),
+        _ => name.strip_prefix("NVIDIA ").unwrap_or(name).to_string(),
+    }
 }
 
 /// `31262` as `31,262`.
@@ -85,7 +89,26 @@ pub fn first_sentence(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::format_latency_ms;
+    use super::{adapter_name, format_latency_ms};
+
+    #[test]
+    fn apple_gpu_labels_keep_the_metal_backend() {
+        for adapter in [
+            "Apple M5 Pro, Metal, f16 (native Metal 4 tensor ops)",
+            "Apple M5 Pro, Metal, f16 (native Metal 3 simdgroup_matrix)",
+        ] {
+            assert_eq!(adapter_name(adapter), "Metal GPU (Apple M5 Pro)");
+        }
+        assert_eq!(
+            adapter_name("NVIDIA GeForce RTX 4090, CUDA sm_89, f16+i8 TC"),
+            "GeForce RTX 4090"
+        );
+        assert_eq!(
+            adapter_name("Radeon RX 7900, Vulkan, f16"),
+            "Radeon RX 7900"
+        );
+        assert_eq!(adapter_name("Some GPU"), "Some GPU");
+    }
 
     #[test]
     fn submillisecond_wait_does_not_claim_instant_delivery() {

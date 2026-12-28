@@ -1272,13 +1272,14 @@ impl PanelState {
         self.sync_tray();
     }
 
-    /// Where the model runs, for the user: `GeForce RTX 4090`.
+    /// The active engine takes precedence over a cached adapter during a switch.
     fn device_name(&self) -> String {
-        match &self.gpu_adapter {
-            Some(adapter) => adapter_name(adapter),
-            None if self.active_use_gpu => "the GPU".to_string(),
-            None => "the CPU".to_string(),
+        if !self.active_use_gpu {
+            return "the CPU".to_string();
         }
+        self.gpu_adapter
+            .as_deref()
+            .map_or_else(|| "the GPU".to_string(), adapter_name)
     }
 
     fn model_dir(&self) -> Option<std::path::PathBuf> {
@@ -2985,6 +2986,19 @@ mod tests {
         rt.frame(0.3);
         assert!(rt.state.settings.get(|config| config.show_pill));
         assert!(rt.find("show_words_row").is_none());
+    }
+
+    #[test]
+    fn device_label_follows_the_active_engine_during_a_switch() {
+        let mut panel = test_panel(None);
+        panel.selected_use_gpu = true;
+        panel.active_use_gpu = false;
+        panel.gpu_adapter = Some("Apple M5 Pro, Metal, f16 (native Metal 4 tensor ops)".into());
+        assert_eq!(panel.device_name(), "the CPU");
+        panel.active_use_gpu = true;
+        assert_eq!(panel.device_name(), "Metal GPU (Apple M5 Pro)");
+        panel.gpu_adapter = None;
+        assert_eq!(panel.device_name(), "the GPU");
     }
 
     #[test]
