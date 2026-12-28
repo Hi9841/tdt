@@ -85,9 +85,9 @@ where
     P::Error: Into<zbus::Error>,
 {
     zbus::proxy::Builder::<Proxy<'static>>::new(connection)
-        .destination(DESTINATION)?
-        .path(path)?
-        .interface(interface)?
+        .destination(DESTINATION)
+        .path(path)
+        .interface(interface)
         .cache_properties(CacheProperties::No)
         .build()
         .await
@@ -98,7 +98,7 @@ async fn run(
     requests: &Receiver<ShortcutRequest>,
     mut restore: bool,
 ) -> zbus::Result<()> {
-    let connection = zbus::connection::Builder::session()?
+    let connection = zbus::connection::Builder::session()
         .method_timeout(Duration::from_secs(5))
         .build()
         .await?;
@@ -415,7 +415,6 @@ mod tests {
             ),
         ];
         let message = zbus::Message::signal(DESKTOP_PATH, SHORTCUTS, "ShortcutsChanged")
-            .unwrap()
             .build(&(
                 OwnedObjectPath::try_from("/org/freedesktop/portal/desktop/session/tdt").unwrap(),
                 shortcuts,
