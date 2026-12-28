@@ -3,6 +3,7 @@
 use super::boost::boost_quiet_speech;
 use super::dictionary;
 use super::models::ModelSpec;
+use super::runtime::Model as Trit;
 use super::take::{LiveAudio, Read, Reader, StopTimes, Take};
 use crate::SAMPLE_RATE;
 use crossbeam_channel::Receiver;
@@ -13,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use trit::{BiasWeights, Cancel, Device, Trit};
+use trit::{Cancel, Device};
 
 /// Engine calls that run now; each has a `catch_unwind` around it.
 static ENGINE_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -225,7 +226,7 @@ impl SttEngine {
             .lock()
             .as_ref()
             .is_some_and(|loaded| loaded.device == Device::Gpu);
-        on_gpu.then(trit::gpu_adapter)?.ok()
+        on_gpu.then(|| self.trit())??.gpu_adapter().ok()
     }
 
     fn trit(&self) -> Option<Arc<Trit>> {
@@ -267,16 +268,16 @@ impl SttEngine {
     ) -> Result<(), String> {
         let started = Instant::now();
         let options = self.spec.load_options(device);
-        let trit = engine_call(|| Trit::load_reporting(&self.model_dir, &options, progress))
+        let trit = engine_call(|| Trit::load(&self.model_dir, &options, progress))
             .map_err(|_| "The speech engine failed while loading the model.".to_string())??;
         let adapter = if device == Device::Gpu {
             // Warm both short and long reads. Metal runs the encoder even
             // on short takes, which can use different kernels.
             for seconds in [5, 1] {
                 let quiet = vec![0.0; seconds * SAMPLE_RATE];
-                engine_call(|| trit.transcribe(&quiet))?;
+                engine_call(|| trit.transcribe(&quiet, &Cancel::new()))??;
             }
-            format!(", {}", trit::gpu_adapter()?)
+            format!(", {}", trit.gpu_adapter()?)
         } else {
             String::new()
         };
@@ -322,11 +323,11 @@ impl SttEngine {
         let Some(terms) = watch.changed_terms(path.as_deref()) else {
             return;
         };
-        match engine_call(|| trit.set_dictionary(&terms, BiasWeights::default())) {
+        match engine_call(|| trit.dictionary(&terms)).and_then(|r| r) {
             // The count only: the log holds no text of the user.
-            Ok(skipped) if !skipped.is_empty() => crate::log::note(&format!(
+            Ok(skipped) if skipped > 0 => crate::log::note(&format!(
                 "The model cannot spell {} of the {} dictionary terms. TDT does not use them.",
-                skipped.len(),
+                skipped,
                 terms.len()
             )),
             Ok(_) => {}

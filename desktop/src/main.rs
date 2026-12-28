@@ -158,6 +158,7 @@ fn main() {
                 return;
             }
         };
+        voice_stt_desktop::stt::runtime::initialize();
         (Some(guard), Settings::new(AppConfig::load(), true))
     };
 
@@ -518,7 +519,7 @@ fn run_coordinator(
         } else {
             if idle_since.is_some_and(|at| at.elapsed() >= IDLE_RELEASE) {
                 idle_since = None;
-                std::thread::spawn(trit::release_memory);
+                std::thread::spawn(voice_stt_desktop::stt::runtime::release_memory);
             }
             Duration::from_millis(200)
         };

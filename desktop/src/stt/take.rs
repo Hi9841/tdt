@@ -7,13 +7,14 @@
 //! the middle of speech is read after the release, up to its last sample.
 
 use super::engine::engine_call;
+use super::runtime::Model as Trit;
 use super::segment::{self, EndOfSpeech, OVERLAP_SAMPLES, WINDOW_SAMPLES};
 use super::MAX_TAKE_SAMPLES;
 use crossbeam_channel::{Receiver, TryRecvError};
 use std::sync::Arc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use trit::{Cancel, Options, Trit};
+use trit::Cancel;
 
 /// Audio captured while the user still talks.
 pub enum LiveAudio {
@@ -62,7 +63,7 @@ pub struct Read {
 /// Trit, with the end that its model needs.
 #[derive(Clone)]
 pub struct Reader {
-    pub engine: Arc<Trit>,
+    pub(super) engine: Arc<Trit>,
     /// Digital quiet after audio that ends a take
     /// (`ModelSpec::end_quiet_samples`).
     pub end_quiet: usize,
@@ -72,20 +73,16 @@ impl Reader {
     /// The text of `samples`, empty when `cancel` stopped the read. TDT is
     /// English only: the decoder never writes another language.
     fn read(&self, samples: &[f32], cancel: &Cancel) -> Result<Read, String> {
-        let options = Options {
-            cancel: Some(cancel.clone()),
-            ..Options::language("en")
-        };
         engine_call(|| {
             let started = Instant::now();
-            let text = self.engine.transcribe_with(samples, &options);
-            Read {
+            let text = self.engine.transcribe(samples, cancel)?;
+            Ok(Read {
                 text,
                 samples: samples.len(),
                 took: started.elapsed(),
                 whole_again: false,
-            }
-        })
+            })
+        })?
     }
 
     /// `read` for audio that ends a take.
@@ -169,13 +166,14 @@ impl QuietPoint {
 
 /// A read on its own thread. A drop cancels it.
 struct Background<T> {
+    engine: Arc<Trit>,
     cancel: Cancel,
     thread: Option<JoinHandle<T>>,
 }
 
 impl<T: Send + 'static> Background<T> {
     /// `None` when the system gives no thread.
-    fn start(read: impl FnOnce(&Cancel) -> T + Send + 'static) -> Option<Self> {
+    fn start(engine: Arc<Trit>, read: impl FnOnce(&Cancel) -> T + Send + 'static) -> Option<Self> {
         let cancel = Cancel::new();
         let flag = cancel.clone();
         let thread = std::thread::Builder::new()
@@ -183,6 +181,7 @@ impl<T: Send + 'static> Background<T> {
             .spawn(move || read(&flag))
             .ok()?;
         Some(Self {
+            engine,
             cancel,
             thread: Some(thread),
         })
@@ -197,14 +196,14 @@ impl<T: Send + 'static> Background<T> {
     /// Trit gives two reads that meet half of the cores each, and the next
     /// read must have them all.
     fn stop(self) -> Option<T> {
-        self.cancel.cancel();
+        self.engine.cancel(&self.cancel);
         self.join()
     }
 }
 
 impl<T> Drop for Background<T> {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        self.engine.cancel(&self.cancel);
     }
 }
 
@@ -296,8 +295,10 @@ impl Take {
         self.stop_read();
         let (reader, windows) = (self.reader.clone(), self.windows.clone());
         let take = self.captured[..point.heard].to_vec();
-        self.ahead = Background::start(move |cancel| reader.finish(&windows, &take, cancel))
-            .map(|read| (point, read));
+        self.ahead = Background::start(reader.engine.clone(), move |cancel| {
+            reader.finish(&windows, &take, cancel)
+        })
+        .map(|read| (point, read));
     }
 
     /// The text of the take, and its audio.

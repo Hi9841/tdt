@@ -167,6 +167,7 @@ the same measurement for new dictations.
 | Remove filler words | Removes "um", "uh", "erm", and "hmm". Words that can carry meaning, such as "like", stay. On by default. |
 | Saved terms | Edit the names and terms in your [dictionary](#dictionary). |
 | Start with Windows | Opens TDT when you sign in. |
+| Trit engine | Choose **Check Trit** and **Update Trit** to download only the speech engine for your platform. Restart TDT to use it. **Restore** returns to the bundled engine on restart. Your models and settings stay in place. |
 | Check for updates automatically | Looks for a new release at start and every hour. **Update now** downloads, verifies, and installs the new package (or opens the release downloads if no supported installer is present). |
 
 ## Dictionary
