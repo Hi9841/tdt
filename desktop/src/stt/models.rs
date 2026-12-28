@@ -530,7 +530,7 @@ fn hash_file_into(path: &Path, hasher: &mut Sha256) -> Result<(), String> {
     }
 }
 
-fn file_sha256(path: &Path) -> Result<String, String> {
+pub(super) fn file_sha256(path: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hash_file_into(path, &mut hasher)?;
     Ok(crate::sha256_hex(hasher))

@@ -3,7 +3,6 @@
 //! archive) and installs it in-app, falling back to the release page when no
 //! supported package manager or privilege helper is present.
 
-#[cfg(not(target_os = "macos"))]
 use std::io::{Read, Write};
 #[cfg(any(not(target_os = "macos"), test))]
 use std::path::PathBuf;
@@ -11,7 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
-#[cfg(not(target_os = "macos"))]
 use sha2::Digest;
 
 /// Fixed at compile time, so a release build cannot be redirected at runtime.
@@ -530,7 +528,6 @@ fn macos_release(
     Ok(latest.map(|(release, _)| release))
 }
 
-#[cfg(not(target_os = "macos"))]
 fn download_verified(
     url: &str,
     expected_size: u64,
@@ -562,6 +559,9 @@ fn download_verified(
             let take = (head.len() - head_filled).min(read);
             head[head_filled..head_filled + take].copy_from_slice(&chunk[..take]);
             head_filled += take;
+        }
+        if done + read as u64 > expected_size {
+            return Err("Download exceeds expected size.".into());
         }
         hasher.update(&chunk[..read]);
         file.write_all(&chunk[..read]).map_err(|e| failed(&e))?;

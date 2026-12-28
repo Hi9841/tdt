@@ -193,7 +193,7 @@ enum PendingModel {
 fn release_engine(engine: Arc<SttEngine>) {
     std::thread::spawn(move || {
         drop(engine);
-        trit::release_memory();
+        voice_stt_desktop::stt::runtime::release_memory();
     });
 }
 
