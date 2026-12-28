@@ -52,29 +52,42 @@ fn wait_for_input_focus(
 }
 
 impl PasteInjector {
-    /// Focuses `target_hwnd` and types `text`, re-checking `user_typed` and
-    /// target focus before each `SendInput` batch so text cannot land in a
-    /// switched window or overwrite newly typed keys.
-    pub fn try_type(
+    /// Focuses `target_hwnd` and puts `text` there in one paste, so a long
+    /// text is as fast and as whole as a short one. `user_typed` and the focus
+    /// are checked first, so the text cannot land in another window.
+    ///
+    /// The text is typed when the clipboard is busy, and in a remote desktop.
+    pub fn try_insert(
         &self,
         text: &str,
         target_hwnd: Option<isize>,
         user_typed: &dyn Fn() -> bool,
         steps: &mut DeliverySteps,
-    ) -> Result<(), NotTyped> {
+    ) -> Result<Inserted, NotTyped> {
         let started = Instant::now();
         let target = self.prepare_target(target_hwnd);
         steps.focus = started.elapsed();
         let (hwnd, focus_control) = target?;
+        let guard = TypingGuard {
+            hwnd,
+            focus_control,
+            user_typed,
+        };
+        // The clipboard of a remote desktop follows this one late, so a paste
+        // could insert an older text there.
+        let remote = crate::target::Target::of(hwnd.0 as isize).is_remote_desktop();
+        let on_clipboard = !remote && self.copy_timed(text, steps).is_ok();
         let started = Instant::now();
-        // Unicode key events, not Ctrl+V: some apps paste a synthetic Ctrl+V
-        // as an image, even when the clipboard holds text.
-        let typed = type_text_windows(text, hwnd, focus_control, user_typed);
+        let inserted = if on_clipboard {
+            paste_windows(&guard).map(|()| Inserted::Pasted)
+        } else {
+            type_text_windows(text, &guard).map(|()| Inserted::Typed)
+        };
         steps.typing = started.elapsed();
-        if typed.is_ok() {
+        if inserted.is_ok() {
             steps.typed_at = Some(Instant::now());
         }
-        typed
+        inserted
     }
 
     /// Brings the window of the dictation back to the front.
@@ -193,18 +206,30 @@ fn release_physical_modifiers() {
     let _ = send_input_batch(&inputs);
 }
 
-fn type_text_windows(
-    text: &str,
-    hwnd: windows::Win32::Foundation::HWND,
-    focus_control: Option<windows::Win32::Foundation::HWND>,
-    user_typed: &dyn Fn() -> bool,
-) -> Result<(), NotTyped> {
-    let guard = TypingGuard {
-        hwnd,
-        focus_control,
-        user_typed,
+/// Pastes with Shift+Insert, which editors, browsers, and terminals share.
+/// Not with Ctrl+V: terminal programs can take that as "paste an image", also
+/// when the clipboard holds text.
+fn paste_windows(guard: &TypingGuard<'_>) -> Result<(), NotTyped> {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, VK_INSERT, VK_LSHIFT,
     };
-    target_still_ready(&guard, 0)?;
+    /// The scan codes of the two keys: some apps read these and not the keys.
+    const SHIFT_SCAN: u16 = 0x2A;
+    const INSERT_SCAN: u16 = 0x52;
+    target_still_ready(guard, 0)?;
+    release_physical_modifiers();
+    // Without the extended flag, Insert is the 0 key of the number pad.
+    let insert = KEYEVENTF_EXTENDEDKEY;
+    send_input_batch(&[
+        keyboard_input(VK_LSHIFT, SHIFT_SCAN, KEYBD_EVENT_FLAGS::default()),
+        keyboard_input(VK_INSERT, INSERT_SCAN, insert),
+        keyboard_input(VK_INSERT, INSERT_SCAN, insert | KEYEVENTF_KEYUP),
+        keyboard_input(VK_LSHIFT, SHIFT_SCAN, KEYEVENTF_KEYUP),
+    ])
+}
+
+fn type_text_windows(text: &str, guard: &TypingGuard<'_>) -> Result<(), NotTyped> {
+    target_still_ready(guard, 0)?;
     release_physical_modifiers();
     let (inputs, batch_ends) = encode_text_inputs(text)?;
     let mut start = 0;
@@ -212,7 +237,7 @@ fn type_text_windows(
         if index > 0 {
             thread::sleep(PAUSE_BETWEEN_CALLS);
         }
-        target_still_ready(&guard, index)?;
+        target_still_ready(guard, index)?;
         send_input_batch(&inputs[start..end])?;
         start = end;
     }

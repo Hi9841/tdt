@@ -1,5 +1,6 @@
 # Build
 desktop/target/
+desktop/corrector/target/
 packaging/tdt-setup/target/
 dist/
 *.pdb

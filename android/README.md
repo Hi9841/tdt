@@ -2,7 +2,7 @@
 
 Talk, don't type, on Android. A small bubble slides out beside your own keyboard in any text field. Tap it to talk and tap again to stop, or hold it while you talk. The words go in at the cursor.
 
-Speech stays on the phone. TDT runs Parakeet Redux, the same model as [TDT desktop](https://github.com/Hi9841/tdt), on the same engine, [Trit](https://github.com/Hi9841/trit). On phones with 6 GB of memory or more, you can pick [Voz](https://desertant.com/models/voz/) by Desert Ant Labs instead (25 languages, 1.25 GB). The network is used only to download the model you pick.
+Speech stays on the phone. TDT uses [Trit](https://github.com/Hi9841/trit) for both speech models. New installations use Parakeet Unified English by default. An update keeps your previous model. If you switch to a new model, the picker only offers the two current models.
 
 ## Build
 
@@ -15,7 +15,7 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 The speech code has two parts:
 
-- `third_party/trit` is the Trit engine: Trit 0.24.0, an export of the `v0.24.0` tag, with no changes. It has the arm64 kernels (NEON; `sdot` where the CPU has the Armv8.2 dot product; `smmla` for the int8 layers where it has the Armv8.6 int8 matrix multiply), and its worker team follows the cores that Android gives the app.
+- `third_party/trit` is the Trit engine: Trit 0.30.0, an export of the `v0.30.0` tag, with no changes. It has the arm64 kernels (NEON; `sdot` where the CPU has the Armv8.2 dot product; `smmla` for the int8 layers where it has the Armv8.6 int8 matrix multiply), and its worker team follows the cores that Android gives the app.
 - `engine/` is a small Rust library (`tdt-speech`) on top of Trit. It is the take path of TDT desktop: the model reads a take while you talk, so the text is ready soon after you stop. The model loads when the bubble service starts and stays in memory. Trit maps the weights from a file next to the model (`.trit/`, about the size of the model again), so Android can drop those pages when memory is short.
 
 CMake builds `engine/` with cargo for each ABI and links it into `libtdt_engine.so`. To build with another Trit version, replace `third_party/trit` with an export of that version.
@@ -41,13 +41,15 @@ Release APKs contain only arm64-v8a. x86_64 emulators with Android 11 or later r
 
 ## Install
 
-TDT needs an arm64 phone with Android 10 or later. Use the signed release APK (`dist/TDT-X.Y.Z-arm64.apk`). It installs over an earlier TDT release and keeps the model.
+TDT needs an arm64 phone with Android 10 or later. Use the signed release APK (`dist/TDT-X.Y.Z-arm64.apk`).
+
+**You can update from 0.6.13, 0.6.14, or 0.6.15 in place.** Versions before 0.6.13 require a clean install because the signing key changed. Save anything you need before uninstalling the old app. Uninstalling removes local app data, settings, and downloaded models. Install either APK and download your model again.
 
 The surest way is USB:
 
 1. On the phone, open **Settings > About phone** and tap **Build number** 7 times. Then open **Settings > System > Developer options** and turn on **USB debugging**.
 2. Connect the phone to the computer with a USB cable and accept the prompt on the phone.
-3. On the computer: `adb install -r dist/TDT-0.6.11-arm64.apk`
+3. On the computer: `adb install -r dist/TDT-0.6.16-arm64.apk`
 
 Wireless debugging works the same without a cable (Android 11+): in **Developer options > Wireless debugging**, tap **Pair device with pairing code**, run `adb pair <ip>:<pairing port> <code>`, then `adb devices` (adb finds the connect port by itself after pairing) and `adb install -r`.
 
@@ -55,14 +57,14 @@ Without a cable: copy the APK to the phone, open it in Files, and allow the inst
 
 ## Use
 
-1. Open TDT, pick a speech model, and download it (179 MB for Parakeet Redux).
+1. Open TDT. Download **Parakeet Unified English** (731 MB) or **Parakeet TDT v3 INT8** (2.51 GB).
 2. Tap **Allow microphone**.
 3. Tap **Open Accessibility** and turn on **TDT bubble**. If Android says the setting is restricted, open **App info**, tap the menu, choose **Allow restricted settings**, and try again.
 4. Tap any text field. The bubble appears beside the keyboard.
 
 Drag the bubble to either edge. Drag it to the bottom of the screen to hide it for 10 minutes.
 
-With Parakeet Redux, add names and terms to the **Dictionary**, one per line, spelled as you want them written. TDT ships no terms of its own.
+Add names and terms to the **Dictionary**, one per line. Use the spelling you want in your text. TDT ships no terms of its own.
 
 ## Test
 

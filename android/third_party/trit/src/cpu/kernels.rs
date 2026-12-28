@@ -459,6 +459,10 @@ impl Ternary {
         self.forward_q(&q)
     }
 
+    /// The fewest rows in a piece of a phase (`team::Pieces`). Parakeet Redux:
+    /// the encoder took 12 % less time than with whole units, 9 % at 48.
+    pub(crate) const CUT_ROWS: usize = 12;
+
     pub(crate) fn unit_rows(&self) -> usize {
         match self.isa {
             Isa::Scalar => 1,
@@ -500,6 +504,12 @@ impl Ternary {
                 && q.sums.len() >= m * groups
                 && frames.end <= m
                 && units.end <= self.units()
+        );
+        let _product = crate::prof::product(
+            crate::prof::Product::Ternary,
+            units.len() * self.unit_rows(),
+            self.k,
+            frames.len(),
         );
         match self.isa {
             Isa::Scalar => {
@@ -592,12 +602,13 @@ impl Ternary {
         &self,
         q: QuantRef<'_>,
         units: std::ops::Range<usize>,
+        frames: std::ops::Range<usize>,
         scales: (f32, f32),
         x: *mut f32,
         x_stride: usize,
     ) {
         residual_tiles(
-            q.m,
+            frames,
             self.unit_rows(),
             units,
             scales,
@@ -713,7 +724,8 @@ impl Ternary {
                     sum += i32::from(code) * i32::from(val);
                 }
                 let dot = sum - x_sums[g];
-                total += dot as f32 * row_scales[g] * x_scales[g];
+                // Match the SIMD kernels: combine the scales before the fused add.
+                total = (dot as f32).mul_add(row_scales[g] * x_scales[g], total);
             }
             // SAFETY: each output element belongs to one task.
             unsafe { *out.at(frame, row) = total };
@@ -1267,6 +1279,83 @@ pub(crate) struct QuantRef<'a> {
     pub(crate) sums: &'a [i32],
 }
 
+/// The buffers of a `Quantized::workspace` as the tasks of a persistent run
+/// share them: a phase writes the ranges that its tasks own, and a later
+/// phase reads them.
+#[derive(Clone, Copy)]
+pub(crate) struct QuantSlab<'a> {
+    workspace: std::marker::PhantomData<&'a mut Quantized>,
+    values: team::SendPtr<i8>,
+    scales: team::SendPtr<f32>,
+    sums: team::SendPtr<i32>,
+}
+
+impl<'a> QuantSlab<'a> {
+    /// `m` rows of `k` values in groups of `group`, to read.
+    ///
+    /// # Safety
+    /// The workspace holds the rows and outlives the view, and no thread
+    /// writes them while the view is in use.
+    #[inline(always)]
+    pub(crate) unsafe fn view(self, m: usize, k: usize, group: usize) -> QuantRef<'a> {
+        debug_assert!(k.is_multiple_of(group));
+        let groups = m * (k / group);
+        QuantRef {
+            m,
+            values: self.values.slice(0, m * k),
+            scales: self.scales.slice(0, groups),
+            sums: self.sums.slice(0, groups),
+        }
+    }
+
+    /// Quantizes one `spec.group`-value group into row `r`, group `g` (of
+    /// `groups_per_row` groups per row), avoiding repeated divisions in hot
+    /// tiled loops.
+    ///
+    /// # Safety
+    /// The workspace holds `(r, g)` and the calling thread alone writes it.
+    #[inline(always)]
+    pub(crate) unsafe fn put_group(
+        self,
+        spec: QuantSpec,
+        src: &[f32],
+        r: usize,
+        groups_per_row: usize,
+        g: usize,
+    ) {
+        debug_assert_eq!(src.len(), spec.group);
+        let idx = r * groups_per_row + g;
+        let (sc, sum) = quantize_group_into(
+            spec,
+            src,
+            self.values.slice_mut(idx * spec.group, spec.group),
+        );
+        self.scales.slice_mut(idx, 1)[0] = sc;
+        self.sums.slice_mut(idx, 1)[0] = sum;
+    }
+
+    /// Quantizes `src` for `spec` into row `r` (rows of `k` values) from
+    /// column `at`. `at` and the length of `src` are whole groups.
+    ///
+    /// # Safety
+    /// The workspace holds the row, and the calling thread alone uses that
+    /// range of it.
+    #[inline(always)]
+    pub(crate) unsafe fn put(self, spec: QuantSpec, src: &[f32], r: usize, k: usize, at: usize) {
+        debug_assert!(k.is_multiple_of(spec.group) && at.is_multiple_of(spec.group));
+        debug_assert!(src.len().is_multiple_of(spec.group) && at + src.len() <= k);
+        let first = r * (k / spec.group) + at / spec.group;
+        let groups = src.len() / spec.group;
+        quantize_row_into(
+            spec,
+            src,
+            self.values.slice_mut(r * k + at, src.len()),
+            self.scales.slice_mut(first, groups),
+            self.sums.slice_mut(first, groups),
+        );
+    }
+}
+
 /// Activations as i8 with one scale and one sum per 128-value group.
 pub struct Quantized {
     pub(super) m: usize,
@@ -1317,6 +1406,17 @@ impl Quantized {
             team::SendPtr::new(&mut self.scales),
             team::SendPtr::new(&mut self.sums),
         )
+    }
+
+    /// The workspace as the tasks of a persistent run share it.
+    pub(crate) fn slab(&mut self) -> QuantSlab<'_> {
+        let (values, scales, sums) = self.raw_ptrs();
+        QuantSlab {
+            workspace: std::marker::PhantomData,
+            values,
+            scales,
+            sums,
+        }
     }
 
     pub fn new(isa: Isa, x: &[f32], m: usize, k: usize) -> Self {
@@ -1839,7 +1939,7 @@ unsafe fn quantize_neon(src: &[f32], dst: &mut [i8]) -> (f32, i32) {
 /// The caller owns the requested output columns of x for all m frames.
 /// Project must write each requested tile in full.
 pub(super) unsafe fn residual_tiles(
-    m: usize,
+    frames: std::ops::Range<usize>,
     u: usize,
     units: std::ops::Range<usize>,
     scales: (f32, f32),
@@ -1852,8 +1952,8 @@ pub(super) unsafe fn residual_tiles(
     let ptr = tile.as_mut_ptr().cast::<f32>();
     for unit in units {
         let col = unit * u;
-        for first in (0..m).step_by(STRIP) {
-            let end = (first + STRIP).min(m);
+        for first in frames.clone().step_by(STRIP) {
+            let end = (first + STRIP).min(frames.end);
             project(unit..unit + 1, first..end, OutPtr::tile(ptr, u, first, col));
             let rows = std::slice::from_raw_parts(ptr, (end - first) * u);
             for (i, row) in rows.chunks_exact(u).enumerate() {
@@ -1872,6 +1972,12 @@ pub(crate) struct OutPtr {
     col_base: usize,
 }
 impl OutPtr {
+    /// The first value of the tile.
+    #[inline(always)]
+    pub(crate) fn start(self) -> *mut f32 {
+        self.ptr
+    }
+
     #[inline(always)]
     pub(crate) fn full(ptr: *mut f32, stride: usize) -> Self {
         Self {
@@ -1906,6 +2012,7 @@ unsafe impl Sync for OutPtr {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cpu::store;
 
     fn lcg(state: &mut u64) -> f32 {
         *state = state
@@ -2096,17 +2203,19 @@ mod tests {
                     _ if col.is_multiple_of(GROUP) => 127,
                     _ => ((19 * col + 31 * frame) % 255) as i32 - 127,
                 };
-                let weights = Ternary::from_rows(
-                    isa,
-                    &vec![1.; ROWS * (width / GROUP)],
-                    ROWS,
-                    width,
-                    |row, dst| {
-                        for (col, slot) in dst.iter_mut().enumerate() {
-                            *slot = code(row, col);
-                        }
-                    },
-                );
+                let weights = store::in_turn(|| {
+                    Ternary::from_rows(
+                        isa,
+                        &vec![1.; ROWS * (width / GROUP)],
+                        ROWS,
+                        width,
+                        |row, dst| {
+                            for (col, slot) in dst.iter_mut().enumerate() {
+                                *slot = code(row, col);
+                            }
+                        },
+                    )
+                });
                 assert_eq!(weights.isa, isa);
                 let input: Vec<_> = (0..FRAMES * width)
                     .map(|idx| activation(idx / width, idx % width) as f32)
@@ -2148,31 +2257,63 @@ mod tests {
             let scales: Vec<f32> = (0..n * groups)
                 .map(|_| lcg(&mut seed).abs() + 0.05)
                 .collect();
-            let simd = Ternary::from_rows(isa, &scales, n, k, |r, dst| {
-                dst.copy_from_slice(&codes[r * k..(r + 1) * k]);
+            let simd = store::in_turn(|| {
+                Ternary::from_rows(isa, &scales, n, k, |r, dst| {
+                    dst.copy_from_slice(&codes[r * k..(r + 1) * k]);
+                })
             });
-            let scalar = Ternary::from_rows(Isa::Scalar, &scales, n, k, |r, dst| {
-                dst.copy_from_slice(&codes[r * k..(r + 1) * k]);
+            let scalar = store::in_turn(|| {
+                Ternary::from_rows(Isa::Scalar, &scales, n, k, |r, dst| {
+                    dst.copy_from_slice(&codes[r * k..(r + 1) * k]);
+                })
             });
             let ms: &[usize] = if k >= 2048 {
                 &[1, 6, 7, 49]
             } else {
                 &[1, 2, 3, 4, 5, 6, 7, 13]
             };
-            let tol = (k as f32).sqrt() * 2e-4 + 1e-3;
             for &m in ms {
                 let x: Vec<f32> = (0..m * k).map(|_| lcg(&mut seed) * 2.0).collect();
                 let got = simd.forward(&x, m);
                 let want = scalar.forward(&x, m);
                 assert_eq!(got.len(), want.len());
                 for (i, (&g, &w)) in got.iter().zip(want.iter()).enumerate() {
-                    let diff = (g - w).abs();
-                    assert!(
-                        diff <= tol,
-                        "ternary n={n} k={k} m={m} at {i}: got={g} want={w} diff={diff}"
+                    assert_eq!(
+                        g.to_bits(),
+                        w.to_bits(),
+                        "ternary n={n} k={k} m={m} at {i}: got={g} want={w}"
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn tiled_quantization_matches_whole_rows_when_reusing_the_workspace() {
+        let (m, k) = (5, 512);
+        let mut seed = 1234;
+        let x: Vec<_> = (0..m * k).map(|_| lcg(&mut seed)).collect();
+        let mut workspace = Quantized::workspace(m, k, k / 32);
+        let slab = workspace.slab();
+        for (group, half_scales) in [(32, true), (128, false)] {
+            let spec = QuantSpec {
+                isa: Isa::detect(),
+                group,
+                half_scales,
+            };
+            let want = Quantized::grouped(spec.isa, &x, m, k, group, half_scales);
+            for (r, row) in x.chunks_exact(k).enumerate() {
+                let width = if r % 2 == 0 { group } else { 2 * group };
+                for (tile, src) in row.chunks_exact(width).enumerate().rev() {
+                    // SAFETY: the tiles partition the row and all writes precede the view.
+                    unsafe { slab.put(spec, src, r, k, tile * width) };
+                }
+            }
+            // SAFETY: the workspace covers both group sizes and is idle until the next pass.
+            let got = unsafe { slab.view(m, k, group) };
+            assert_eq!(got.values, &want.values[..m * k]);
+            assert_eq!(got.scales, &want.scales[..m * (k / group)]);
+            assert_eq!(got.sums, &want.sums[..m * (k / group)]);
         }
     }
 

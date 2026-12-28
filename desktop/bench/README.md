@@ -67,7 +67,9 @@ pauses and reads the user's dictionary file.
 The app path gets the audio in chunks, as from the microphone. `bench-asr --chunk-ms <N>`
 sets their length (100 ms by default; the capture of the app gives about 10 ms). The text
 of a clip must be the same for each length: run the app path with two lengths after a
-change to the take path, and compare the texts.
+change to the take path, and compare the texts. With `--realtime`, the first time
+is the wait after release. `trit_ms` is the time Trit spent on the final transcript,
+including windows it read before release.
 
 ## Engine benchmarks
 

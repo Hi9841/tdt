@@ -8,7 +8,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 
 /**
- * A Trit model over JNI: Parakeet Redux (ternary) or Parakeet Unified English (Q8_0). The native side
+ * A Parakeet model over Trit's JNI binding. The native side
  * (engine/, a Rust library) is the take path of TDT desktop: the model reads a take while the user talks, so the
  * text is ready soon after the stop. Trit runs on the phone's fast cores with NEON, and the Armv8.2 dot product
  * where the CPU has it.

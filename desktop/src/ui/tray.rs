@@ -106,14 +106,10 @@ fn status_tooltip(status: &HudStatus, hotkey: &str) -> Option<String> {
         HudStatus::Idle => format!("TDT. Ready. Shortcut {hotkey}. Click to open."),
         HudStatus::Listening { .. } | HudStatus::Transcribing => return None,
         HudStatus::Success {
-            text,
-            auto_pasted,
-            latency_ms,
-            ..
+            transcription_ms, ..
         } => format!(
-            "TDT. {} {}: {text}",
-            if *auto_pasted { "Inserted" } else { "Copied" },
-            crate::ui::text::format_latency_ms(*latency_ms)
+            "TDT. Transcribed in {}.",
+            crate::ui::text::format_latency_ms(*transcription_ms)
         ),
         HudStatus::NoSpeech { .. } => "TDT. No speech detected. Try again or open settings.".into(),
         HudStatus::Error { message } => format!("TDT. {message}"),

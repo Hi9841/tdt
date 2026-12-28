@@ -86,6 +86,19 @@ mod platform {
         }
     }
 
+    /// The windows of the remote desktop programs of Windows: Remote Desktop
+    /// Connection, the Windows App, and Hyper-V.
+    const REMOTE_DESKTOPS: [&str; 3] = ["mstsc.exe", "msrdc.exe", "vmconnect.exe"];
+
+    impl Target {
+        /// The app shows another computer, which has its own clipboard.
+        pub fn is_remote_desktop(&self) -> bool {
+            REMOTE_DESKTOPS
+                .iter()
+                .any(|exe| self.exe.eq_ignore_ascii_case(exe))
+        }
+    }
+
     impl fmt::Display for Target {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             write!(f, "{} ({}, ", self.exe, self.class)?;

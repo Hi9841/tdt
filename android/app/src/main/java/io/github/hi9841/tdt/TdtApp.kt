@@ -18,12 +18,16 @@ class TdtApp : Application() {
     val settings by lazy { Settings(this) }
     private val redux by lazy { TritEngine(ModelStore(this, ModelPack.Redux), SpeechModel.Redux) }
     private val unified by lazy { TritEngine(ModelStore(this, ModelPack.Unified), SpeechModel.Unified) }
+    private val tdtV3 by lazy { TritEngine(ModelStore(this, ModelPack.TdtV3), SpeechModel.TdtV3) }
+    private val tdtV3Q8 by lazy { TritEngine(ModelStore(this, ModelPack.TdtV3Q8), SpeechModel.TdtV3Q8) }
     private val voz by lazy { VozEngine(this) }
     val dictation by lazy { Dictation(scope, { engine }, history, settings) }
 
     fun engineFor(model: SpeechModel): SpeechEngine = when (model) {
         SpeechModel.Redux -> redux
         SpeechModel.Unified -> unified
+        SpeechModel.TdtV3 -> tdtV3
+        SpeechModel.TdtV3Q8 -> tdtV3Q8
         SpeechModel.Voz -> voz
     }
 

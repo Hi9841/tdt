@@ -230,6 +230,59 @@ impl Transducer {
     }
 }
 
+/// The prediction network, the joint network, and the projection of the encoder's
+/// output, for a greedy decoder on the GPU.
+#[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+pub(crate) fn tdt_upload(
+    t: &Tensors,
+    c: &Config,
+) -> Result<crate::gpu::encoder::TdtUpload, String> {
+    use crate::gpu::{encoder::Mat, Layer, Upload};
+    let (d, dh) = (c.hidden, c.decoder_hidden);
+    let layer = |name: &str, out: usize| -> Result<(Vec<u16>, Vec<f32>), String> {
+        Ok((
+            t.f16_bits(&format!("{name}.weight"), out * dh)?,
+            t.f32_len(&format!("{name}.bias"), out)?,
+        ))
+    };
+    let enc_proj = t.f16_bits("encoder_projector.weight", dh * d)?;
+    let enc_bias = match t.has("encoder_projector.bias") {
+        true => Some(t.f32_len("encoder_projector.bias", dh)?),
+        false => None,
+    };
+    let enc_proj = Layer::f16_bits(dh, d, &enc_proj, enc_bias.as_deref(), Upload::AtLoad)?;
+    let mut lstm = Vec::with_capacity(c.decoder_layers);
+    for l in 0..c.decoder_layers {
+        let part = |kind: &str| format!("decoder.lstm.{kind}_l{l}");
+        let mut bias = t.f32_len(&part("bias_ih"), 4 * dh)?;
+        if t.has(&part("bias_hh")) {
+            let second = t.f32_len(&part("bias_hh"), 4 * dh)?;
+            bias.iter_mut().zip(second).for_each(|(a, b)| *a += b);
+        }
+        let input = t.f16_bits(&part("weight_ih"), 4 * dh * dh)?;
+        let state = t.f16_bits(&part("weight_hh"), 4 * dh * dh)?;
+        let mut rows = Vec::with_capacity(input.len() + state.len());
+        for (input, state) in input.chunks_exact(dh).zip(state.chunks_exact(dh)) {
+            rows.extend_from_slice(input);
+            rows.extend_from_slice(state);
+        }
+        lstm.push((rows, bias));
+    }
+    Ok(crate::gpu::encoder::TdtUpload {
+        enc_proj: Mat::from_layer(&enc_proj),
+        embed_f32: t.f32_len("decoder.embedding.weight", c.vocab * dh)?,
+        lstm,
+        dec_proj: layer("decoder.decoder_projector", dh)?,
+        joint: layer("joint.head", c.vocab + c.durations.len())?,
+        dh,
+        vocab: c.vocab,
+        blank: c.blank,
+        durations: c.durations.clone(),
+        max_symbols: c.max_symbols,
+        start_zero: c.start_zero,
+    })
+}
+
 impl Transducer {
     fn decoder_step(
         &self,
@@ -750,4 +803,85 @@ fn log_add(a: f32, b: f32) -> f32 {
         return high;
     }
     high + (low - high).exp().ln_1p()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::fastconformer::HeadKind;
+    use super::*;
+    use crate::config::Json;
+
+    /// `verification/check.py` gives the best token and duration of each frame,
+    /// and the text of the Lean model that is proved to be the one of the
+    /// shaders too. Here the state of the network stays at zero and the joint
+    /// network copies the frame, so the frames say what is best.
+    #[test]
+    fn verification_greedy_matches_the_model() {
+        let Some(path) = std::env::var_os("TRIT_VERIFY_TRANSDUCER_EXPECTED") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let numbers = |part: &str| -> Vec<usize> {
+            part.split_whitespace()
+                .map(|n| n.parse().unwrap())
+                .collect()
+        };
+        let mut ran = 0;
+        for line in text.lines() {
+            let parts: Vec<Vec<usize>> = line.split('|').map(numbers).collect();
+            let [timed, t, vocab, blanks, symbols, seed, mix] = parts[0][..] else {
+                panic!("{line}")
+            };
+            if mix != 0 {
+                // The best token depends on those before it: for the shaders.
+                continue;
+            }
+            let durations: Vec<usize> = (0..5 * timed).collect();
+            let config = serde_json::json!({
+                "vocab_size": vocab, "blank_token_id": vocab - 1, "durations": durations,
+                "max_symbols_per_step": symbols, "num_decoder_layers": 1,
+                "decoder_hidden_size": vocab + 5,
+                "encoder_config": {
+                    "subsampling_factor": 8, "subsampling_conv_kernel_size": 3,
+                    "subsampling_conv_stride": 2, "subsampling_conv_channels": 8,
+                    "hidden_size": 8, "intermediate_size": 8, "num_attention_heads": 1,
+                    "num_hidden_layers": 1, "num_mel_bins": 80, "conv_kernel_size": 9,
+                },
+            });
+            let head = [HeadKind::Rnnt, HeadKind::Transducer][timed];
+            let c = Config::parse(&Json::from_value(config), head).unwrap();
+            let (dh, outputs) = (c.decoder_hidden, vocab + durations.len());
+            let zeros = |n: usize, k: usize| Dense::new(vec![0.0; n * k], None, n, k).unwrap();
+            let mut copy = vec![0.0; outputs * dh];
+            for i in 0..outputs {
+                copy[i * dh + i] = 1.0;
+            }
+            let transducer = Transducer {
+                encoder_projector: zeros(dh, 8),
+                embedding: zeros(vocab, dh),
+                lstm: vec![Lstm {
+                    gates: DecoderLayer::Dense(zeros(4 * dh, 2 * dh)),
+                    bias: vec![0.0; 4 * dh],
+                }],
+                decoder_projector: DecoderLayer::Dense(zeros(dh, dh)),
+                joint: DecoderLayer::Dense(Dense::new(copy, None, outputs, dh).unwrap()),
+            };
+            let hash = |seed: usize, frame: usize| {
+                let x = seed * 13 + frame * 101;
+                x * x % 65521 * 40503 % 65521
+            };
+            let mut projected = vec![0.0; t * dh];
+            for (frame, row) in projected.chunks_exact_mut(dh).enumerate() {
+                let h = hash(seed, frame);
+                let blank = h % 10 < blanks;
+                row[if blank { vocab - 1 } else { h / 10 % vocab }] = 1.0;
+                row[vocab + hash(seed + 1, frame) / 7 % 5] = 1.0;
+            }
+            let (tokens, frames) = transducer.decode(&c, &projected, t, None, &[], None);
+            assert_eq!(tokens, parts[1], "{line}");
+            assert_eq!(frames, parts[2], "{line}");
+            ran += 1;
+        }
+        assert!(ran > 100, "{ran} texts");
+    }
 }

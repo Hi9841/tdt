@@ -34,6 +34,33 @@ data class ModelPack(
     val totalBytes = files.sumOf { it.bytes }
 
     companion object {
+        // Same source files and automatic precision as the desktop benchmark.
+        val TdtV3 = ModelPack(
+            repo = "nvidia/parakeet-tdt-0.6b-v3",
+            revision = "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
+            dir = "parakeet-tdt-0.6b-v3",
+            files = listOf(
+                ModelFile("config.json", "E747B85E1BDFD300C8B8AC63BAC8DD5221F8FE9BC275B48D06C735FCD6971B6E", 1_153),
+                ModelFile("model.safetensors", "3A2026366188C8C68598EDBBFF92F8D11590A08E0AE2E6775544E7B07D6A5E11", 2_508_311_120L),
+                ModelFile("tokenizer.json", "BD321B096832A3F270BD3B2A88823957920F1A5C5ADA71114A26EA729D0CBE91", 1_159_960),
+            ),
+            precision = "auto",
+        )
+
+        val TdtV3Q8 = ModelPack(
+            repo = "handy-computer/parakeet-tdt-0.6b-v3-gguf",
+            revision = "d8d8c32cb2017c57e5307767343e97870f8a7f53",
+            dir = "parakeet-tdt-0.6b-v3-q8_0",
+            files = listOf(
+                ModelFile(
+                    "parakeet-tdt-0.6b-v3-Q8_0.gguf",
+                    "5859F77944EFCD8EAFA23A6350731960B2B55B2203DF51F319665C807D802CC7",
+                    739_508_576,
+                ),
+            ),
+            precision = "auto",
+        )
+
         /** Parakeet Redux: the same weights as TDT desktop. Trit reads these three files (desktop also keeps ternary.json). */
         val Redux = ModelPack(
             repo = "moondream/parakeet-redux",

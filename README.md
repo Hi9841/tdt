@@ -28,7 +28,7 @@
 - **Private.** TDT records and transcribes on your computer. It uses the
   network only to download a model and to look for updates.
 - **Offline models.** [Trit](https://github.com/Hi9841/trit), TDT's Rust
-  speech engine, runs Cohere Transcribe 2 Q8 and Parakeet Unified English
+  speech engine, runs Parakeet TDT v3 INT8 and Parakeet Unified English
   on your computer.
 - **Small.** TDT-Setup.exe is about 8 MB. It needs no admin rights and no
   Python.
@@ -40,7 +40,7 @@
 1. Download `TDT-Setup.exe` from the
    [latest release](https://github.com/Hi9841/tdt/releases/latest) and run it.
    Setup installs TDT for the current user and opens it.
-2. Open Settings and download **Cohere Transcribe 2 Q8** (2.35 GB).
+2. In **Settings > Speech model**, download **Parakeet TDT v3 INT8** or **Parakeet Unified English**.
 
 To uninstall, use Windows Settings > Apps. Your models and your dictionary
 stay.
@@ -56,7 +56,7 @@ For Apple Silicon Macs running macOS 13 or later:
    first launch. Open **System Settings > Privacy & Security** and click
    **Open Anyway**, or run `xattr -cr /Applications/TDT.app`.
 3. Allow **Microphone**, **Input Monitoring**, and **Accessibility** access for
-   **TDT.app** when prompted, then open Settings and download **Cohere Transcribe 2 Q8**.
+   **TDT.app** when prompted. In **Settings > Speech model**, download a model.
 
 ### Linux
 
@@ -115,7 +115,7 @@ package manager. Your models and dictionary stay in your data directory.
 The shortcuts and automatic insertion in this section apply to Windows.
 
 <p align="center">
-  <img src="docs/images/app/usage-example.png" alt="Hold Ctrl+; and speak; Trit transcribes on your computer; the text is typed into your app and the pill shows Pasted" width="920">
+  <img src="docs/images/app/usage-example.png" alt="Hold Ctrl+; and speak; Trit transcribes on your computer; the text is typed into your app and the pill shows the transcription time" width="920">
 </p>
 
 | Action | How |
@@ -125,22 +125,32 @@ The shortcuts and automatic insertion in this section apply to Windows.
 | Change the shortcut | Settings > **Shortcut** > **Change**, then press the new keys or a side mouse button. |
 | Open Stats and Settings | Click the tray icon. |
 
-TDT types the text into the window that had focus and copies it to the
-clipboard. A recording can be up to 120 seconds long. If the text does not
+TDT pastes the text into the window that had focus, in one piece at any
+length, and leaves it on the clipboard. A recording can be up to 120 seconds long. If the text does not
 appear, press Ctrl+V; the pill tells you why. For example, Windows does not
 let TDT type into an app that runs as administrator.
 
-The time on the pill and in History is the wait you feel: from the moment you
-ask to stop (you release a hold, or press the key for a tap) until the text is
-in your app. `%LOCALAPPDATA%\TDT\tdt.log` splits each wait into three parts:
-the end of your last word, the model, and the delivery.
+While you talk, the pill shows the microphone level. TDT delivers the finished
+transcript once you stop recording.
 
-| Ready | Listening | Transcribing | Pasted |
-|:---:|:---:|:---:|:---:|
-| <img src="docs/images/app/pill-idle.png" alt="The pill, ready" height="19"> | <img src="docs/images/app/pill-listening.png" alt="The pill while you speak, with the sound level" height="33"> | <img src="docs/images/app/pill-transcribing.png" alt="The pill while Trit transcribes" height="22"> | <img src="docs/images/app/pill-pasted.png" alt="The pill after the text is typed, with the time from the stop to the text" height="49"> |
+When you correct yourself, TDT writes what you meant: "I want pizza for lunch, wait, no,
+I want tacos." becomes "I want tacos for lunch." A small model of TDT's own marks the
+words that you took back. It cannot write a word, so the text has only words that you said,
+and History keeps the original under **Show more**. See
+[desktop/corrector](desktop/corrector/README.md).
+
+After dictation, the pill shows the time Trit spent transcribing the audio.
+For a long recording, TDT adds up the time for the segments used in the final
+transcript, including those processed before you stopped. Recording time,
+pauses, text cleanup, copying and pasting are excluded. History and Stats use
+the same measurement for new dictations.
+
+| Ready | Listening | Transcribing, when it takes longer |
+|:---:|:---:|:---:|
+| <img src="docs/images/app/pill-idle.png" alt="The pill, ready" height="11"> | <img src="docs/images/app/pill-listening.png" alt="The pill while you speak, with the sound level" height="25"> | <img src="docs/images/app/pill-transcribing.png" alt="The pill while Trit transcribes" height="14"> |
 
 <p align="center">
-  <img src="docs/images/app/panel-history.png" alt="The Stats tab: dictations, words, recorded time, and the recent transcripts" width="400">
+  <img src="docs/images/app/panel-history.png" alt="The Stats tab: your typical transcription time, the totals of all, and the recent transcripts" width="400">
   &nbsp;
   <img src="docs/images/app/panel-settings.png" alt="The Settings tab: shortcut, auto-paste, filler words, model, dictionary, startup, and updates" width="400">
 </p>
@@ -149,15 +159,19 @@ the end of your last word, the model, and the delivery.
 
 | Setting | What it does |
 |---|---|
-| Model | **Cohere Transcribe 2 Q8** (2.35 GB, the default) or **Parakeet Unified English** (731 MB). TDT transcribes English. Existing Parakeet Redux selections will prompt for the Cohere download. |
+| Speech model | Choose **Parakeet TDT v3 INT8** (2.51 GB, desktop default) or **Parakeet Unified English** (731 MB). A check mark shows the active model. |
+| Use GPU | Run the selected model on the GPU. The model files and precision stay the same when you switch devices. |
+| Show floating pill | Hide the pill during and between dictations. Recording sounds stay on. Turn it back on from Settings. |
+| Fix self-corrections | Leaves out the words that you take back ("Friday, no wait, Thursday"). On by default. |
+| Use dictionary | Apply your saved terms. With terms, Trit writes the text of Parakeet v3 on the CPU instead of on an NVIDIA GPU, which takes a little longer. Your dictionary file stays intact when you turn this off. |
 | Remove filler words | Removes "um", "uh", "erm", and "hmm". Words that can carry meaning, such as "like", stay. On by default. |
-| Dictionary | Names and terms that TDT must spell your way. See [Dictionary](#dictionary). |
+| Saved terms | Edit the names and terms in your [dictionary](#dictionary). |
 | Start with Windows | Opens TDT when you sign in. |
 | Check for updates automatically | Looks for a new release at start and every hour. **Update now** downloads, verifies, and installs the new package (or opens the release downloads if no supported installer is present). |
 
 ## Dictionary
 
-Select **Edit** next to **Dictionary** in Settings. TDT opens
+Select **Edit** next to **Saved terms** in Settings. TDT opens
 `%LOCALAPPDATA%\TDT\dictionary.txt`. Write one word or name on each line,
 spelled the way you want it, and save. The next dictation uses it.
 
@@ -204,6 +218,6 @@ You can use, change, and share it for any noncommercial purpose. You cannot
 sell it or use it to make money. Versions 0.3.2 and older were released
 under Apache-2.0 and stay under that license.
 
-Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.24.0/LICENSE).
+Trit uses the [MIT License](https://github.com/Hi9841/trit/blob/v0.30.3/LICENSE).
 Model weights and third-party code have their own licenses. Read
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) before you share them.

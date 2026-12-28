@@ -14,6 +14,22 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+/// Launches a kernel. The names of the arguments are for the reader only.
+#[cfg(all(
+    target_pointer_width = "64",
+    any(windows, unix),
+    not(target_vendor = "apple")
+))]
+macro_rules! launch_cuda {
+    ($gpu:expr, $func:expr, $grid:expr, $block:expr, $stream:expr $(, $name:ident = $val:expr)* $(,)?) => {{
+        let (_func, _grid, _block, _stream) = ($func, $grid, $block, $stream);
+        // All values before any name: a value can use a variable that has the name of another argument.
+        let ($(mut $name,)*) = ($($val,)*);
+        let mut _args = [$( (&raw mut $name).cast::<::std::ffi::c_void>(), )*];
+        $gpu.launch_kernel(_func, _grid, _block, _stream, &mut _args)
+    }};
+}
+
 #[cfg(all(
     target_pointer_width = "64",
     any(windows, unix),
@@ -25,7 +41,19 @@ pub(crate) mod audio_encoder;
     any(windows, unix),
     not(target_vendor = "apple")
 ))]
+pub(crate) mod canary;
+#[cfg(all(
+    target_pointer_width = "64",
+    any(windows, unix),
+    not(target_vendor = "apple")
+))]
 pub(crate) mod causal_lm;
+#[cfg(all(
+    target_pointer_width = "64",
+    any(windows, unix),
+    not(target_vendor = "apple")
+))]
+pub(crate) mod cohere_v2;
 #[cfg(all(
     target_pointer_width = "64",
     any(windows, unix),
@@ -37,11 +65,18 @@ pub(crate) mod fastconformer;
     any(windows, unix),
     not(target_vendor = "apple")
 ))]
+pub(crate) mod moonshine;
+#[cfg(all(
+    target_pointer_width = "64",
+    any(windows, unix),
+    not(target_vendor = "apple")
+))]
 pub(crate) mod whisper_decoder;
 
 pub(crate) const FLAG_BIAS: i32 = 1;
 pub(crate) const FLAG_RELU: i32 = 2;
 pub(crate) const FLAG_GELU: i32 = 8;
+pub(crate) const FLAG_QKV: i32 = 16;
 
 #[cfg(all(
     target_pointer_width = "64",
@@ -52,6 +87,14 @@ mod imp {
     use super::*;
 
     const KERNELS_PTX: &[u8] = include_bytes!("kernels.ptx.z");
+    /// The kernels as machine code, by the major number of the architecture:
+    /// that of sm_80 runs on every sm_8x. The driver compiles the PTX for the
+    /// first load on a computer, and again after its update, for up to a minute.
+    /// The first 4 bytes are the checksum of the PTX that the code comes from.
+    const KERNELS_CODE: [(i32, &[u8]); 2] = [
+        (8, include_bytes!("kernels.sm_80.z")),
+        (12, include_bytes!("kernels.sm_120.z")),
+    ];
     const CUDA_SUCCESS: i32 = 0;
     const CUDA_ERROR_NOT_READY: i32 = 600;
     const CU_DEVICE_ATTRIBUTE_MAX_SHARED_MEMORY_PER_BLOCK: i32 = 8;
@@ -164,323 +207,257 @@ mod imp {
         }
     }
 
-    #[derive(Clone, Copy)]
-    struct DriverApi {
-        cu_init: unsafe extern "system" fn(u32) -> i32,
-        cu_device_get: unsafe extern "system" fn(*mut i32, i32) -> i32,
-        cu_device_get_name: unsafe extern "system" fn(*mut c_char, i32, i32) -> i32,
-        cu_device_get_attribute: unsafe extern "system" fn(*mut i32, i32, i32) -> i32,
-        cu_device_primary_ctx_retain: unsafe extern "system" fn(*mut *mut c_void, i32) -> i32,
-        cu_ctx_set_current: unsafe extern "system" fn(*mut c_void) -> i32,
-        cu_module_load_data_ex: unsafe extern "system" fn(
-            *mut *mut c_void,
-            *const c_void,
-            u32,
-            *mut i32,
-            *mut *mut c_void,
-        ) -> i32,
-        cu_module_get_function:
-            unsafe extern "system" fn(*mut *mut c_void, *mut c_void, *const c_char) -> i32,
-        cu_mem_alloc: unsafe extern "system" fn(*mut u64, usize) -> i32,
-        cu_mem_free: unsafe extern "system" fn(u64) -> i32,
-        cu_mem_host_alloc: unsafe extern "system" fn(*mut *mut c_void, usize, u32) -> i32,
-        cu_mem_free_host: unsafe extern "system" fn(*mut c_void) -> i32,
-        cu_memcpy_htod_async:
-            unsafe extern "system" fn(u64, *const c_void, usize, *mut c_void) -> i32,
-        cu_memcpy_dtoh_async:
-            unsafe extern "system" fn(*mut c_void, u64, usize, *mut c_void) -> i32,
-        cu_memcpy_htod: unsafe extern "system" fn(u64, *const c_void, usize) -> i32,
-        cu_stream_create: unsafe extern "system" fn(*mut *mut c_void, u32) -> i32,
-        cu_stream_destroy: unsafe extern "system" fn(*mut c_void) -> i32,
-        cu_event_create: unsafe extern "system" fn(*mut *mut c_void, u32) -> i32,
-        cu_event_destroy: unsafe extern "system" fn(*mut c_void) -> i32,
-        cu_event_record: unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32,
-        cu_event_query: unsafe extern "system" fn(*mut c_void) -> i32,
-        cu_event_elapsed_time: unsafe extern "system" fn(*mut f32, *mut c_void, *mut c_void) -> i32,
-        cu_launch_kernel: unsafe extern "system" fn(
-            *mut c_void,
-            u32,
-            u32,
-            u32,
-            u32,
-            u32,
-            u32,
-            u32,
-            *mut c_void,
-            *mut *mut c_void,
-            *mut *mut c_void,
-        ) -> i32,
-        cu_stream_begin_capture: Option<unsafe extern "system" fn(*mut c_void, u32) -> i32>,
-        cu_stream_end_capture:
-            Option<unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32>,
-        cu_graph_instantiate_with_flags:
-            Option<unsafe extern "system" fn(*mut *mut c_void, *mut c_void, u64) -> i32>,
-        cu_graph_instantiate_v2: Option<
-            unsafe extern "system" fn(
-                *mut *mut c_void,
-                *mut c_void,
-                *mut *mut c_void,
-                *mut c_char,
-                usize,
-            ) -> i32,
-        >,
-        cu_graph_destroy: Option<unsafe extern "system" fn(*mut c_void) -> i32>,
-        cu_graph_exec_destroy: Option<unsafe extern "system" fn(*mut c_void) -> i32>,
-        cu_graph_launch: Option<unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32>,
-        cu_func_set_attribute: Option<unsafe extern "system" fn(*mut c_void, i32, i32) -> i32>,
-        cu_occupancy_max_active_blocks_per_mp:
-            Option<unsafe extern "system" fn(*mut i32, *mut c_void, i32, usize) -> i32>,
-        cu_launch_cooperative_kernel: Option<
-            unsafe extern "system" fn(
-                *mut c_void,
-                u32,
-                u32,
-                u32,
-                u32,
-                u32,
-                u32,
-                u32,
-                *mut c_void,
-                *mut *mut c_void,
-            ) -> i32,
-        >,
-        cu_memset_d32: Option<unsafe extern "system" fn(u64, u32, usize) -> i32>,
-        cu_memset_d32_async: Option<unsafe extern "system" fn(u64, u32, usize, *mut c_void) -> i32>,
+    macro_rules! driver_api {
+        ($($(#[$only:meta])* $kind:ident $field:ident = $symbol:literal ($($arg:ty),*);)*) => {
+            #[derive(Clone, Copy)]
+            struct DriverApi {
+                $($(#[$only])* $field: driver_api!(@ty $kind, unsafe extern "system" fn($($arg),*) -> i32),)*
+            }
+
+            impl DriverApi {
+                fn load(lib: &LibHandle) -> Result<Self, String> {
+                    Ok(Self {
+                        $($(#[$only])* $field: driver_api!(@load $kind, lib, $symbol, unsafe extern "system" fn($($arg),*) -> i32),)*
+                    })
+                }
+            }
+        };
+        (@ty req, $ty:ty) => { $ty };
+        (@ty opt, $ty:ty) => { Option<$ty> };
+        (@load opt, $lib:ident, $name:literal, $ty:ty) => {
+            $lib.sym($name).map(|ptr| {
+                // SAFETY: Each driver symbol below specifies its CUDA ABI signature.
+                unsafe { std::mem::transmute::<*mut c_void, $ty>(ptr) }
+            })
+        };
+        (@load req, $lib:ident, $name:literal, $ty:ty) => {
+            driver_api!(@load opt, $lib, $name, $ty)
+                .ok_or_else(|| format!("missing CUDA driver symbol {}", $name.to_string_lossy()))?
+        };
     }
 
-    impl DriverApi {
-        fn load(lib: &LibHandle) -> Result<Self, String> {
-            macro_rules! req {
-                ($name:literal, $ty:ty) => {{
-                    let ptr = lib
-                        .sym($name)
-                        .ok_or_else(|| format!("missing CUDA driver symbol {}", $name.to_string_lossy()))?;
-                    // SAFETY: `ptr` was resolved from `nvcuda`/`libcuda` for the matching CUDA driver ABI.
-                    unsafe { std::mem::transmute::<*mut c_void, $ty>(ptr) }
-                }};
-            }
-            macro_rules! opt {
-                ($name:literal, $ty:ty) => {{
-                    // SAFETY: `ptr` was resolved from `nvcuda`/`libcuda` for the matching CUDA driver ABI.
-                    lib.sym($name).map(|ptr| unsafe { std::mem::transmute::<*mut c_void, $ty>(ptr) })
-                }};
-            }
-            Ok(Self {
-                cu_init: req!(c"cuInit", unsafe extern "system" fn(u32) -> i32),
-                cu_device_get: req!(
-                    c"cuDeviceGet",
-                    unsafe extern "system" fn(*mut i32, i32) -> i32
-                ),
-                cu_device_get_name: req!(
-                    c"cuDeviceGetName",
-                    unsafe extern "system" fn(*mut c_char, i32, i32) -> i32
-                ),
-                cu_device_get_attribute: req!(
-                    c"cuDeviceGetAttribute",
-                    unsafe extern "system" fn(*mut i32, i32, i32) -> i32
-                ),
-                cu_device_primary_ctx_retain: req!(
-                    c"cuDevicePrimaryCtxRetain",
-                    unsafe extern "system" fn(*mut *mut c_void, i32) -> i32
-                ),
-                cu_ctx_set_current: req!(
-                    c"cuCtxSetCurrent",
-                    unsafe extern "system" fn(*mut c_void) -> i32
-                ),
-                cu_module_load_data_ex: req!(
-                    c"cuModuleLoadDataEx",
-                    unsafe extern "system" fn(
-                        *mut *mut c_void,
-                        *const c_void,
-                        u32,
-                        *mut i32,
-                        *mut *mut c_void,
-                    ) -> i32
-                ),
-                cu_module_get_function: req!(
-                    c"cuModuleGetFunction",
-                    unsafe extern "system" fn(*mut *mut c_void, *mut c_void, *const c_char) -> i32
-                ),
-                cu_mem_alloc: req!(
-                    c"cuMemAlloc_v2",
-                    unsafe extern "system" fn(*mut u64, usize) -> i32
-                ),
-                cu_mem_free: req!(c"cuMemFree_v2", unsafe extern "system" fn(u64) -> i32),
-                cu_mem_host_alloc: req!(
-                    c"cuMemHostAlloc",
-                    unsafe extern "system" fn(*mut *mut c_void, usize, u32) -> i32
-                ),
-                cu_mem_free_host: req!(
-                    c"cuMemFreeHost",
-                    unsafe extern "system" fn(*mut c_void) -> i32
-                ),
-                cu_memcpy_htod_async: req!(
-                    c"cuMemcpyHtoDAsync_v2",
-                    unsafe extern "system" fn(u64, *const c_void, usize, *mut c_void) -> i32
-                ),
-                cu_memcpy_dtoh_async: req!(
-                    c"cuMemcpyDtoHAsync_v2",
-                    unsafe extern "system" fn(*mut c_void, u64, usize, *mut c_void) -> i32
-                ),
-                cu_memcpy_htod: req!(
-                    c"cuMemcpyHtoD_v2",
-                    unsafe extern "system" fn(u64, *const c_void, usize) -> i32
-                ),
-                cu_stream_create: req!(
-                    c"cuStreamCreate",
-                    unsafe extern "system" fn(*mut *mut c_void, u32) -> i32
-                ),
-                cu_stream_destroy: req!(
-                    c"cuStreamDestroy_v2",
-                    unsafe extern "system" fn(*mut c_void) -> i32
-                ),
-                cu_event_create: req!(
-                    c"cuEventCreate",
-                    unsafe extern "system" fn(*mut *mut c_void, u32) -> i32
-                ),
-                cu_event_destroy: req!(
-                    c"cuEventDestroy_v2",
-                    unsafe extern "system" fn(*mut c_void) -> i32
-                ),
-                cu_event_record: req!(
-                    c"cuEventRecord",
-                    unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32
-                ),
-                cu_event_query: req!(
-                    c"cuEventQuery",
-                    unsafe extern "system" fn(*mut c_void) -> i32
-                ),
-                cu_event_elapsed_time: req!(
-                    c"cuEventElapsedTime",
-                    unsafe extern "system" fn(*mut f32, *mut c_void, *mut c_void) -> i32
-                ),
-                cu_launch_kernel: req!(
-                    c"cuLaunchKernel",
-                    unsafe extern "system" fn(
-                        *mut c_void,
-                        u32,
-                        u32,
-                        u32,
-                        u32,
-                        u32,
-                        u32,
-                        u32,
-                        *mut c_void,
-                        *mut *mut c_void,
-                        *mut *mut c_void,
-                    ) -> i32
-                ),
-                cu_stream_begin_capture: opt!(
-                    c"cuStreamBeginCapture_v2",
-                    unsafe extern "system" fn(*mut c_void, u32) -> i32
-                ),
-                cu_stream_end_capture: opt!(
-                    c"cuStreamEndCapture",
-                    unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32
-                ),
-                cu_graph_instantiate_with_flags: opt!(
-                    c"cuGraphInstantiateWithFlags",
-                    unsafe extern "system" fn(*mut *mut c_void, *mut c_void, u64) -> i32
-                ),
-                cu_graph_instantiate_v2: opt!(
-                    c"cuGraphInstantiate_v2",
-                    unsafe extern "system" fn(
-                        *mut *mut c_void,
-                        *mut c_void,
-                        *mut *mut c_void,
-                        *mut c_char,
-                        usize,
-                    ) -> i32
-                ),
-                cu_graph_destroy: opt!(
-                    c"cuGraphDestroy",
-                    unsafe extern "system" fn(*mut c_void) -> i32
-                ),
-                cu_graph_exec_destroy: opt!(
-                    c"cuGraphExecDestroy",
-                    unsafe extern "system" fn(*mut c_void) -> i32
-                ),
-                cu_graph_launch: opt!(
-                    c"cuGraphLaunch",
-                    unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32
-                ),
-                cu_func_set_attribute: opt!(
-                    c"cuFuncSetAttribute",
-                    unsafe extern "system" fn(*mut c_void, i32, i32) -> i32
-                ),
-                cu_occupancy_max_active_blocks_per_mp: opt!(
-                    c"cuOccupancyMaxActiveBlocksPerMultiprocessor",
-                    unsafe extern "system" fn(*mut i32, *mut c_void, i32, usize) -> i32
-                ),
-                cu_launch_cooperative_kernel: opt!(
-                    c"cuLaunchCooperativeKernel",
-                    unsafe extern "system" fn(
-                        *mut c_void,
-                        u32,
-                        u32,
-                        u32,
-                        u32,
-                        u32,
-                        u32,
-                        u32,
-                        *mut c_void,
-                        *mut *mut c_void,
-                    ) -> i32
-                ),
-                cu_memset_d32: opt!(
-                    c"cuMemsetD32_v2",
-                    unsafe extern "system" fn(u64, u32, usize) -> i32
-                ),
-                cu_memset_d32_async: opt!(
-                    c"cuMemsetD32Async",
-                    unsafe extern "system" fn(u64, u32, usize, *mut c_void) -> i32
-                ),
-            })
+    driver_api! {
+        req cu_init = c"cuInit" (u32);
+        req cu_device_get = c"cuDeviceGet" (*mut i32, i32);
+        req cu_device_get_name = c"cuDeviceGetName" (*mut c_char, i32, i32);
+        req cu_device_get_attribute = c"cuDeviceGetAttribute" (*mut i32, i32, i32);
+        req cu_device_primary_ctx_retain = c"cuDevicePrimaryCtxRetain" (*mut *mut c_void, i32);
+        req cu_ctx_set_current = c"cuCtxSetCurrent" (*mut c_void);
+        req cu_module_load_data_ex = c"cuModuleLoadDataEx" (*mut *mut c_void, *const c_void, u32, *mut i32, *mut *mut c_void);
+        req cu_module_get_function = c"cuModuleGetFunction" (*mut *mut c_void, *mut c_void, *const c_char);
+        req cu_mem_alloc = c"cuMemAlloc_v2" (*mut u64, usize);
+        req cu_mem_free = c"cuMemFree_v2" (u64);
+        req cu_mem_host_alloc = c"cuMemHostAlloc" (*mut *mut c_void, usize, u32);
+        req cu_mem_free_host = c"cuMemFreeHost" (*mut c_void);
+        req cu_memcpy_htod_async = c"cuMemcpyHtoDAsync_v2" (u64, *const c_void, usize, *mut c_void);
+        req cu_memcpy_dtoh_async = c"cuMemcpyDtoHAsync_v2" (*mut c_void, u64, usize, *mut c_void);
+        opt cu_mem_get_info = c"cuMemGetInfo_v2" (*mut usize, *mut usize);
+        req cu_memcpy_htod = c"cuMemcpyHtoD_v2" (u64, *const c_void, usize);
+        req cu_stream_create = c"cuStreamCreate" (*mut *mut c_void, u32);
+        req cu_stream_destroy = c"cuStreamDestroy_v2" (*mut c_void);
+        req cu_stream_synchronize = c"cuStreamSynchronize" (*mut c_void);
+        req cu_event_create = c"cuEventCreate" (*mut *mut c_void, u32);
+        req cu_event_destroy = c"cuEventDestroy_v2" (*mut c_void);
+        req cu_event_record = c"cuEventRecord" (*mut c_void, *mut c_void);
+        req cu_event_query = c"cuEventQuery" (*mut c_void);
+        req cu_event_elapsed_time = c"cuEventElapsedTime" (*mut f32, *mut c_void, *mut c_void);
+        opt cu_stream_wait_event = c"cuStreamWaitEvent" (*mut c_void, *mut c_void, u32);
+        req cu_launch_kernel = c"cuLaunchKernel" (*mut c_void, u32, u32, u32, u32, u32, u32, u32, *mut c_void, *mut *mut c_void, *mut *mut c_void);
+        opt cu_stream_begin_capture = c"cuStreamBeginCapture_v2" (*mut c_void, u32);
+        opt cu_stream_end_capture = c"cuStreamEndCapture" (*mut c_void, *mut *mut c_void);
+        opt cu_graph_instantiate_with_flags = c"cuGraphInstantiateWithFlags" (*mut *mut c_void, *mut c_void, u64);
+        opt cu_graph_instantiate_v2 = c"cuGraphInstantiate_v2" (*mut *mut c_void, *mut c_void, *mut *mut c_void, *mut c_char, usize);
+        opt cu_graph_destroy = c"cuGraphDestroy" (*mut c_void);
+        opt cu_graph_exec_destroy = c"cuGraphExecDestroy" (*mut c_void);
+        opt cu_graph_launch = c"cuGraphLaunch" (*mut c_void, *mut c_void);
+        opt cu_func_set_attribute = c"cuFuncSetAttribute" (*mut c_void, i32, i32);
+        #[cfg(test)]
+        opt cu_func_get_attribute = c"cuFuncGetAttribute" (*mut i32, i32, *mut c_void);
+        opt cu_occupancy_max_active_blocks_per_mp = c"cuOccupancyMaxActiveBlocksPerMultiprocessor" (*mut i32, *mut c_void, i32, usize);
+        opt cu_launch_cooperative_kernel = c"cuLaunchCooperativeKernel" (*mut c_void, u32, u32, u32, u32, u32, u32, u32, *mut c_void, *mut *mut c_void);
+        opt cu_memset_d32 = c"cuMemsetD32_v2" (u64, u32, usize);
+        opt cu_memset_d32_async = c"cuMemsetD32Async" (u64, u32, usize, *mut c_void);
+    }
+
+    /// The machine code for a GPU of `major`, when it comes from this PTX.
+    fn kernel_code(major: i32) -> Option<Vec<u8>> {
+        let (_, bundle) = KERNELS_CODE.iter().find(|(of, _)| *of == major)?;
+        let (source, code) = bundle.split_first_chunk::<4>()?;
+        // A zlib stream ends with the checksum of its content.
+        let ptx = KERNELS_PTX.last_chunk::<4>()?;
+        (source == ptx).then(|| miniz_oxide::inflate::decompress_to_vec_zlib(code).ok())?
+    }
+
+    fn kernel_ptx() -> Result<Vec<u8>, String> {
+        let mut ptx = miniz_oxide::inflate::decompress_to_vec_zlib(KERNELS_PTX)
+            .map_err(|_| "invalid bundled CUDA PTX")?;
+        ptx.push(0);
+        Ok(ptx)
+    }
+
+    /// Loads machine code, or PTX that ends with a zero, into the current context.
+    fn load_module(api: &DriverApi, image: &[u8]) -> Result<*mut c_void, String> {
+        let mut info_log = [0u8; 4096];
+        let mut err_log = [0u8; 4096];
+        let mut opts = [
+            CU_JIT_INFO_LOG_BUFFER,
+            CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
+            CU_JIT_ERROR_LOG_BUFFER,
+            CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
+        ];
+        let mut vals: [*mut c_void; 4] = [
+            info_log.as_mut_ptr().cast(),
+            std::ptr::without_provenance_mut(info_log.len()),
+            err_log.as_mut_ptr().cast(),
+            std::ptr::without_provenance_mut(err_log.len()),
+        ];
+        let mut module: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `image` is a whole module, and the option buffers match their sizes.
+        let rc = unsafe {
+            (api.cu_module_load_data_ex)(
+                &mut module,
+                image.as_ptr().cast(),
+                opts.len() as u32,
+                opts.as_mut_ptr(),
+                vals.as_mut_ptr(),
+            )
+        };
+        if rc == CUDA_SUCCESS && !module.is_null() {
+            return Ok(module);
+        }
+        let end = err_log.iter().position(|&b| b == 0);
+        let detail = String::from_utf8_lossy(&err_log[..end.unwrap_or(err_log.len())]);
+        Err(format!("cuModuleLoadDataEx failed ({rc}): {detail}"))
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn the_machine_code_comes_from_the_ptx() {
+        for (major, _) in KERNELS_CODE {
+            let code = kernel_code(major).expect("stale: run python tools/cuda_ptx.py");
+            assert!(code.starts_with(b"\x7fELF"), "sm_{major}0");
         }
     }
 
-    /// Loaded `CUfunction` handles from `kernels.ptx`.
-    #[derive(Clone, Copy)]
-    pub(crate) struct CudaFns {
-        pub gemm_f16_tc: *mut c_void,
-        pub gemm_f16_tc_32x64: *mut c_void,
-        pub gemm_f16_tc_f16out: *mut c_void,
-        pub gemm_int8_tc_g128: *mut c_void,
-        pub gemm_int8_tc_g128_32x64: *mut c_void,
-        pub gemm_int8_tc_g32: *mut c_void,
-        pub gemm_int8_tc_g128_f16out: *mut c_void,
-        pub gemm_int8_tc_g32_f16out: *mut c_void,
-        pub gemm_ternary_tc: *mut c_void,
-        pub gemm_ternary_tc_32x64: *mut c_void,
-        pub flash_attn_f16_tc: *mut c_void,
-        pub rel_pos_flash_attn_hd64: *mut c_void,
-        pub rel_pos_flash_attn_hd128: *mut c_void,
-        pub rel_pos_flash_attn_gen: *mut c_void,
-        pub quantize_i8: *mut c_void,
-        pub layer_norm_f32: *mut c_void,
-        pub ln_quant_i8: *mut c_void,
-        pub residual_scale_ln_f32: *mut c_void,
-        pub residual_scale_ln_quant_i8: *mut c_void,
-        pub add_embed_positions_ln_f32: *mut c_void,
-        pub add_embed_positions_ln_quant_i8: *mut c_void,
-        pub silu_f32: *mut c_void,
-        pub silu_quant_i8: *mut c_void,
-        pub glu_f32: *mut c_void,
-        pub dw_conv1d_bn_silu_f32: *mut c_void,
-        pub dw_conv1d_bn_silu_quant_i8: *mut c_void,
-        pub apply_scale_f32: *mut c_void,
-        pub add_f32_inplace: *mut c_void,
-        pub conv_columns_f32: *mut c_void,
-        pub f32_to_f16_kernel: *mut c_void,
-        pub wd_megakernel_m1: *mut c_void,
-        pub wd_megakernel_m5: *mut c_void,
-        pub wd_megakernel_m8: *mut c_void,
-        pub clm_megakernel_m1: *mut c_void,
-        pub clm_megakernel_m6: *mut c_void,
-        pub clm_megakernel_tc16: *mut c_void,
-        pub clm_megakernel_tc32: *mut c_void,
-        pub fc_megakernel_ternary_hd128: *mut c_void,
-        pub fc_megakernel_int8_hd128: *mut c_void,
+    fn get_kernel(
+        api: &DriverApi,
+        module: *mut c_void,
+        name: &CStr,
+    ) -> Result<*mut c_void, String> {
+        let mut fn_ptr: *mut c_void = std::ptr::null_mut();
+        // SAFETY: `module` is a loaded `CUmodule` and `name` is NUL-terminated.
+        let rc = unsafe { (api.cu_module_get_function)(&mut fn_ptr, module, name.as_ptr()) };
+        if rc != CUDA_SUCCESS || fn_ptr.is_null() {
+            Err(format!(
+                "cuModuleGetFunction({}) failed ({rc})",
+                name.to_string_lossy()
+            ))
+        } else {
+            Ok(fn_ptr)
+        }
+    }
+
+    macro_rules! cuda_kernels {
+        ($($kernel:ident,)*) => {
+            #[derive(Clone, Copy)]
+            pub(crate) struct CudaFns {
+                $(pub $kernel: *mut c_void,)*
+            }
+            impl CudaFns {
+                fn load(api: &DriverApi, module: *mut c_void) -> Result<Self, String> {
+                    Ok(Self {
+                        $($kernel: get_kernel(api, module, CStr::from_bytes_with_nul(
+                            concat!(stringify!($kernel), "\0").as_bytes()
+                        ).expect("kernel name"))?,)*
+                    })
+                }
+            }
+        };
+    }
+
+    cuda_kernels! {
+        gemm_f16_tc,
+        gemm_f16_tc_32x64,
+        gemm_f16_tc_f16out,
+        gemm_int8_tc_g128,
+        gemm_int8_tc_g128_32x64,
+        gemm_int8_tc_g128_128x64,
+        gemm_int8_tc_g32,
+        gemm_int8_tc_g32_64x128,
+        gemm_int8_tc_g32_64x128_f16out,
+        gemm_int8_tc_g32_128x128,
+        gemm_int8_tc_g32_128x128_f16out,
+        gemm_int8_tc_g32_32x64,
+        gemm_int8_tc_g32_32x32,
+        gemm_int8_tc_g32_f16out_32x64,
+        gemm_int8_tc_g128_f16out,
+        gemm_int8_tc_g32_f16out,
+        gemm_ternary_tc,
+        gemm_ternary_tc_32x64,
+        flash_attn_f16_tc,
+        rel_pos_flash_attn_hd64,
+        rel_pos_flash_attn_hd128,
+        rel_pos_flash_attn_gen,
+        quantize_i8,
+        layer_norm_f32,
+        ln_quant_i8,
+        ln_silu_quant_i8,
+        residual_scale_ln_f32,
+        residual_ln_then_ln_quant_i8,
+        residual_scale_ln_quant_i8,
+        add_embed_positions_ln_f32,
+        add_embed_positions_ln_quant_i8,
+        gather_add_embed_f32,
+        silu_f32,
+        silu_quant_i8,
+        gelu_quant_i8,
+        glu_f32,
+        dw_conv1d_bn_silu_f32,
+        dw_conv1d_bn_silu_quant_i8,
+        sub_conv0_relu_f32,
+        sub_dw_conv2d_f32,
+        sub_gemm_f32,
+        apply_scale_f32,
+        add_f32_inplace,
+        conv_columns_f32,
+        f32_to_f16_kernel,
+        wd_row_scales,
+        wd_step_1,
+        wd_step_5,
+        wd_step_n,
+        wd_step_5_half,
+        wd_step_n_half,
+        clm_megakernel_m1,
+        clm_megakernel_m6,
+        clm_megakernel_tc16,
+        clm_megakernel_tc32,
+        tdt_greedy_megakernel,
+        cohere2_sub_conv0_silu_f32,
+        cohere2_sub_dw2d_f32,
+        cohere2_silu_mask_f32,
+        cohere2_sub_flatten_f32,
+        rmsnorm_f32,
+        rmsnorm_quant_i8,
+        res_scale_rmsnorm_f32,
+        res_scale_rmsnorm_quant_i8,
+        swiglu_f32,
+        swiglu_quant_i8,
+        cohere2_glu_mask_f32,
+        cohere2_qk_norm_rope_f16,
+        cohere2_flash_attn_hd160,
+        cohere2_flash_attn_hd128,
+        cohere2_flash_attn_hd96,
+        cohere2_cross_kv_knorm_f16,
+        cohere2_dec_megakernel_hd128,
+        cohere2_dec_megakernel_hd64,
+        canary_dec_megakernel,
+        im2col_1d_f32,
+        ms_conv1_tanh_f32,
+        ms_gn1_stats_f32,
+        ms_gn1_apply_f32,
+        ms_rope_qk_f32,
+        ms_full_attn_f32,
+        ms_dec_megakernel,
     }
 
     // SAFETY: CUDA `CUfunction` handles belong to the loaded `CUmodule` and are thread-safe to launch.
@@ -494,79 +471,29 @@ mod imp {
         }
     }
 
-    impl CudaFns {
-        fn load(api: &DriverApi, module: *mut c_void) -> Result<Self, String> {
-            let get = |name: &CStr| -> Result<*mut c_void, String> {
-                let mut fn_ptr: *mut c_void = std::ptr::null_mut();
-                // SAFETY: `module` is a loaded `CUmodule` and `name` is NUL-terminated.
-                let rc =
-                    unsafe { (api.cu_module_get_function)(&mut fn_ptr, module, name.as_ptr()) };
-                if rc != CUDA_SUCCESS || fn_ptr.is_null() {
-                    Err(format!(
-                        "cuModuleGetFunction({}) failed ({rc})",
-                        name.to_string_lossy()
-                    ))
-                } else {
-                    Ok(fn_ptr)
-                }
-            };
-            Ok(Self {
-                gemm_f16_tc: get(c"gemm_f16_tc")?,
-                gemm_f16_tc_32x64: get(c"gemm_f16_tc_32x64")?,
-                gemm_f16_tc_f16out: get(c"gemm_f16_tc_f16out")?,
-                gemm_int8_tc_g128: get(c"gemm_int8_tc_g128")?,
-                gemm_int8_tc_g128_32x64: get(c"gemm_int8_tc_g128_32x64")?,
-                gemm_int8_tc_g32: get(c"gemm_int8_tc_g32")?,
-                gemm_int8_tc_g128_f16out: get(c"gemm_int8_tc_g128_f16out")?,
-                gemm_int8_tc_g32_f16out: get(c"gemm_int8_tc_g32_f16out")?,
-                gemm_ternary_tc: get(c"gemm_ternary_tc")?,
-                gemm_ternary_tc_32x64: get(c"gemm_ternary_tc_32x64")?,
-                flash_attn_f16_tc: get(c"flash_attn_f16_tc")?,
-                rel_pos_flash_attn_hd64: get(c"rel_pos_flash_attn_hd64")?,
-                rel_pos_flash_attn_hd128: get(c"rel_pos_flash_attn_hd128")?,
-                rel_pos_flash_attn_gen: get(c"rel_pos_flash_attn_gen")?,
-                quantize_i8: get(c"quantize_i8")?,
-                layer_norm_f32: get(c"layer_norm_f32")?,
-                ln_quant_i8: get(c"ln_quant_i8")?,
-                residual_scale_ln_f32: get(c"residual_scale_ln_f32")?,
-                residual_scale_ln_quant_i8: get(c"residual_scale_ln_quant_i8")?,
-                add_embed_positions_ln_f32: get(c"add_embed_positions_ln_f32")?,
-                add_embed_positions_ln_quant_i8: get(c"add_embed_positions_ln_quant_i8")?,
-                silu_f32: get(c"silu_f32")?,
-                silu_quant_i8: get(c"silu_quant_i8")?,
-                glu_f32: get(c"glu_f32")?,
-                dw_conv1d_bn_silu_f32: get(c"dw_conv1d_bn_silu_f32")?,
-                dw_conv1d_bn_silu_quant_i8: get(c"dw_conv1d_bn_silu_quant_i8")?,
-                apply_scale_f32: get(c"apply_scale_f32")?,
-                add_f32_inplace: get(c"add_f32_inplace")?,
-                conv_columns_f32: get(c"conv_columns_f32")?,
-                f32_to_f16_kernel: get(c"f32_to_f16_kernel")?,
-                wd_megakernel_m1: get(c"wd_megakernel_m1")?,
-                wd_megakernel_m5: get(c"wd_megakernel_m5")?,
-                wd_megakernel_m8: get(c"wd_megakernel_m8")?,
-                clm_megakernel_m1: get(c"clm_megakernel_m1")?,
-                clm_megakernel_m6: get(c"clm_megakernel_m6")?,
-                clm_megakernel_tc16: get(c"clm_megakernel_tc16")?,
-                clm_megakernel_tc32: get(c"clm_megakernel_tc32")?,
-                fc_megakernel_ternary_hd128: get(c"fc_megakernel_ternary_hd128")?,
-                fc_megakernel_int8_hd128: get(c"fc_megakernel_int8_hd128")?,
-            })
-        }
-    }
-
     /// RAII wrapper around a CUDA device allocation (`CUdeviceptr`).
     pub(crate) struct CudaBuf {
         ptr: u64,
         bytes: usize,
-        is_weight: bool,
+        /// The allocation that a weight shares with others.
+        block: Option<Arc<CudaBuf>>,
     }
+
+    /// Weights share allocations of this size: the 700 of a model took 20 to
+    /// 40 ms to make, and more to free. A larger weight has its own.
+    const WEIGHT_BLOCK: usize = 32 << 20;
+    /// Kernels read weights with vector loads of 16 bytes; `cuMemAlloc` gives more.
+    const WEIGHT_ALIGN: usize = 256;
+
+    /// The block that the next weights go to, and the bytes of it in use.
+    static BLOCK: Mutex<Option<(Arc<CudaBuf>, usize)>> = Mutex::new(None);
 
     impl fmt::Debug for CudaBuf {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
             f.debug_struct("CudaBuf")
                 .field("ptr", &format_args!("{:#x}", self.ptr))
                 .field("bytes", &self.bytes)
-                .field("is_weight", &self.is_weight)
+                .field("shared", &self.block.is_some())
                 .finish()
         }
     }
@@ -583,10 +510,9 @@ mod imp {
 
     impl Drop for CudaBuf {
         fn drop(&mut self) {
-            if self.ptr != 0 {
-                if self.is_weight {
-                    WEIGHT_BYTES.fetch_sub(self.bytes as u64, Ordering::Relaxed);
-                }
+            if self.block.is_some() {
+                WEIGHT_BYTES.fetch_sub(self.bytes as u64, Ordering::Relaxed);
+            } else if self.ptr != 0 {
                 if let Some(Ok(gpu)) = CUDA_GPU.get() {
                     let _ = gpu.set_current();
                     // SAFETY: `self.ptr` was allocated by `cuMemAlloc_v2` on `gpu`'s context.
@@ -946,44 +872,10 @@ mod imp {
                 return Err(format!("cuCtxSetCurrent failed ({rc})"));
             }
 
-            let mut ptx_z = miniz_oxide::inflate::decompress_to_vec_zlib(KERNELS_PTX)
-                .map_err(|_| "invalid bundled CUDA PTX")?;
-            ptx_z.push(0);
-
-            let mut info_log = [0u8; 4096];
-            let mut err_log = [0u8; 4096];
-            let mut opts = [
-                CU_JIT_INFO_LOG_BUFFER,
-                CU_JIT_INFO_LOG_BUFFER_SIZE_BYTES,
-                CU_JIT_ERROR_LOG_BUFFER,
-                CU_JIT_ERROR_LOG_BUFFER_SIZE_BYTES,
-            ];
-            let mut vals: [*mut c_void; 4] = [
-                info_log.as_mut_ptr().cast(),
-                std::ptr::without_provenance_mut(info_log.len()),
-                err_log.as_mut_ptr().cast(),
-                std::ptr::without_provenance_mut(err_log.len()),
-            ];
-            let mut module: *mut c_void = std::ptr::null_mut();
-            // SAFETY: `ptx_z` is NUL-terminated PTX and option buffers match their sizes.
-            let rc = unsafe {
-                (api.cu_module_load_data_ex)(
-                    &mut module,
-                    ptx_z.as_ptr().cast(),
-                    opts.len() as u32,
-                    opts.as_mut_ptr(),
-                    vals.as_mut_ptr(),
-                )
-            };
-            if rc != CUDA_SUCCESS || module.is_null() {
-                let err_len = err_log
-                    .iter()
-                    .position(|&b| b == 0)
-                    .unwrap_or(err_log.len());
-                let detail = String::from_utf8_lossy(&err_log[..err_len]);
-                return Err(format!("cuModuleLoadDataEx failed ({rc}): {detail}"));
-            }
-
+            // A driver that is older than the code, or another GPU, gets the PTX.
+            let module = kernel_code(major)
+                .and_then(|code| load_module(&api, &code).ok())
+                .map_or_else(|| load_module(&api, &kernel_ptx()?), Ok)?;
             let fns = CudaFns::load(&api, module)?;
 
             let mut work_stream: *mut c_void = std::ptr::null_mut();
@@ -1089,7 +981,7 @@ mod imp {
             bytes: u32,
         ) -> Result<(), String> {
             self.set_current()?;
-            if bytes <= 49152 {
+            if bytes <= 24576 {
                 return Ok(());
             }
             let set_attr = self
@@ -1101,6 +993,9 @@ mod imp {
                     "dynamic smem {bytes} exceeds device opt-in limit {}",
                     self.max_optin_smem
                 ));
+            }
+            if bytes <= 49152 {
+                return Ok(());
             }
             // SAFETY: `func` belongs to `self._module` and primary context is current.
             let _ = unsafe {
@@ -1122,6 +1017,21 @@ mod imp {
                 Ok(())
             } else {
                 Err(format!("cuFuncSetAttribute(smem={bytes}) failed ({rc})"))
+            }
+        }
+
+        /// Bytes of memory that each thread of `func` takes for registers that it has no
+        /// room for.
+        #[cfg(test)]
+        pub(crate) fn local_memory(&self, func: *mut c_void) -> Result<i32, String> {
+            const CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES: i32 = 3;
+            let get = self.api.cu_func_get_attribute;
+            let get = get.ok_or("cuFuncGetAttribute unavailable")?;
+            let mut bytes = 0;
+            // SAFETY: `func` belongs to `self._module` and `bytes` is a valid out-pointer.
+            match unsafe { get(&mut bytes, CU_FUNC_ATTRIBUTE_LOCAL_SIZE_BYTES, func) } {
+                CUDA_SUCCESS => Ok(bytes),
+                rc => Err(format!("cuFuncGetAttribute failed ({rc})")),
             }
         }
 
@@ -1150,6 +1060,18 @@ mod imp {
             }
         }
 
+        /// Waits until the bytes of a copy or a fill are there. Both return before that
+        /// (NVIDIA, "API synchronization behavior": "the DMA to final destination may not have
+        /// completed"), and no stream of `create_stream` waits for the stream that they run on.
+        /// A kernel could read the table of a new model too early, and with it a wrong address.
+        fn settle(&self) -> Result<(), String> {
+            // SAFETY: null is the default stream of the current context.
+            match unsafe { (self.api.cu_stream_synchronize)(std::ptr::null_mut()) } {
+                CUDA_SUCCESS => Ok(()),
+                rc => Err(format!("cuStreamSynchronize failed ({rc})")),
+            }
+        }
+
         pub(crate) fn memset_d32(&self, dst: u64, val: u32, count: usize) -> Result<(), String> {
             if count == 0 {
                 return Ok(());
@@ -1160,7 +1082,7 @@ mod imp {
                 // SAFETY: caller guarantees `dst` has at least `count * 4` device bytes.
                 let rc = unsafe { memset(dst, val, count) };
                 if rc == CUDA_SUCCESS {
-                    return Ok(());
+                    return self.settle();
                 }
                 return Err(format!("cuMemsetD32({count}) failed ({rc})"));
             }
@@ -1168,7 +1090,7 @@ mod imp {
             // SAFETY: `dst` has at least `count * 4` device bytes.
             let rc = unsafe { (self.api.cu_memcpy_htod)(dst, host.as_ptr().cast(), count * 4) };
             if rc == CUDA_SUCCESS {
-                Ok(())
+                self.settle()
             } else {
                 Err(format!("cuMemcpyHtoD memset({count}) failed ({rc})"))
             }
@@ -1275,6 +1197,28 @@ mod imp {
             }
         }
 
+        pub(crate) fn supports_stream_wait_event(&self) -> bool {
+            self.api.cu_stream_wait_event.is_some()
+        }
+
+        pub(crate) fn stream_wait_event(
+            &self,
+            stream: *mut c_void,
+            ev: *mut c_void,
+        ) -> Result<(), String> {
+            let wait = self
+                .api
+                .cu_stream_wait_event
+                .ok_or_else(|| "cuStreamWaitEvent unavailable".to_string())?;
+            // SAFETY: `stream` and `ev` belong to `self.ctx`.
+            let rc = unsafe { wait(stream, ev, 0) };
+            if rc == CUDA_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("cuStreamWaitEvent failed ({rc})"))
+            }
+        }
+
         pub(crate) fn wait_stream(
             &self,
             stream: *mut c_void,
@@ -1313,15 +1257,41 @@ mod imp {
             }
         }
 
-        pub(crate) fn alloc_dev(&self, bytes: usize) -> Result<CudaBuf, String> {
-            self.alloc_inner(bytes, false)
+        /// Free and total device memory in bytes from `cuMemGetInfo_v2`.
+        pub(crate) fn free_mem_bytes(&self) -> Option<(usize, usize)> {
+            let query = self.api.cu_mem_get_info?;
+            self.check_alive().ok()?;
+            self.set_current().ok()?;
+            let (mut free, mut total) = (0usize, 0usize);
+            // SAFETY: primary context is current and out-pointers are valid.
+            let rc = unsafe { query(&mut free, &mut total) };
+            (rc == CUDA_SUCCESS && total > 0).then_some((free, total))
         }
 
+        /// Room for a weight, in a block with others.
         pub(crate) fn alloc_weight(&self, bytes: usize) -> Result<CudaBuf, String> {
-            self.alloc_inner(bytes, true)
+            let room = bytes.next_multiple_of(WEIGHT_ALIGN);
+            let (block, at) = if room > WEIGHT_BLOCK {
+                (Arc::new(self.alloc_dev(room)?), 0)
+            } else {
+                let mut current = BLOCK.lock();
+                let (block, at) = match current.take() {
+                    Some((block, used)) if block.bytes - used >= room => (block, used),
+                    _ => (Arc::new(self.alloc_dev(WEIGHT_BLOCK)?), 0),
+                };
+                *current = Some((Arc::clone(&block), at + room));
+                (block, at)
+            };
+            let ptr = block.ptr + at as u64;
+            WEIGHT_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
+            Ok(CudaBuf {
+                ptr,
+                bytes,
+                block: Some(block),
+            })
         }
 
-        fn alloc_inner(&self, bytes: usize, is_weight: bool) -> Result<CudaBuf, String> {
+        pub(crate) fn alloc_dev(&self, bytes: usize) -> Result<CudaBuf, String> {
             self.check_alive()?;
             if bytes == 0 {
                 return Err("CUDA allocation size cannot be zero".into());
@@ -1333,13 +1303,10 @@ mod imp {
             if rc != CUDA_SUCCESS || ptr == 0 {
                 return Err(format!("cuMemAlloc({bytes}) failed ({rc})"));
             }
-            if is_weight {
-                WEIGHT_BYTES.fetch_add(bytes as u64, Ordering::Relaxed);
-            }
             Ok(CudaBuf {
                 ptr,
                 bytes,
-                is_weight,
+                block: None,
             })
         }
 
@@ -1382,7 +1349,7 @@ mod imp {
             // SAFETY: `dst` has at least `src.len()` device bytes.
             let rc = unsafe { (self.api.cu_memcpy_htod)(dst.ptr, src.as_ptr().cast(), src.len()) };
             if rc == CUDA_SUCCESS {
-                Ok(())
+                self.settle()
             } else {
                 Err(format!("cuMemcpyHtoD({} bytes) failed ({rc})", src.len()))
             }
@@ -1666,28 +1633,49 @@ mod imp {
             let groups = m
                 .checked_mul(k >> group_shift)
                 .ok_or_else(|| "CUDA quantize grid overflows".to_string())?;
-            let mut a_x = d_x;
-            let mut a_xq = d_xq;
-            let mut a_xs = d_xs;
-            let mut a_m = m as i32;
-            let mut a_k = k as i32;
-            let mut a_gs = group_shift as i32;
-            let mut a_rf = i32::from(round_f16);
-            let mut args = [
-                (&raw mut a_x).cast(),
-                (&raw mut a_xq).cast(),
-                (&raw mut a_xs).cast(),
-                (&raw mut a_m).cast(),
-                (&raw mut a_k).cast(),
-                (&raw mut a_gs).cast(),
-                (&raw mut a_rf).cast(),
-            ];
-            self.launch_kernel(
+            launch_cuda!(
+                self,
                 self.fns.quantize_i8,
                 (groups.div_ceil(4), 1, 1),
                 (128, 1, 1),
                 stream,
-                &mut args,
+                x = d_x,
+                xq = d_xq,
+                xs = d_xs,
+                m = m as i32,
+                k = k as i32,
+                gs = group_shift as i32,
+                rf = i32::from(round_f16),
+            )
+        }
+
+        /// Applies exact GELU and quantizes `d_x` (`[m, k] f32`) into `d_xq` (`i8`) and `d_xs` (`f32`).
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn launch_gelu_quant_i8(
+            &self,
+            stream: *mut c_void,
+            d_x: u64,
+            d_xq: u64,
+            d_xs: u64,
+            m: u32,
+            k: u32,
+            group_shift: u32,
+        ) -> Result<(), String> {
+            let groups = m
+                .checked_mul(k >> group_shift)
+                .ok_or_else(|| "CUDA gelu_quant grid overflows".to_string())?;
+            launch_cuda!(
+                self,
+                self.fns.gelu_quant_i8,
+                (groups.div_ceil(4), 1, 1),
+                (128, 1, 1),
+                stream,
+                x = d_x,
+                xq = d_xq,
+                xs = d_xs,
+                m = m as i32,
+                k = k as i32,
+                gs = group_shift as i32,
             )
         }
 
@@ -1703,20 +1691,15 @@ mod imp {
                 return Ok(());
             }
             let pairs = n.div_ceil(2);
-            let mut a_src = src;
-            let mut a_dst = dst;
-            let mut a_n = n as i32;
-            let mut args = [
-                (&raw mut a_src).cast(),
-                (&raw mut a_dst).cast(),
-                (&raw mut a_n).cast(),
-            ];
-            self.launch_kernel(
+            launch_cuda!(
+                self,
                 self.fns.f32_to_f16_kernel,
                 (pairs.div_ceil(256), 1, 1),
                 (256, 1, 1),
                 stream,
-                &mut args,
+                src = src,
+                dst = dst,
+                n = n as i32,
             )
         }
 
@@ -1741,30 +1724,20 @@ mod imp {
             } else {
                 (self.fns.gemm_f16_tc, 64u32)
             };
-            let mut a_x = d_x;
-            let mut a_w = w.ptr();
-            let mut a_y = d_y;
-            let mut a_b = bias_ptr;
-            let mut a_m = m as i32;
-            let mut a_n = n as i32;
-            let mut a_k = k as i32;
-            let mut a_f = flags;
-            let mut args = [
-                (&raw mut a_x).cast(),
-                (&raw mut a_w).cast(),
-                (&raw mut a_y).cast(),
-                (&raw mut a_b).cast(),
-                (&raw mut a_m).cast(),
-                (&raw mut a_n).cast(),
-                (&raw mut a_k).cast(),
-                (&raw mut a_f).cast(),
-            ];
-            self.launch_kernel(
+            launch_cuda!(
+                self,
                 func,
                 (n.div_ceil(64), m.div_ceil(tile_m), 1),
                 (128, 1, 1),
                 stream,
-                &mut args,
+                x = d_x,
+                w = w.ptr(),
+                y = d_y,
+                b = bias_ptr,
+                m = m as i32,
+                n = n as i32,
+                k = k as i32,
+                f = flags,
             )
         }
 
@@ -1788,7 +1761,7 @@ mod imp {
             }
             let bias_ptr = layer.bias.as_ref().map_or(self.dummy_bias, |b| b.ptr());
 
-            let (func, tile_m, w_ptr, ws_ptr) = match &layer.kind {
+            let (func, tile_m, tile_n, w_ptr, ws_ptr) = match &layer.kind {
                 CudaKind::F16(_) => {
                     return Err("launch_prequant_gemm called on F16 layer".into());
                 }
@@ -1797,20 +1770,42 @@ mod imp {
                     scales,
                     group_shift,
                 } => {
-                    let (f, tm) = if *group_shift == 7 {
+                    let (f, tm, tn) = if *group_shift == 7 {
                         if f16_out {
-                            (self.fns.gemm_int8_tc_g128_f16out, 64u32)
+                            (self.fns.gemm_int8_tc_g128_f16out, 64u32, 64u32)
+                        } else if m > 64 && n.div_ceil(64) * m.div_ceil(128) >= self.sm_count {
+                            (self.fns.gemm_int8_tc_g128_128x64, 128u32, 64u32)
                         } else if m <= 1500 {
-                            (self.fns.gemm_int8_tc_g128_32x64, 32u32)
+                            (self.fns.gemm_int8_tc_g128_32x64, 32u32, 64u32)
                         } else {
-                            (self.fns.gemm_int8_tc_g128, 64u32)
+                            (self.fns.gemm_int8_tc_g128, 64u32, 64u32)
+                        }
+                    } else if m >= 512 && n >= 2048 {
+                        if f16_out {
+                            (self.fns.gemm_int8_tc_g32_128x128_f16out, 128u32, 128u32)
+                        } else {
+                            (self.fns.gemm_int8_tc_g32_128x128, 128u32, 128u32)
+                        }
+                    } else if m >= 512 && n >= 512 {
+                        if f16_out {
+                            (self.fns.gemm_int8_tc_g32_64x128_f16out, 64u32, 128u32)
+                        } else {
+                            (self.fns.gemm_int8_tc_g32_64x128, 64u32, 128u32)
+                        }
+                    } else if m <= 512 {
+                        if f16_out {
+                            (self.fns.gemm_int8_tc_g32_f16out_32x64, 32u32, 64u32)
+                        } else if n.div_ceil(64) * m.div_ceil(32) < self.sm_count {
+                            (self.fns.gemm_int8_tc_g32_32x32, 32u32, 32u32)
+                        } else {
+                            (self.fns.gemm_int8_tc_g32_32x64, 32u32, 64u32)
                         }
                     } else if f16_out {
-                        (self.fns.gemm_int8_tc_g32_f16out, 64u32)
+                        (self.fns.gemm_int8_tc_g32_f16out, 64u32, 64u32)
                     } else {
-                        (self.fns.gemm_int8_tc_g32, 64u32)
+                        (self.fns.gemm_int8_tc_g32, 64u32, 64u32)
                     };
-                    (f, tm, codes.ptr(), scales.ptr())
+                    (f, tm, tn, codes.ptr(), scales.ptr())
                 }
                 CudaKind::Ternary { codes, scales } => {
                     if f16_out {
@@ -1821,38 +1816,26 @@ mod imp {
                     } else {
                         (self.fns.gemm_ternary_tc, 64u32)
                     };
-                    (f, tm, codes.ptr(), scales.ptr())
+                    (f, tm, 64u32, codes.ptr(), scales.ptr())
                 }
             };
 
-            let mut a_xq = d_xq;
-            let mut a_xs = d_xs;
-            let mut a_w = w_ptr;
-            let mut a_ws = ws_ptr;
-            let mut a_y = d_y;
-            let mut a_b = bias_ptr;
-            let mut a_m = m as i32;
-            let mut a_n = n as i32;
-            let mut a_k = k as i32;
-            let mut a_f = flags;
-            let mut args = [
-                (&raw mut a_xq).cast(),
-                (&raw mut a_xs).cast(),
-                (&raw mut a_w).cast(),
-                (&raw mut a_ws).cast(),
-                (&raw mut a_y).cast(),
-                (&raw mut a_b).cast(),
-                (&raw mut a_m).cast(),
-                (&raw mut a_n).cast(),
-                (&raw mut a_k).cast(),
-                (&raw mut a_f).cast(),
-            ];
-            self.launch_kernel(
+            launch_cuda!(
+                self,
                 func,
-                (n.div_ceil(64), m.div_ceil(tile_m), 1),
-                (128, 1, 1),
+                (n.div_ceil(tile_n), m.div_ceil(tile_m), 1),
+                (2 * tile_n, 1, 1),
                 stream,
-                &mut args,
+                xq = d_xq,
+                xs = d_xs,
+                w = w_ptr,
+                ws = ws_ptr,
+                y = d_y,
+                b = bias_ptr,
+                m = m as i32,
+                n = n as i32,
+                k = k as i32,
+                f = flags,
             )
         }
 
@@ -1869,6 +1852,30 @@ mod imp {
             extra_flags: i32,
         ) -> Result<(), String> {
             self.launch_prequant_gemm_inner(stream, layer, d_xq, d_xs, d_y, m, extra_flags, false)
+        }
+
+        /// Runs GEMM for an `Int8` layer using pre-quantized `(d_xq, d_xs)`, writing packed `f16` output.
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn launch_prequant_gemm_f16out(
+            &self,
+            stream: *mut c_void,
+            layer: &CudaLayer,
+            d_xq: u64,
+            d_xs: u64,
+            d_y_f16: u64,
+            m: u32,
+            extra_flags: i32,
+        ) -> Result<(), String> {
+            self.launch_prequant_gemm_inner(
+                stream,
+                layer,
+                d_xq,
+                d_xs,
+                d_y_f16,
+                m,
+                extra_flags,
+                true,
+            )
         }
 
         /// Quantizes `d_x` (`[m, k] f32`) into `d_xq` (`i8`) and `d_xs` (`f32`) when needed,
@@ -1939,19 +1946,58 @@ mod imp {
                         *group_shift,
                         false,
                     )?;
-                    self.launch_prequant_gemm_inner(
+                    self.encode_prequant_gemm_f16out(
                         stream,
                         layer,
                         d_xq,
                         d_xs,
                         d_y_f16,
+                        d_tmp_f32,
                         m,
                         extra_flags,
-                        true,
                     )
                 }
                 CudaKind::Ternary { .. } => {
                     self.launch_quantize_i8(stream, d_x, d_xq, d_xs, m, layer.k, 7, false)?;
+                    self.encode_prequant_gemm_f16out(
+                        stream,
+                        layer,
+                        d_xq,
+                        d_xs,
+                        d_y_f16,
+                        d_tmp_f32,
+                        m,
+                        extra_flags,
+                    )
+                }
+            }
+        }
+
+        /// Runs `layer` GEMM on already-quantized `(d_xq, d_xs)` writing `[m, n]` packed `f16` bits.
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn encode_prequant_gemm_f16out(
+            &self,
+            stream: *mut c_void,
+            layer: &CudaLayer,
+            d_xq: u64,
+            d_xs: u64,
+            d_y_f16: u64,
+            d_tmp_f32: u64,
+            m: u32,
+            extra_flags: i32,
+        ) -> Result<(), String> {
+            match &layer.kind {
+                CudaKind::Int8 { .. } => self.launch_prequant_gemm_inner(
+                    stream,
+                    layer,
+                    d_xq,
+                    d_xs,
+                    d_y_f16,
+                    m,
+                    extra_flags,
+                    true,
+                ),
+                CudaKind::Ternary { .. } => {
                     self.launch_prequant_gemm_inner(
                         stream,
                         layer,
@@ -1967,11 +2013,14 @@ mod imp {
                         .ok_or_else(|| "f16 conversion elements overflow".to_string())?;
                     self.launch_f32_to_f16(stream, d_tmp_f32, d_y_f16, elems)
                 }
+                CudaKind::F16(_) => Err("encode_prequant_gemm_f16out called on F16 layer".into()),
             }
         }
 
         fn trim(&self) {
             self.work.lock().clear();
+            // The weights keep their blocks. The next model starts a new one.
+            BLOCK.lock().take();
         }
     }
 
@@ -2008,6 +2057,22 @@ mod imp {
         } else {
             Err(format!("{kind} cuda layer {n}x{k} has {len} weights"))
         }
+    }
+
+    // Adjacent CUDA lanes read adjacent output channels within a group.
+    fn upload_scales(
+        gpu: &CudaGpu,
+        scales: &[f32],
+        n: usize,
+        groups: usize,
+    ) -> Result<Arc<CudaBuf>, String> {
+        let mut transposed = vec![0.0; scales.len()];
+        for row in 0..n {
+            for g in 0..groups {
+                transposed[g * n + row] = scales[row * groups + g];
+            }
+        }
+        gpu.upload_weight_bytes(bytemuck::cast_slice(&transposed))
     }
 
     fn upload_bias(
@@ -2123,7 +2188,7 @@ mod imp {
             Ok(Self {
                 kind: CudaKind::Int8 {
                     codes: gpu.upload_weight_bytes(code_bytes)?,
-                    scales: gpu.upload_weight_bytes(bytemuck::cast_slice(scales))?,
+                    scales: upload_scales(gpu, scales, n, groups)?,
                     group_shift,
                 },
                 n: dim(n)?,
@@ -2153,7 +2218,7 @@ mod imp {
             Ok(Self {
                 kind: CudaKind::Ternary {
                     codes: gpu.upload_weight_bytes(bytemuck::cast_slice(codes))?,
-                    scales: gpu.upload_weight_bytes(bytemuck::cast_slice(scales))?,
+                    scales: upload_scales(gpu, scales, n, groups)?,
                 },
                 n: dim(n)?,
                 k: dim(k)?,
@@ -2320,8 +2385,14 @@ mod imp {
             };
             gpu.upload_htod_async(d_x, in_ptr, x_bytes, stream)?;
 
-            gpu.encode_layer_gemm(stream, self, d_x, d_xq, d_xs, d_mid, m, FLAG_GELU)?;
-            gpu.encode_layer_gemm(stream, second, d_mid, d_xq, d_xs, d_y, m, 0)?;
+            if let Some(gshift) = second.group_shift() {
+                gpu.encode_layer_gemm(stream, self, d_x, d_xq, d_xs, d_mid, m, 0)?;
+                gpu.launch_gelu_quant_i8(stream, d_mid, d_xq, d_xs, m, mid, gshift)?;
+                gpu.launch_prequant_gemm(stream, second, d_xq, d_xs, d_y, m, 0)?;
+            } else {
+                gpu.encode_layer_gemm(stream, self, d_x, d_xq, d_xs, d_mid, m, FLAG_GELU)?;
+                gpu.encode_layer_gemm(stream, second, d_mid, d_xq, d_xs, d_y, m, 0)?;
+            }
 
             let out_ptr = gpu.ensure_pinned(&mut work.out_pin, y_bytes)?.as_mut_ptr();
             gpu.download_dtoh_async(out_ptr, d_y, y_bytes, stream)?;
@@ -2481,6 +2552,123 @@ mod tests {
         any(windows, unix),
         not(target_vendor = "apple")
     ))]
+    /// Weights share blocks and no bytes, also when many threads ask for room.
+    #[test]
+    fn cuda_weights_do_not_overlap() {
+        let Ok(gpu) = CudaGpu::get() else {
+            return;
+        };
+        let sizes = [4usize, 255, 256, 257, 3 << 20, 20 << 20, 40 << 20];
+        let mut weights: Vec<CudaBuf> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| sizes.map(|bytes| gpu.alloc_weight(bytes).unwrap())))
+                .collect();
+            let made = threads
+                .into_iter()
+                .flat_map(|thread| thread.join().unwrap());
+            made.collect()
+        });
+        weights.sort_by_key(CudaBuf::ptr);
+        for pair in weights.windows(2) {
+            assert!(pair[0].ptr() + pair[0].bytes() as u64 <= pair[1].ptr());
+        }
+        assert!(weights.iter().all(|weight| weight.ptr().is_multiple_of(16)));
+    }
+
+    #[test]
+    fn cuda_group_scales_match_partial_tiles() {
+        if CudaGpu::get().is_err() {
+            return;
+        }
+        let n = 67;
+        for (group, groups) in [(32, 3), (128, 2)] {
+            let k = group * groups;
+            let scales: Vec<_> = (0..n * groups).map(|i| (i % 17 + 1) as f32).collect();
+            let layer = CudaLayer::int8_bytes(n, k, group, &vec![1; n * k], &scales, None).unwrap();
+            for m in [63, 64, 71, 200, 512, 513, 1500, 1501] {
+                // Constant within each group makes quantization exact.
+                let x: Vec<_> = (0..m * k)
+                    .map(|i| 127.0 * ((i / group) % 11 + 1) as f32)
+                    .collect();
+                let y = layer.forward(&x, m, false).unwrap();
+                for (i, &actual) in y.iter().enumerate() {
+                    let expected: f32 = (0..groups)
+                        .map(|g| {
+                            x[i / n * k + g * group] * scales[i % n * groups + g] * group as f32
+                        })
+                        .sum();
+                    assert_eq!(actual, expected, "group {group} m {m} index {i}");
+                }
+            }
+        }
+    }
+
+    #[cfg(all(
+        target_pointer_width = "64",
+        any(windows, unix),
+        not(target_vendor = "apple")
+    ))]
+    #[test]
+    fn gemm_int8_tc_g32_128x128() {
+        if CudaGpu::get().is_err() {
+            return;
+        }
+        for (m, n, k) in [(1153usize, 517usize, 96usize), (577, 2053, 96)] {
+            let w: Vec<i8> = (0..n * k).map(|i| (i * 73) as i8).collect();
+            let scales: Vec<_> = (0..n * 3).map(|i| (i % 13 + 1) as f32 * 0.0003).collect();
+            let layer = CudaLayer::int8_bytes(n, k, 32, &w, &scales, None).unwrap();
+            let x: Vec<_> = (0..m * k)
+                .map(|i| ((i / 32) % 11 + 1) as f32 * 0.037)
+                .collect();
+            let y = layer.forward(&x, m, false).unwrap();
+            for (i, &v) in y.iter().enumerate() {
+                let (r, c) = (i / n, i % n);
+                let expected: f32 = (0..k)
+                    .map(|j| x[r * k + j] * w[c * k + j] as f32 * scales[c * 3 + j / 32])
+                    .sum();
+                assert!(
+                    (v - expected).abs() < 1e-3,
+                    "shape {m}x{n}x{k} index {i}: {v} vs {expected}"
+                );
+            }
+        }
+    }
+
+    #[cfg(all(
+        target_pointer_width = "64",
+        any(windows, unix),
+        not(target_vendor = "apple")
+    ))]
+    #[test]
+    fn cuda_gelu_quant_i8_pair_matches_reference() {
+        if CudaGpu::get().is_err() {
+            return;
+        }
+        let (m, k1, mid, n2) = (37usize, 64usize, 128usize, 48usize);
+        let w1: Vec<i8> = (0..mid * k1).map(|i| ((i * 37) % 19) as i8 - 9).collect();
+        let s1: Vec<f32> = (0..mid * (k1 / 32))
+            .map(|i| (i % 7 + 1) as f32 * 0.01)
+            .collect();
+        let b1: Vec<f32> = (0..mid).map(|i| (i % 5) as f32 * 0.05 - 0.1).collect();
+        let w2: Vec<i8> = (0..n2 * mid).map(|i| ((i * 29) % 17) as i8 - 8).collect();
+        let s2: Vec<f32> = (0..n2 * (mid / 32))
+            .map(|i| (i % 9 + 1) as f32 * 0.01)
+            .collect();
+        let b2: Vec<f32> = (0..n2).map(|i| (i % 7) as f32 * 0.03 - 0.05).collect();
+        let x: Vec<f32> = (0..m * k1)
+            .map(|i| ((i * 13) % 23) as f32 * 0.07 - 0.8)
+            .collect();
+        let l1 = CudaLayer::int8_bytes(mid, k1, 32, &w1, &s1, Some(&b1)).unwrap();
+        let l2 = CudaLayer::int8_bytes(n2, mid, 32, &w2, &s2, Some(&b2)).unwrap();
+        let fused = l1.forward_gelu_pair(&l2, &x, m).unwrap();
+        let mut h = l1.forward(&x, m, false).unwrap();
+        crate::cpu::activation::gelu(&mut h);
+        let ref_y = l2.forward(&h, m, false).unwrap();
+        for (i, (&a, &b)) in fused.iter().zip(ref_y.iter()).enumerate() {
+            assert!((a - b).abs() < 1e-2, "index {i}: fused={a} ref={b}");
+        }
+    }
+
     #[test]
     fn cuda_layer_gemm_and_gelu_match_cpu() {
         let Ok(_) = CudaGpu::get() else {

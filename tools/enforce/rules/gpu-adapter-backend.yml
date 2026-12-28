@@ -1,0 +1,18 @@
+language: rust
+files: desktop/src/ui/**/*.rs
+message: Keep the backend when formatting a GPU adapter. Taking only the chip name made the Metal GPU look like the CPU on Apple Silicon.
+rule:
+  any:
+    - pattern: $ADAPTER.split(',').next()
+    - pattern: $ADAPTER.split(',').nth(0)
+    - pattern: $ADAPTER.split_once(',').unwrap().0
+constraints:
+  ADAPTER:
+    regex: '(^|[._])adapter$'
+bad:
+  - "fn label(adapter: &str) { let name = adapter.split(',').next().unwrap_or(adapter).trim(); }"
+  - "fn label(gpu_adapter: &str) { let name = gpu_adapter.split(',').nth(0); }"
+  - "fn label(adapter: &str) { let name = adapter.split_once(',').unwrap().0; }"
+good:
+  - "fn label(adapter: &str) { let mut fields = adapter.split(',').map(str::trim); let name = fields.next(); let backend = fields.next(); }"
+  - "fn label(text: &str) { let name = text.split(',').next(); }"

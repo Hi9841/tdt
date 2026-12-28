@@ -6,7 +6,10 @@ use crate::dictation::ViewChange;
 use crate::paste::PasteInjector;
 use crate::ui::controls::{self, ButtonVariant, Severity};
 use crate::ui::preview;
-use crate::ui::text::{clip_text, first_sentence, format_latency_ms, format_time_saved};
+use crate::ui::text::{
+    adapter_name, clip_text, first_sentence, format_count, format_duration, format_latency_ms,
+    short_time,
+};
 use crate::ui::theme;
 use crate::update::{self, CheckKind, UpdatePhase};
 use crate::{hotkey, CoordEvent};
@@ -19,7 +22,7 @@ use rune::{
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, Instant};
-use voice_stt_desktop::stt::{models, DownloadPhase, EngineSlot, ErrorKind, SttEngine, CATALOG};
+use voice_stt_desktop::stt::{models, DownloadPhase, EngineSlot, ErrorKind, SttEngine};
 
 /// Logical dimensions of the transparent floating pill overlay surface.
 pub const PILL_SURFACE_SIZE: (f32, f32) = (396.0, 96.0);
@@ -47,7 +50,6 @@ const LIVE_BAR_MAX: f32 = 13.0;
 const MESSAGE_H: f32 = 41.0;
 const MESSAGE_PAD: f32 = 18.0;
 const MESSAGE_MAX_W: f32 = 360.0;
-const SNIPPET_MAX_W: f32 = 170.0;
 const ERROR_MAX_W: f32 = 230.0;
 const SNIPPET_CHARS: usize = 80;
 const PILL_GAP: f32 = 10.0;
@@ -59,7 +61,6 @@ const TIP_GAP: f32 = 6.0;
 const TIP_DELAY: Duration = Duration::from_millis(140);
 const WAVE_FRAME: Duration = Duration::from_millis(16);
 const LIMIT_SLOT: f32 = 24.0;
-
 /// The model that the model-change previews switch to.
 const PREVIEW_OTHER_MODEL: &str = models::UNIFIED_ID;
 const NO_SPEECH: &str = "No speech detected. Try again and check your microphone.";
@@ -76,9 +77,7 @@ pub enum HudStatus {
     },
     Transcribing,
     Success {
-        text: String,
-        auto_pasted: bool,
-        latency_ms: u64,
+        transcription_ms: u64,
         finished_at: Instant,
     },
     Error {
@@ -116,6 +115,13 @@ fn pill_chip(words: &'static str) -> El {
                 .color(theme::text())
                 .nowrap(),
         )
+}
+
+/// The orb of TDT, `size` points wide.
+fn orb(size: f32) -> El {
+    el().size(size, size)
+        .radius(size / 2.0)
+        .pixels(&orb_pixels())
 }
 
 /// Decoded orb PNG shared across frames.
@@ -305,7 +311,7 @@ impl PillState {
             if matches!(self.status, HudStatus::Success { .. }) {
                 return false;
             }
-            self.preview_success(true);
+            self.preview_success();
             pill_motion(tx, false);
         } else {
             self.status = HudStatus::Idle;
@@ -315,11 +321,9 @@ impl PillState {
         true
     }
 
-    fn preview_success(&mut self, auto_pasted: bool) {
+    fn preview_success(&mut self) {
         self.status = HudStatus::Success {
-            text: "Restart the Kubernetes pod, then check the PostgreSQL logs.".into(),
-            auto_pasted,
-            latency_ms: 27,
+            transcription_ms: 27,
             finished_at: Instant::now(),
         };
     }
@@ -352,20 +356,14 @@ impl PillState {
                 )
             }
             HudStatus::Success {
-                text: said,
-                auto_pasted,
-                latency_ms,
-                ..
+                transcription_ms, ..
             } => {
-                let message = message
-                    .child(label(if *auto_pasted { "Pasted" } else { "Copied" }))
-                    .child(pill_snippet(said, theme::soft(), SNIPPET_MAX_W))
-                    .child(
-                        text(format_latency_ms(*latency_ms))
-                            .font(theme::PILL_META)
-                            .color(theme::soft())
-                            .nowrap(),
-                    );
+                let message = message.child(
+                    text(format_latency_ms(*transcription_ms))
+                        .font(theme::PILL_META)
+                        .color(theme::text())
+                        .nowrap(),
+                );
                 if !self.has_recovery {
                     return Some(message);
                 }
@@ -718,7 +716,6 @@ pub struct PanelState {
     active_use_gpu: bool,
     gpu_adapter: Option<String>,
     model_progress_drawn: u32,
-    model_ready_note: Option<&'static str>,
     preview: bool,
     pub keep_running_on_close: bool,
     pub restore_focus_on_close: bool,
@@ -753,8 +750,7 @@ impl PanelState {
             .as_ref()
             .is_some_and(|engine| engine.device() == trit::Device::Gpu);
         let gpu_adapter = live_engine.as_ref().and_then(|engine| engine.gpu_adapter());
-        let installed_models = CATALOG
-            .iter()
+        let installed_models = models::picker_models()
             .filter(|model| models::find_dir(model, config.model_dir.as_deref()).is_some())
             .map(|model| model.id.to_string())
             .collect();
@@ -800,7 +796,6 @@ impl PanelState {
             active_use_gpu,
             gpu_adapter,
             model_progress_drawn: 0,
-            model_ready_note: None,
             preview: is_preview,
             keep_running_on_close,
             restore_focus_on_close: false,
@@ -828,7 +823,6 @@ impl PanelState {
         self.clear_history_pending = false;
         self.active_model = Some(models::DEFAULT_MODEL_ID.into());
         self.cancel_load();
-        self.model_ready_note = None;
         self.selected_use_gpu = false;
         self.active_use_gpu = false;
         self.gpu_adapter = None;
@@ -840,6 +834,8 @@ impl PanelState {
 
     fn preview_stats(&mut self, count: usize) {
         self.active_tab = SettingsTab::Stats;
+        self.active_use_gpu = true;
+        self.gpu_adapter = Some(preview::FIXTURE_GPU.into());
         if count > 0 {
             self.stats = preview::fixture_stats(count);
         }
@@ -893,7 +889,13 @@ impl PanelState {
             if restore {
                 crate::ui::window_util::restore_previous_foreground();
             }
-            if let Some(pill) = &self.pill_handle {
+            self.show_pill_if_enabled();
+        }
+    }
+
+    pub(crate) fn show_pill_if_enabled(&self) {
+        if let Some(pill) = &self.pill_handle {
+            if self.settings.get(|config| config.show_pill) {
                 pill.show();
             }
         }
@@ -1014,8 +1016,6 @@ impl PanelState {
         if let Some(old) = self.stt_engine.swap(Some(engine)) {
             release_engine(old);
         }
-        self.model_ready_note =
-            (self.active_model.as_deref() != Some(load.id)).then(|| models::resolve(load.id).label);
         self.active_model = Some(load.id.into());
         self.active_use_gpu = load.use_gpu;
         self.model_error = None;
@@ -1070,8 +1070,7 @@ impl PanelState {
             self.installed_models.push(id.clone());
         }
         if self.selected_model == id {
-            let use_gpu = self.selected_use_gpu;
-            self.install_engine(&id, use_gpu);
+            self.select_model(&id);
         }
         true
     }
@@ -1086,17 +1085,22 @@ impl PanelState {
             return;
         }
         self.selected_use_gpu = on;
-        self.model_ready_note = None;
 
         if self.preview {
             self.cancel_load();
             self.active_use_gpu = on;
-            self.gpu_adapter = on.then(|| "NVIDIA GeForce RTX 4090, Dx12, f16".to_string());
+            self.gpu_adapter = on.then(|| preview::FIXTURE_GPU.to_string());
             self.save_setting(|config| config.use_gpu = on);
             self.model_error = None;
             return;
         }
 
+        // A download does not change the engine that the GPU switch controls.
+        if self.loading().is_none() {
+            if let Some(active) = &self.active_model {
+                self.selected_model.clone_from(active);
+            }
+        }
         let spec = models::resolve(&self.selected_model);
         let installed = models::find_dir(spec, self.model_dir().as_deref()).is_some();
         if !installed || self.is_active_model(spec.id, on) {
@@ -1120,7 +1124,7 @@ impl PanelState {
             self.active_model = Some(id.into());
             self.active_use_gpu = use_gpu;
             self.selected_use_gpu = use_gpu;
-            self.gpu_adapter = use_gpu.then(|| "NVIDIA GeForce RTX 4090, Dx12, f16".to_string());
+            self.gpu_adapter = use_gpu.then(|| preview::FIXTURE_GPU.to_string());
             return;
         }
         let spec = models::resolve(id);
@@ -1141,7 +1145,6 @@ impl PanelState {
         let request = Arc::downgrade(&load);
         self.pending = Some(PendingModel::Loading(load));
         self.model_error = None;
-        self.model_ready_note = None;
         self.model_progress_drawn = 0;
         let device = if use_gpu {
             trit::Device::Gpu
@@ -1152,7 +1155,7 @@ impl PanelState {
             if request.strong_count() == 0 {
                 return;
             }
-            let engine = SttEngine::new_with_device(&dir, spec, device);
+            let engine = SttEngine::new(&dir, spec, device);
             let progress = request.clone();
             let wake = handle.clone();
             let report = Arc::new(move |fraction: f32| {
@@ -1162,7 +1165,7 @@ impl PanelState {
                     wake.wake();
                 }
             });
-            let result = engine.prepare_reporting(Some(report));
+            let result = engine.load_reporting(report);
             let result = result.map(|()| Arc::new(engine)).map_err(|error| {
                 if switching_device_only {
                     let (new, old) = if use_gpu { ("GPU", "CPU") } else { ("CPU", "GPU") };
@@ -1189,7 +1192,6 @@ impl PanelState {
         }
         let spec = models::resolve(id);
         self.selected_model = spec.id.to_string();
-        self.model_ready_note = None;
         let installed = self.installed_models.iter().any(|id| id == spec.id);
         if installed && !self.is_active_model(spec.id, self.selected_use_gpu) {
             self.install_engine(spec.id, self.selected_use_gpu);
@@ -1199,32 +1201,35 @@ impl PanelState {
         }
     }
 
-    fn start_model_download(&mut self) {
-        if self.preview || self.loading().is_some() {
+    fn start_model_download(&mut self, id: &str) {
+        if self.preview
+            || self.pending.is_some()
+            || matches!(
+                *self.model_phase.lock(),
+                DownloadPhase::Downloading { .. } | DownloadPhase::Ready { .. }
+            )
+        {
             return;
         }
-        if let DownloadPhase::Downloading { id, .. } = &*self.model_phase.lock() {
-            if id != &self.selected_model {
-                self.model_error = Some("Wait for the current download to finish.".into());
-            }
-            return;
-        }
-        let spec = models::resolve(&self.selected_model);
+        self.model_error = None;
+        let spec = models::resolve(id);
         if models::find_dir(spec, self.model_dir().as_deref()).is_some() {
-            let use_gpu = self.selected_use_gpu;
-            self.install_engine(spec.id, use_gpu);
+            if !self.installed_models.iter().any(|id| id == spec.id) {
+                self.installed_models.push(spec.id.into());
+            }
+            *self.model_phase.lock() = DownloadPhase::Idle;
+            self.select_model(spec.id);
             return;
         }
+        self.selected_model = spec.id.into();
         let dest = models::install_dir(spec);
-        let id = spec.id.to_string();
         let phase = Arc::clone(&self.model_phase);
         let app_handle = self.app_handle.clone();
         *phase.lock() = DownloadPhase::Downloading {
-            id: id.clone(),
+            id: spec.id.into(),
             progress: models::DownloadProgress::start(spec),
         };
         std::thread::spawn(move || {
-            let spec = models::resolve(&id);
             let result = models::download(spec, &dest, |progress| {
                 *phase.lock() = DownloadPhase::Downloading {
                     id: spec.id.to_string(),
@@ -1265,6 +1270,16 @@ impl PanelState {
         let on = !self.auto_paste();
         self.save_setting(|config| config.auto_paste = on);
         self.sync_tray();
+    }
+
+    /// The active engine takes precedence over a cached adapter during a switch.
+    fn device_name(&self) -> String {
+        if !self.active_use_gpu {
+            return "the CPU".to_string();
+        }
+        self.gpu_adapter
+            .as_deref()
+            .map_or_else(|| "the GPU".to_string(), adapter_name)
     }
 
     fn model_dir(&self) -> Option<std::path::PathBuf> {
@@ -1347,7 +1362,7 @@ impl PanelState {
         change: ViewChange,
         tx: &mut Tx,
     ) -> impl FnOnce(&mut PillState, &mut Tx) + Send + 'static {
-        let mut wave = None;
+        let mut live = None;
         match change {
             ViewChange::Error(message, kind) => self.set_error(message, kind),
             ViewChange::NeedModel => {
@@ -1357,8 +1372,8 @@ impl PanelState {
                 );
                 self.active_tab = SettingsTab::Settings;
             }
-            ViewChange::Listening { wave: source, .. } => {
-                wave = source;
+            ViewChange::Listening { wave, .. } => {
+                live = wave;
                 self.recovery = None;
                 self.status = HudStatus::Listening {
                     started_at: Instant::now(),
@@ -1377,9 +1392,7 @@ impl PanelState {
                 }
             }
             ViewChange::Success {
-                text,
-                auto_pasted,
-                latency_ms,
+                transcription_ms,
                 notice,
             } => {
                 if !self.preview {
@@ -1387,9 +1400,7 @@ impl PanelState {
                 }
                 self.recovery = notice.map(|(message, kind)| Recovery { message, kind });
                 self.status = HudStatus::Success {
-                    text,
-                    auto_pasted,
-                    latency_ms,
+                    transcription_ms,
                     finished_at: Instant::now(),
                 };
             }
@@ -1410,7 +1421,7 @@ impl PanelState {
                 if !self.preview {
                     self.stats = AppStats::load();
                 }
-                self.set_error(error.message, error.kind);
+                self.set_error(error, ErrorKind::Other);
             }
             ViewChange::NoSpeech => {
                 self.status = HudStatus::NoSpeech {
@@ -1430,7 +1441,7 @@ impl PanelState {
             self.recovery = None;
         }
         self.sync_tray();
-        self.pill_update(wave)
+        self.pill_update(live)
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -1777,26 +1788,126 @@ pub fn panel_view(s: &PanelState, cx: &mut Cx<PanelState>) -> El {
     shell.child(tab_body)
 }
 
-fn render_stats_tab(s: &PanelState) -> El {
-    let stats_row = row()
-        .key("stats_tiles")
+/// What the user gets from Trit on this computer. The figures are of the last
+/// takes and the totals are of all takes, and the card says so.
+fn render_engine_card(s: &PanelState) -> El {
+    let figure = |value: String, label: String| {
+        col()
+            .grow(1.0)
+            .w(0.0)
+            .gap(2.0)
+            .child(text(value).font(theme::FIGURE).color(theme::text()))
+            .child(text(label).font(theme::CAPTION).color(theme::muted()))
+    };
+    let total = |value: String, label: &'static str| {
+        row()
+            .center_y()
+            .gap(4.0)
+            .child(text(value).font(theme::LABEL_SM).color(theme::text()))
+            .child(text(label).font(theme::CAPTION).color(theme::muted()))
+    };
+
+    let recent = s.stats.recent_speed();
+    let mut heading = row()
         .w_full()
-        .gap(8.0)
-        .child(controls::stat_tile(
-            "Dictations",
-            s.stats.total_transcriptions.to_string(),
-            &controls::ICON_MIC,
-        ))
-        .child(controls::stat_tile(
-            "Words",
-            s.stats.total_words.to_string(),
-            &controls::ICON_ALIGN_LEFT,
-        ))
-        .child(controls::stat_tile(
-            "Recorded",
-            format_time_saved(s.stats.total_seconds),
-            &controls::ICON_TIMER,
+        .center_y()
+        .gap(theme::GAP_TIGHT)
+        .child(orb(LIVE_ORB))
+        .child(
+            text(format!("Trit on {}", s.device_name()))
+                .grow(1.0)
+                .min_w(0.0)
+                .truncate()
+                .font(theme::CAPTION)
+                .color(theme::muted()),
+        );
+    if let Some(recent) = recent {
+        heading = heading.child(
+            text(match recent.takes {
+                1 => "Last dictation".to_string(),
+                takes => format!("Last {takes} dictations"),
+            })
+            .font(theme::CAPTION)
+            .color(theme::muted())
+            .nowrap(),
+        );
+    }
+    let mut card = col()
+        .key("engine_card")
+        .w_full()
+        .gap(10.0)
+        .px(theme::CONTENT_INSET)
+        .py(12.0)
+        .radius(theme::R_SECTION)
+        .fill(theme::raised())
+        .border(1.0, theme::edge())
+        .child(heading);
+    if let Some(recent) = recent {
+        let figures = row().w_full().gap(8.0).child(figure(
+            format_latency_ms(recent.trit_ms),
+            "typical Trit transcription time".into(),
         ));
+        card = card
+            .child(figures)
+            .child(el().w_full().h(1.0).fill(theme::edge()));
+    }
+    card.child(
+        row()
+            .key("stats_totals")
+            .w_full()
+            .center_y()
+            .justify_between()
+            .child(text("All time").font(theme::CAPTION).color(theme::muted()))
+            .child(total(
+                format_count(s.stats.total_transcriptions),
+                "dictations",
+            ))
+            .child(total(format_count(s.stats.total_words), "words"))
+            .child(
+                text(format_duration(s.stats.total_seconds))
+                    .font(theme::LABEL_SM)
+                    .color(theme::text()),
+            ),
+    )
+}
+
+/// The Stats page before the first take: how to make one.
+fn render_first_take(s: &PanelState) -> El {
+    #[cfg(not(target_os = "linux"))]
+    let keys = Some(s.hotkey.key_labels());
+    #[cfg(target_os = "linux")]
+    let keys = s.linux_shortcut_labels();
+    let line = |words: &'static str| text(words).font(theme::LABEL).color(theme::text());
+    let how = match keys {
+        Some(keys) => row()
+            .center_y()
+            .gap(8.0)
+            .child(line("Press"))
+            .child(controls::keycap_row(keys))
+            .child(line("and talk")),
+        None => line("Click the pill and talk"),
+    };
+    let result = if s.auto_paste() {
+        "Press it again, and the text is in your app."
+    } else {
+        "Press it again, and the text is on your clipboard."
+    };
+    col()
+        .key("first_take")
+        .w_full()
+        .grow(1.0)
+        .center()
+        .gap(10.0)
+        .pb(48.0)
+        .child(el().pb(6.0).child(orb(36.0)))
+        .child(how)
+        .child(text(result).font(theme::CAPTION).color(theme::muted()))
+}
+
+fn render_stats_tab(s: &PanelState) -> El {
+    if s.stats.total_transcriptions == 0 {
+        return render_first_take(s);
+    }
 
     let has_recents = !s.stats.history.is_empty();
     let mut history_header = row()
@@ -1817,30 +1928,20 @@ fn render_stats_tab(s: &PanelState) -> El {
         ));
     }
 
-    let mut list = col().w_full().gap(theme::GAP_TIGHT);
-    if s.stats.history.is_empty() {
-        #[cfg(not(target_os = "linux"))]
-        let hint = format!("Press or hold {} to talk.", s.hotkey_display());
-        #[cfg(target_os = "linux")]
-        let hint = s.linux_shortcut_labels().map_or_else(
-            || "Click the pill or use your desktop shortcut to talk.".to_string(),
-            |labels| format!("Press {} to talk.", labels.join("+")),
-        );
+    let mut list = col().w_full().gap(2.0);
+    if !has_recents {
         list = list.child(
-            col()
-                .w_full()
-                .center()
-                .gap(6.0)
+            text("Your next dictations show here.")
                 .px(theme::CONTENT_INSET)
-                .py(32.0)
-                .child(
-                    text("No transcriptions yet")
-                        .font(theme::LABEL)
-                        .color(theme::text()),
-                )
-                .child(text(hint).font(theme::CAPTION).color(theme::muted())),
+                .font(theme::CAPTION)
+                .color(theme::subtle()),
         );
     } else {
+        let today = if s.preview {
+            preview::FIXTURE_DAY.to_string()
+        } else {
+            crate::clock::local_hms()
+        };
         for (idx, item) in s.stats.history.iter().enumerate() {
             let latest = idx == 0;
             let is_copied = s
@@ -1848,7 +1949,7 @@ fn render_stats_tab(s: &PanelState) -> El {
                 .as_ref()
                 .is_some_and(|(key, _)| key == &item.timestamp);
             let expanded = s.expanded_history_key.as_deref() == Some(item.timestamp.as_str());
-            let can_expand = history_text_overflows(&item.text, latest);
+            let can_expand = history_text_overflows(&item.text, latest) || item.said.is_some();
 
             let copy_key = item.timestamp.clone();
             let copy_text = item.text.clone();
@@ -1888,11 +1989,10 @@ fn render_stats_tab(s: &PanelState) -> El {
             let mut card = col()
                 .key(format!("history_row:{}", item.timestamp))
                 .w_full()
-                .gap(4.0)
+                .gap(2.0)
                 .px(theme::CONTENT_INSET)
-                .py(10.0)
+                .py(8.0)
                 .radius(theme::R_CHIP)
-                .border(1.0, Color::TRANSPARENT)
                 .hover_group()
                 .child(
                     row()
@@ -1901,17 +2001,39 @@ fn render_stats_tab(s: &PanelState) -> El {
                         .justify_between()
                         .gap(8.0)
                         .child(
-                            text(format!("{}  -  {}ms", item.timestamp, item.latency_ms))
-                                .grow(1.0)
-                                .min_w(0.0)
-                                .truncate()
-                                .font(theme::META)
-                                .color(theme::muted()),
+                            text(format!(
+                                "{}{}{}",
+                                short_time(&item.timestamp, &today),
+                                item.trit_ms
+                                    .map(|ms| format!(" · {}", format_latency_ms(ms)))
+                                    .unwrap_or_default(),
+                                if item.said.is_some() {
+                                    " · corrected"
+                                } else {
+                                    ""
+                                }
+                            ))
+                            .grow(1.0)
+                            .min_w(0.0)
+                            .truncate()
+                            .font(theme::CAPTION)
+                            .color(theme::muted()),
                         )
-                        .child(copy_slot),
+                        // The button is taller than the line of text.
+                        .child(el().my(-4.0).child(copy_slot)),
                 )
                 .child(body_text);
 
+            if let Some(said) = item.said.as_ref().filter(|_| expanded) {
+                card = card.child(
+                    text(format!("You said: {said}"))
+                        .w_full()
+                        .pt(4.0)
+                        .wrap()
+                        .font(theme::CAPTION)
+                        .color(theme::muted()),
+                );
+            }
             if can_expand {
                 let expand_key = item.timestamp.clone();
                 card = controls::pressable(
@@ -1925,13 +2047,9 @@ fn render_stats_tab(s: &PanelState) -> El {
                     },
                 )
                 .child(
-                    text(if expanded {
-                        "Collapse text"
-                    } else {
-                        "Expand text"
-                    })
-                    .font(theme::CAPTION)
-                    .color(theme::muted()),
+                    text(if expanded { "Show less" } else { "Show more" })
+                        .font(theme::CAPTION)
+                        .color(theme::muted()),
                 );
             }
 
@@ -1944,8 +2062,8 @@ fn render_stats_tab(s: &PanelState) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
-        .gap(theme::GAP_SECTION)
-        .child(stats_row)
+        .gap(theme::GAP_TIGHT)
+        .child(render_engine_card(s))
         .child(history_header);
 
     if s.clear_history_pending {
@@ -2000,6 +2118,140 @@ fn render_stats_tab(s: &PanelState) -> El {
             .scroll_edge_fade(12.0)
             .child(list),
     )
+}
+
+fn render_model_section(s: &PanelState) -> El {
+    let phase = s.model_phase.lock().clone();
+    let switching = s.loading().filter(|load| load.use_gpu != s.active_use_gpu);
+    let gpu_sub = if s.active_model.is_none() && s.loading().is_none() {
+        "Applies when you load a model.".to_string()
+    } else if let Some(load) = switching {
+        format!(
+            "Switching to the {}...",
+            if load.use_gpu { "GPU" } else { "CPU" }
+        )
+    } else if !s.active_use_gpu && s.settings.get(|config| config.use_gpu) {
+        "The GPU did not start, so the model runs on the CPU.".to_string()
+    } else {
+        format!("Runs on {}.", s.device_name())
+    };
+    let mut section = controls::section("Speech model");
+
+    // Older installations can keep dictating until the user changes models.
+    if let Some(id) = s
+        .active_model
+        .as_deref()
+        .filter(|id| !models::picker_models().any(|m| m.id == *id))
+    {
+        section = section.note(controls::inset(controls::inline_message(
+            Severity::Info,
+            format!("{} is active.", models::resolve(id).label),
+        )));
+    }
+
+    for spec in models::picker_models() {
+        let id = spec.id;
+        let active = s.active_model.as_deref() == Some(id);
+        let installed = s.installed_models.iter().any(|known| known == id);
+        let key = format!("model_row:{id}");
+        let description = if id == models::UNIFIED_ID {
+            "Most accurate"
+        } else {
+            "Fastest"
+        };
+        let caption = format!("{description} · {}", spec.size_label);
+        let model_row = if active {
+            controls::line_row(
+                spec.label,
+                format!("Active · {description}"),
+                icon(&controls::ICON_CHECK_CIRCLE, 18.0)
+                    .color(theme::success())
+                    .key(format!("active_model:{id}")),
+            )
+            .key(key)
+        } else if s.loading().is_some_and(|load| load.id == id) {
+            controls::line_row(
+                spec.label,
+                "Loading model",
+                text(format!("{}%", s.model_progress_drawn / 10))
+                    .font(theme::META)
+                    .color(theme::muted()),
+            )
+            .key(key)
+        } else if installed {
+            controls::clickable_row(
+                key,
+                spec.label,
+                format!("Installed · {description}"),
+                text("Use").font(theme::LABEL_SM).color(theme::accent()),
+                move |s: &mut PanelState, _| s.select_model(id),
+            )
+        } else {
+            let (label, downloading) = match &phase {
+                DownloadPhase::Downloading {
+                    id: target,
+                    progress,
+                } if target == id => (
+                    format!("{}%", models::percent(progress.done, progress.total)),
+                    true,
+                ),
+                DownloadPhase::Failed { id: target, .. } if target == id => ("Retry".into(), false),
+                _ => ("Download".into(), false),
+            };
+            let disabled = s.pending.is_some()
+                || matches!(
+                    phase,
+                    DownloadPhase::Downloading { .. } | DownloadPhase::Ready { .. }
+                );
+            controls::line_row(
+                spec.label,
+                caption,
+                controls::button(
+                    format!("download_model:{id}"),
+                    label,
+                    ButtonVariant::Secondary,
+                    disabled,
+                    downloading,
+                    move |s: &mut PanelState, _| s.start_model_download(id),
+                )
+                .label(format!("Download {}", spec.label)),
+            )
+            .key(key)
+        };
+        section = section.row(model_row);
+    }
+    match &phase {
+        DownloadPhase::Downloading { progress, .. } => {
+            section = section.note(controls::inset(controls::progress_bar(
+                "model_progress",
+                progress.done,
+                progress.total,
+            )));
+        }
+        DownloadPhase::Failed { message, .. } => {
+            section = section.note(controls::inset(controls::inline_message(
+                Severity::Danger,
+                message.clone(),
+            )));
+        }
+        _ => {}
+    }
+    if s.loading().is_some() {
+        section = section.note(controls::inset(controls::progress_bar(
+            "model_load",
+            u64::from(s.model_progress_drawn),
+            1000,
+        )));
+    }
+    section
+        .row(controls::switch_row(
+            "use_gpu_row",
+            "Use GPU",
+            gpu_sub,
+            s.selected_use_gpu,
+            |s: &mut PanelState, _| s.set_use_gpu(!s.selected_use_gpu),
+        ))
+        .build()
 }
 
 fn render_settings_tab(s: &PanelState) -> El {
@@ -2090,8 +2342,42 @@ fn render_settings_tab(s: &PanelState) -> El {
         }
     }
 
-    let remove_fillers = s.settings.get(|config| config.remove_fillers);
+    let (show_pill, fix_corrections, remove_fillers, use_dictionary) = s.settings.get(|config| {
+        (
+            config.show_pill,
+            config.fix_corrections,
+            config.remove_fillers,
+            config.use_dictionary,
+        )
+    });
+    dictation = dictation.row(controls::switch_row(
+        "show_pill_row",
+        "Show floating pill",
+        "Sounds still play when hidden.",
+        show_pill,
+        |s: &mut PanelState, _| {
+            s.save_setting(|config| config.show_pill = !config.show_pill);
+            if let Some(pill) = &s.pill_handle {
+                if !s.settings.get(|config| config.show_pill) {
+                    pill.hide();
+                }
+            }
+        },
+    ));
     dictation = dictation
+        .row(controls::switch_row(
+            "corrections_row",
+            "Fix self-corrections",
+            if fix_corrections {
+                "\"Friday, no wait, Thursday\" becomes \"Thursday\"."
+            } else {
+                "Keeps the words that you take back."
+            },
+            fix_corrections,
+            |s: &mut PanelState, _| {
+                s.save_setting(|config| config.fix_corrections = !config.fix_corrections);
+            },
+        ))
         .row(controls::switch_row(
             "fillers_row",
             "Remove filler words",
@@ -2106,10 +2392,23 @@ fn render_settings_tab(s: &PanelState) -> El {
                 s.save_setting(|config| config.remove_fillers = on);
             },
         ))
+        .row(controls::switch_row(
+            "use_dictionary_row",
+            "Use dictionary",
+            if use_dictionary {
+                "Favor your saved names and terms."
+            } else {
+                "Your terms are saved but inactive."
+            },
+            use_dictionary,
+            |s: &mut PanelState, _| {
+                s.save_setting(|config| config.use_dictionary = !config.use_dictionary);
+            },
+        ))
         .row(controls::clickable_row(
             "dictionary_row",
-            "Dictionary",
-            "Names and terms TDT should spell your way.",
+            "Saved terms",
+            "One name or phrase per line.",
             controls::secondary_button("dictionary_btn", "Edit", |s: &mut PanelState, _| {
                 s.open_dictionary();
             }),
@@ -2120,189 +2419,6 @@ fn render_settings_tab(s: &PanelState) -> El {
         dictation = dictation.note(controls::inset(controls::inline_message(
             Severity::Danger,
             error.clone(),
-        )));
-    }
-
-    // --- Model section ---
-    let spec = models::resolve(&s.selected_model);
-    let installed = s.installed_models.iter().any(|id| id == spec.id);
-    let loading_model_switch = s
-        .loading()
-        .is_some_and(|loading| loading.id == spec.id && s.active_model.as_deref() != Some(spec.id));
-    let gpu_switching_to = s
-        .loading()
-        .filter(|loading| {
-            loading.use_gpu != s.active_use_gpu || s.active_model.as_deref() == Some(loading.id)
-        })
-        .map(|loading| loading.use_gpu);
-
-    let model_phase = s.model_phase.lock().clone();
-    let downloading = matches!(
-        &model_phase,
-        DownloadPhase::Downloading { id, .. } if id == spec.id
-    );
-    let model_sub = match &model_phase {
-        DownloadPhase::Downloading { id, progress } if id == spec.id => format!(
-            "Downloading {} ({} of {}).",
-            models::file_label(&progress.file),
-            progress.file_index,
-            progress.file_count
-        ),
-        DownloadPhase::Failed { id, message } if id == spec.id => message.clone(),
-        _ if loading_model_switch => {
-            let percent = s.model_progress_drawn / 10;
-            match s
-                .active_model
-                .as_deref()
-                .filter(|active| *active != spec.id)
-            {
-                Some(active) => format!(
-                    "Loading, {percent}%. {} runs until it is ready.",
-                    models::resolve(active).label
-                ),
-                None => format!("Loading, {percent}%."),
-            }
-        }
-        _ if s.active_model.as_deref() == Some(spec.id) => "Active".to_string(),
-        _ if installed => "Installed, not in use".to_string(),
-        _ => "Not downloaded".to_string(),
-    };
-
-    let model_rows = CATALOG.iter().map(|option| {
-        let selected = option.id == spec.id;
-        let status = if selected {
-            model_sub.clone()
-        } else if s.installed_models.iter().any(|id| id == option.id) {
-            "Installed".to_string()
-        } else {
-            "Not downloaded".to_string()
-        };
-        let mut mark = row().size(theme::TRAILING_SLOT, 20.0).center();
-        if selected {
-            mark = mark.child(icon(&controls::ICON_CHECK, 14.0).color(theme::accent()));
-        }
-        let option_id = option.id;
-        controls::clickable_row(
-            format!("model_row:{option_id}"),
-            option.label,
-            format!("{} · {status}", option.size_label),
-            mark,
-            move |s: &mut PanelState, _| {
-                if s.selected_model != option_id {
-                    s.select_model(option_id);
-                }
-            },
-        )
-    });
-
-    let download_action = match &model_phase {
-        DownloadPhase::Downloading { id, progress } if id == spec.id => {
-            format!("{}%", models::percent(progress.done, progress.total))
-        }
-        DownloadPhase::Failed { id, .. } if id == spec.id => "Try again".to_string(),
-        _ => "Download".to_string(),
-    };
-    let show_download =
-        !installed || matches!(&model_phase, DownloadPhase::Failed { id, .. } if id == spec.id);
-    let model_meter = match &model_phase {
-        DownloadPhase::Downloading { id, progress } if id == spec.id => Some(
-            controls::progress_bar("model_progress", progress.done, progress.total),
-        ),
-        _ if loading_model_switch => Some(controls::progress_bar(
-            "model_load",
-            u64::from(s.model_progress_drawn),
-            1000,
-        )),
-        _ => None,
-    };
-    let ready_note = s
-        .model_ready_note
-        .filter(|_| s.active_model.as_deref() == Some(spec.id))
-        .map(|label| format!("{label} is loaded and ready."));
-    let running_note = if !loading_model_switch {
-        s.active_model
-            .as_ref()
-            .filter(|active| active.as_str() != s.selected_model)
-            .map(|active| {
-                if installed {
-                    format!("{} is still running.", models::resolve(active).label)
-                } else {
-                    format!(
-                        "{} keeps running until you download this model.",
-                        models::resolve(active).label
-                    )
-                }
-            })
-    } else {
-        None
-    };
-    let show_activate = installed
-        && (s.active_model.as_deref() != Some(spec.id) || s.active_use_gpu != s.selected_use_gpu)
-        && s.loading().is_none();
-
-    let mut model_section = controls::section("Model").rows(model_rows);
-    if let Some(note) = running_note {
-        model_section = model_section.note(controls::inset(controls::inline_message(
-            Severity::Info,
-            note,
-        )));
-    }
-    let has_model_meter = model_meter.is_some();
-    if let Some(meter) = model_meter {
-        model_section = model_section.note(controls::inset(meter));
-    }
-    if let Some(note) = ready_note {
-        model_section = model_section.note(controls::inset(controls::inline_message(
-            Severity::Success,
-            note,
-        )));
-    }
-    if show_activate || show_download {
-        let mut actions = row().flex_wrap().gap(8.0);
-        if show_activate {
-            actions = actions.child(controls::secondary_button(
-                "activate_model",
-                "Use this model",
-                |s: &mut PanelState, _| {
-                    let id = s.selected_model.clone();
-                    let use_gpu = s.selected_use_gpu;
-                    s.install_engine(&id, use_gpu);
-                },
-            ));
-        }
-        if show_download {
-            actions = actions.child(controls::button(
-                "download_model_btn",
-                download_action,
-                ButtonVariant::Secondary,
-                downloading,
-                downloading,
-                |s: &mut PanelState, _| s.start_model_download(),
-            ));
-        }
-        model_section = model_section.note(controls::inset(actions));
-    }
-
-    let gpu_adapter = s
-        .active_use_gpu
-        .then_some(s.gpu_adapter.as_deref())
-        .flatten();
-    let gpu_sub = gpu_row_subtitle(gpu_switching_to, s.selected_use_gpu, gpu_adapter);
-    model_section = model_section.row(controls::switch_row(
-        "use_gpu_row",
-        "Use GPU",
-        gpu_sub,
-        s.selected_use_gpu,
-        |s: &mut PanelState, _| {
-            let on = !s.selected_use_gpu;
-            s.set_use_gpu(on);
-        },
-    ));
-    if gpu_switching_to.is_some() && !has_model_meter {
-        model_section = model_section.note(controls::inset(controls::progress_bar(
-            "gpu_load",
-            u64::from(s.model_progress_drawn),
-            1000,
         )));
     }
 
@@ -2436,16 +2552,21 @@ fn render_settings_tab(s: &PanelState) -> El {
         },
     ));
 
-    let mut page = col()
+    let mut model = col().w_full().gap(8.0).child(render_model_section(s));
+    if let Some(error) = &s.model_error {
+        model = model.child(controls::inline_message(Severity::Danger, error.clone()));
+    }
+
+    let page = col()
         .key("panel_tab_settings")
         .w_full()
-        .gap(theme::GAP_SECTION + 4.0)
-        .child(dictation.build())
-        .child(model_section.build());
-
-    if let Some(error) = &s.model_error {
-        page = page.child(controls::inline_message(Severity::Danger, error.clone()));
-    }
+        .gap(theme::GAP_SECTION + 4.0);
+    // Nothing works before there is a model, so it comes first.
+    let mut page = if s.active_model.is_none() {
+        page.child(model).child(dictation.build())
+    } else {
+        page.child(dictation.build()).child(model)
+    };
 
     page = page.child(app_section.build());
 
@@ -2604,8 +2725,8 @@ pub const PILL_SCENES: &[SceneEntry<PillState>] = scenes!(s;
     "bubble.listening.quiet" => s.preview_listening(12, false),
     "bubble.listening.loud" => s.preview_listening(12, true),
     "bubble.transcribing" => s.status = HudStatus::Transcribing,
-    "bubble.success.copied" => s.preview_success(false),
-    "bubble.success.pasted" => s.preview_success(true),
+    "bubble.success.copied" => s.preview_success(),
+    "bubble.success.pasted" => s.preview_success(),
     "bubble.error" => s.preview_error("Microphone was disconnected"),
     "bubble.setup" => s.model_ready = false,
     "bubble.no-speech" => {
@@ -2615,9 +2736,7 @@ pub const PILL_SCENES: &[SceneEntry<PillState>] = scenes!(s;
     "bubble.copy-failed" => s.preview_error("Could not copy text. Open History to copy the saved transcript."),
     "bubble.paste-fallback" => {
         s.status = HudStatus::Success {
-            text: "This transcript is ready to paste.".into(),
-            auto_pasted: false,
-            latency_ms: 240,
+            transcription_ms: 240,
             finished_at: Instant::now(),
         };
         s.has_recovery = true;
@@ -2632,11 +2751,8 @@ pub const PANEL_SCENES: &[SceneEntry<PanelState>] = scenes!(s;
     },
     "panel.model.failed" => {
         *s.model_phase.lock() = DownloadPhase::Failed {
-            id: s.selected_model.clone(),
-            message: format!(
-                "Download failed. Check your connection and try again. {} is still active.",
-                models::DEFAULT.label
-            ),
+            id: PREVIEW_OTHER_MODEL.into(),
+            message: "Download failed. Check your connection and try again.".into(),
         };
     },
     "panel.model.loading" => {
@@ -2653,7 +2769,6 @@ pub const PANEL_SCENES: &[SceneEntry<PanelState>] = scenes!(s;
         s.installed_models.push(PREVIEW_OTHER_MODEL.into());
         s.selected_model = PREVIEW_OTHER_MODEL.into();
         s.active_model = Some(PREVIEW_OTHER_MODEL.into());
-        s.model_ready_note = Some(models::resolve(PREVIEW_OTHER_MODEL).label);
     },
     "panel.recovery" => s.set_error(
         "Microphone disconnected. Connect a microphone, check Windows microphone access, then choose Retry microphone.".into(),
@@ -2670,11 +2785,20 @@ pub const PANEL_SCENES: &[SceneEntry<PanelState>] = scenes!(s;
         s.preview_stats(3);
         s.expanded_history_key = s.stats.history.first().map(|item| item.timestamp.clone());
     },
+    "panel.stats.corrected" => {
+        s.preview_stats(3);
+        s.expanded_history_key = s.stats.history.last().map(|item| item.timestamp.clone());
+    },
     "panel.stats.copied" => {
         s.preview_stats(3);
         s.copied = s.stats.history.first().map(|item| (item.timestamp.clone(), Instant::now()));
     },
     "panel.settings.defaults" => (),
+    "panel.settings.gpu" => {
+        s.selected_use_gpu = true;
+        s.active_use_gpu = true;
+        s.gpu_adapter = Some(preview::FIXTURE_GPU.into());
+    },
     "panel.settings.autopaste.off" => {
         let _ = s.settings.update(|config| config.auto_paste = false);
     },
@@ -2697,22 +2821,6 @@ pub const PANEL_SCENES: &[SceneEntry<PanelState>] = scenes!(s;
 // ============================================================================
 // Pure helpers
 // ============================================================================
-
-fn gpu_row_subtitle(
-    switching_to: Option<bool>,
-    selected_use_gpu: bool,
-    gpu_adapter: Option<&str>,
-) -> String {
-    match switching_to {
-        Some(true) => "Switching to GPU...".to_string(),
-        Some(false) => "Switching to CPU...".to_string(),
-        None if selected_use_gpu => match gpu_adapter {
-            Some(adapter) => format!("Running on GPU ({adapter})."),
-            None => "Running on GPU.".to_string(),
-        },
-        None => "Running on CPU. Turn on to run speech on your GPU.".to_string(),
-    }
-}
 
 fn preview_wave(loud: bool) -> [f32; WAVE_BARS] {
     let mut peaks = [0.0; WAVE_BARS];
@@ -2740,8 +2848,8 @@ fn history_text_overflows(text: &str, latest: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        gpu_row_subtitle, panel_on_key_capture, panel_poll, panel_view, pill_poll, pill_view,
-        CoordEvent, HudStatus, PanelState, PillState, SettingsTab, PILL_SURFACE_SIZE,
+        panel_on_key_capture, panel_poll, panel_view, pill_poll, pill_view, CoordEvent, HudStatus,
+        PanelState, PillState, SettingsTab, PILL_SURFACE_SIZE,
     };
     use crate::config::{AppConfig, Settings};
     use crate::dictation::ViewChange;
@@ -2755,7 +2863,7 @@ mod tests {
     use rune::{Env, Key, KeyEvent, Mods, Runtime};
     use std::sync::Arc;
     use std::time::{Duration, Instant};
-    use voice_stt_desktop::stt::{EngineSlot, ErrorKind, TakeError};
+    use voice_stt_desktop::stt::{EngineSlot, ErrorKind};
 
     fn test_panel(ui_tx: Option<crossbeam_channel::Sender<CoordEvent>>) -> PanelState {
         let mut panel = PanelState::new(
@@ -2785,6 +2893,13 @@ mod tests {
         )
     }
 
+    /// Brings a row to the middle of the panel.
+    fn scroll_to(rt: &mut Runtime<PanelState>, key: &str) {
+        let (x, y) = rt.find(key).unwrap();
+        rt.wheel(x, PANEL_HEIGHT / 2.0, PANEL_HEIGHT / 2.0 - y);
+        rt.frame(0.1);
+    }
+
     #[test]
     fn replacing_a_load_ignores_the_old_result_and_defers_activation_during_a_take() {
         use super::{models, ModelLoad, SttEngine};
@@ -2806,7 +2921,7 @@ mod tests {
 
         panel.status = HudStatus::Transcribing;
         panel.selected_use_gpu = false;
-        let engine = Arc::new(SttEngine::new_with_device(
+        let engine = Arc::new(SttEngine::new(
             std::path::Path::new("."),
             spec,
             trit::Device::Cpu,
@@ -2820,32 +2935,11 @@ mod tests {
     }
 
     #[test]
-    fn gpu_subtitle_tracks_switching_and_active_device() {
-        assert_eq!(
-            gpu_row_subtitle(Some(true), true, None),
-            "Switching to GPU..."
-        );
-        assert_eq!(
-            gpu_row_subtitle(Some(false), false, None),
-            "Switching to CPU..."
-        );
-        assert_eq!(
-            gpu_row_subtitle(None, true, Some("NVIDIA GeForce RTX 4090, Dx12, f16")),
-            "Running on GPU (NVIDIA GeForce RTX 4090, Dx12, f16)."
-        );
-        assert_eq!(gpu_row_subtitle(None, true, None), "Running on GPU.");
-        assert_eq!(
-            gpu_row_subtitle(None, false, None),
-            "Running on CPU. Turn on to run speech on your GPU."
-        );
-    }
-
-    #[test]
     fn panel_tabs_switch_between_stats_and_settings() {
         let mut rt = panel_runtime(test_panel(None));
         rt.frame(0.0);
         assert_eq!(rt.state.active_tab, SettingsTab::Stats);
-        assert!(rt.find("stats_tiles").is_some());
+        assert!(rt.find("stats_totals").is_some());
 
         rt.click("panel_tabs/settings");
         assert_eq!(rt.state.active_tab, SettingsTab::Settings);
@@ -2855,7 +2949,7 @@ mod tests {
 
         rt.click("panel_tabs/stats");
         assert_eq!(rt.state.active_tab, SettingsTab::Stats);
-        assert!(rt.find("stats_tiles").is_some());
+        assert!(rt.find("stats_totals").is_some());
     }
 
     #[cfg(any(windows, target_os = "macos"))]
@@ -2879,24 +2973,120 @@ mod tests {
     }
 
     #[test]
+    fn pill_visibility_toggles_without_live_words() {
+        let mut panel = test_panel(None);
+        panel.active_tab = SettingsTab::Settings;
+        let mut rt = panel_runtime(panel);
+        rt.frame(0.0);
+        scroll_to(&mut rt, "show_pill_row");
+        rt.click("show_pill_row");
+        rt.frame(0.2);
+        assert!(!rt.state.settings.get(|config| config.show_pill));
+        rt.click("show_pill_row");
+        rt.frame(0.3);
+        assert!(rt.state.settings.get(|config| config.show_pill));
+        assert!(rt.find("show_words_row").is_none());
+    }
+
+    #[test]
+    fn device_label_follows_the_active_engine_during_a_switch() {
+        let mut panel = test_panel(None);
+        panel.selected_use_gpu = true;
+        panel.active_use_gpu = false;
+        panel.gpu_adapter = Some("Apple M5 Pro, Metal, f16 (native Metal 4 tensor ops)".into());
+        assert_eq!(panel.device_name(), "the CPU");
+        panel.active_use_gpu = true;
+        assert_eq!(panel.device_name(), "Metal GPU (Apple M5 Pro)");
+        panel.gpu_adapter = None;
+        assert_eq!(panel.device_name(), "the GPU");
+    }
+
+    #[test]
     fn panel_fillers_and_gpu_switches_toggle_cross_platform() {
         let mut panel = test_panel(None);
         panel.active_tab = SettingsTab::Settings;
         let initial_fillers = panel.settings.get(|config| config.remove_fillers);
+        let initial_dictionary = panel.settings.get(|config| config.use_dictionary);
         let initial_gpu = panel.selected_use_gpu;
 
         let mut rt = panel_runtime(panel);
         rt.frame(0.0);
 
+        scroll_to(&mut rt, "fillers_row");
         rt.click("fillers_row");
         assert_eq!(
             rt.state.settings.get(|config| config.remove_fillers),
             !initial_fillers
         );
 
+        // With no model, the model list comes first and pushes the switches down.
+        scroll_to(&mut rt, "corrections_row");
+        rt.click("corrections_row");
+        assert!(!rt.state.settings.get(|config| config.fix_corrections));
+
+        scroll_to(&mut rt, "use_dictionary_row");
+        rt.click("use_dictionary_row");
+        assert_eq!(
+            rt.state.settings.get(|config| config.use_dictionary),
+            !initial_dictionary
+        );
+
+        scroll_to(&mut rt, "use_gpu_row");
+        assert!(rt.find("model_row:parakeet-tdt-0.6b-v3").is_some());
+        assert!(rt.find("model_row:parakeet-unified-en").is_some());
+        assert!(rt.find("model_row:parakeet-tdt-0.6b-v3-q8_0").is_none());
+        assert!(rt.find("model_row:cohere-transcribe-2-q8").is_none());
+        let selected = rt.state.selected_model.clone();
         rt.click("use_gpu_row");
+        assert_eq!(rt.state.selected_model, selected);
         assert_eq!(rt.state.selected_use_gpu, !initial_gpu);
         assert_eq!(rt.state.active_use_gpu, !initial_gpu);
+    }
+
+    #[test]
+    fn picker_marks_only_the_active_model_and_preserves_the_device() {
+        let mut panel = test_panel(None);
+        panel.reset_preview();
+        panel.active_use_gpu = true;
+        panel.selected_use_gpu = true;
+        let mut rt = panel_runtime(panel);
+        rt.frame(0.0);
+        assert!(rt.find("active_model:parakeet-tdt-0.6b-v3").is_some());
+        assert!(rt.find("download_model:parakeet-unified-en").is_some());
+        assert!(rt.find("active_model:parakeet-unified-en").is_none());
+        rt.update(|s, _| s.installed_models.push(super::models::UNIFIED_ID.into()));
+        rt.frame(0.1);
+        let row = "model_row:parakeet-unified-en";
+        let (x, y) = rt.find(row).unwrap();
+        rt.wheel(x, PANEL_HEIGHT / 2.0, PANEL_HEIGHT / 2.0 - y);
+        rt.frame(0.1);
+        rt.click(row);
+        assert_eq!(
+            rt.state.active_model.as_deref(),
+            Some(super::models::UNIFIED_ID)
+        );
+        rt.frame(0.3);
+        assert!(rt.find("active_model:parakeet-unified-en").is_some());
+        assert!(rt.find("active_model:parakeet-tdt-0.6b-v3").is_none());
+        assert!(rt.state.active_use_gpu);
+    }
+
+    #[test]
+    fn a_completed_download_does_not_override_a_later_choice() {
+        let mut panel = test_panel(None);
+        panel.reset_preview();
+        *panel.model_phase.lock() = super::DownloadPhase::Ready {
+            id: super::models::UNIFIED_ID.into(),
+        };
+        assert!(panel.take_ready_model());
+        assert_eq!(
+            panel.active_model.as_deref(),
+            Some(super::models::DEFAULT_MODEL_ID)
+        );
+        assert!(panel
+            .installed_models
+            .iter()
+            .any(|id| id == super::models::UNIFIED_ID));
     }
 
     #[test]
@@ -3142,7 +3332,9 @@ mod tests {
         rt.frame(0.5);
         assert!(!rt.animating() && rt.next_wake().is_none());
         rt.set_system_reduced_motion(true);
-        rt.update(|s, _| s.status = HudStatus::Transcribing);
+        rt.update(|s, _| {
+            s.status = HudStatus::Transcribing;
+        });
         rt.frame(0.5);
         assert!(!rt.animating() && rt.next_wake().is_none());
     }
@@ -3157,7 +3349,11 @@ mod tests {
         for frame in 1..=200 {
             rt.frame(1.0 / 60.0);
             match frame {
-                30 => assert!(matches!(rt.state.status, HudStatus::Listening { .. })),
+                30 | 60 => {
+                    assert!(matches!(rt.state.status, HudStatus::Listening { .. }));
+                    assert!(rt.find("live_wave").is_some());
+                    assert!(rt.find("live_words").is_none(), "no partial transcript");
+                }
                 90 => assert!(matches!(rt.state.status, HudStatus::Transcribing)),
                 132 => assert!(matches!(rt.state.status, HudStatus::Success { .. })),
                 200 => assert!(matches!(rt.state.status, HudStatus::Idle)),
@@ -3191,9 +3387,7 @@ mod tests {
         // Pill poll schedules a wake while Success is fresh, then expires to Idle.
         let mut pill = PillState::new(vec!["Ctrl".into(), ";".into()], true, false, None);
         pill.status = HudStatus::Success {
-            text: "Hello world.".into(),
-            auto_pasted: true,
-            latency_ms: 42,
+            transcription_ms: 42,
             finished_at: Instant::now(),
         };
         let mut pill_rt = Runtime::new(pill, pill_view, PILL_SURFACE_SIZE, Env::new(true, 1.0));
@@ -3206,9 +3400,7 @@ mod tests {
         assert!(matches!(pill_rt.state.status, HudStatus::Success { .. }));
 
         pill_rt.state.status = HudStatus::Success {
-            text: "Hello world.".into(),
-            auto_pasted: true,
-            latency_ms: 42,
+            transcription_ms: 42,
             finished_at: Instant::now() - Duration::from_secs(3),
         };
         pill_rt.update(|s, tx| {
@@ -3227,6 +3419,8 @@ mod tests {
 
         let mut panel_rt = panel_runtime(panel);
         panel_rt.frame(0.0);
+        // The first frame can take longer than the badge lasts on a busy computer.
+        panel_rt.state.copied = Some(("k1".into(), Instant::now()));
         panel_rt.update(|s, tx| {
             assert!(!panel_poll(s, 0.0, tx));
         });
@@ -3250,6 +3444,57 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[test]
+    fn success_pill_shows_only_trit_time() {
+        use voice_stt_desktop::stt::{engine::LiveTranscript, StopTimes};
+
+        let asked = Instant::now();
+        let at = |ms| asked + Duration::from_millis(ms);
+        let mut take = LiveTranscript {
+            text: "Ship it.".into(),
+            said: None,
+            audio: Vec::new(),
+            duration_secs: 60.0,
+            read_secs: 60.0,
+            read_took: Duration::from_millis(150),
+            stop: StopTimes {
+                asked,
+                dispatched: at(12),
+                closed: at(15),
+                packet_age_ms: 0,
+            },
+            transcribed: at(70),
+            diagnostics: Default::default(),
+        };
+        let mut panel = panel_runtime(test_panel(None));
+        let mut pill = Runtime::new(
+            PillState::new(vec![], true, false, None),
+            pill_view,
+            PILL_SURFACE_SIZE,
+            Env::new(true, 1.0),
+        );
+        let expected = "150 ms";
+        for (stop_wait, delivered) in [(70, 85), (0, 102)] {
+            take.stop.dispatched = at(stop_wait.min(12));
+            take.stop.closed = at(stop_wait.min(15));
+            take.transcribed = at(stop_wait);
+            assert_eq!(take.latency(at(delivered)).total_ms(), delivered);
+            let change = ViewChange::Success {
+                transcription_ms: take.transcription_ms(),
+                notice: None,
+            };
+            panel.update(|s, tx| pill.update(s.apply_change(change, tx)));
+            pill.frame(0.0);
+            let tree = pill.accessibility_json().to_string();
+            assert!(tree.contains(expected), "missing {expected} in {tree}");
+            for unwanted in [
+                "Pasted", "Copied", "Ship it.", "70 ms", "85 ms", "102 ms", "60 s", "<1 ms",
+            ] {
+                assert!(!tree.contains(unwanted), "unexpected {unwanted} in {tree}");
+            }
+        }
     }
 
     #[test]
@@ -3290,16 +3535,14 @@ mod tests {
             &mut pill_rt,
             ViewChange::Transcribing { at_limit: true },
         );
-        assert_eq!(panel_rt.state.status, HudStatus::Transcribing);
+        assert!(matches!(panel_rt.state.status, HudStatus::Transcribing));
         assert!(panel_rt.state.has_recovery());
 
         apply(
             &mut panel_rt,
             &mut pill_rt,
             ViewChange::Success {
-                text: "Ship it.".into(),
-                auto_pasted: true,
-                latency_ms: 85,
+                transcription_ms: 85,
                 notice: None,
             },
         );
@@ -3323,10 +3566,7 @@ mod tests {
         apply(
             &mut panel_rt,
             &mut pill_rt,
-            ViewChange::TakeError(TakeError {
-                message: "Mic lost.".into(),
-                kind: ErrorKind::Microphone,
-            }),
+            ViewChange::TakeError("The recording stopped too early.".into()),
         );
         assert!(matches!(panel_rt.state.status, HudStatus::Error { .. }));
         assert!(panel_rt.state.has_recovery());
