@@ -330,17 +330,17 @@ fn claim_check_slot(kind: CheckKind) -> bool {
     true
 }
 
-fn fetch_releases(endpoint: &str) -> Result<Option<ureq::Response>, String> {
+fn fetch_releases(endpoint: &str) -> Result<Option<ureq::http::Response<ureq::Body>>, String> {
     let url = format!("https://api.github.com/repos/{REPO}/releases{endpoint}");
     match agent(Duration::from_secs(15))
         .get(&url)
-        .set("Accept", "application/vnd.github+json")
+        .header("Accept", "application/vnd.github+json")
         .call()
     {
         Ok(response) => Ok(Some(response)),
         // No published release yet.
-        Err(ureq::Error::Status(404, _)) => Ok(None),
-        Err(ureq::Error::Status(403 | 429, _)) => {
+        Err(ureq::Error::StatusCode(404)) => Ok(None),
+        Err(ureq::Error::StatusCode(403 | 429)) => {
             Err("GitHub is busy. Try again in a few minutes.".into())
         }
         Err(_) => Err("Could not reach GitHub. Check your connection.".into()),
@@ -361,7 +361,8 @@ fn latest_release() -> Result<Option<Release>, String> {
         return Ok(None);
     };
     let release: GitHubRelease = response
-        .into_json()
+        .into_body()
+        .read_json()
         .map_err(|_| "GitHub sent an unexpected answer.".to_string())?;
     windows_release(release, current_version())
 }
@@ -393,7 +394,7 @@ fn windows_release(release: GitHubRelease, current: &str) -> Result<Option<Relea
 #[cfg(not(windows))]
 fn latest_release() -> Result<Option<Release>, String> {
     let releases = fetch_releases("?per_page=100")?
-        .map(|response| response.into_json::<Vec<GitHubRelease>>())
+        .map(|response| response.into_body().read_json::<Vec<GitHubRelease>>())
         .transpose()
         .map_err(|_| "GitHub sent an unexpected answer.")?
         .unwrap_or_default();
@@ -540,10 +541,10 @@ fn download_verified(
     let failed = |e: &dyn std::fmt::Display| format!("Download failed: {e}");
     let response = agent(Duration::from_secs(10 * 60))
         .get(url)
-        .set("Accept", "application/octet-stream")
+        .header("Accept", "application/octet-stream")
         .call()
         .map_err(|e| failed(&e))?;
-    let mut reader = response.into_reader();
+    let mut reader = response.into_body().into_reader();
     let mut file = std::fs::File::create(path).map_err(|e| failed(&e))?;
     let mut hasher = sha2::Sha256::new();
     let mut chunk = vec![0u8; 256 * 1024];
@@ -791,14 +792,15 @@ fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 fn agent(timeout: Duration) -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout(timeout)
-        .user_agent(&format!(
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(timeout))
+        .user_agent(format!(
             "TDT/{} (+https://github.com/{REPO})",
             current_version()
         ))
         .build()
+        .into()
 }
 
 /// Deletes the setup or package folder that an earlier update downloaded.

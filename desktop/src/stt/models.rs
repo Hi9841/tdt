@@ -442,14 +442,14 @@ fn download_file_once(
     let have = file_len(partial);
     let mut request = model_download_agent()
         .get(url)
-        .set("Accept", "application/octet-stream");
+        .header("Accept", "application/octet-stream");
     if have > 0 {
-        request = request.set("Range", &format!("bytes={have}-"));
+        request = request.header("Range", format!("bytes={have}-"));
     }
     let response = match request.call() {
         Ok(response) => response,
         // The partial file is as long as the file, or longer.
-        Err(ureq::Error::Status(416, _)) => {
+        Err(ureq::Error::StatusCode(416)) => {
             let _ = fs::remove_file(partial);
             return Err("Download failed: the server could not continue the file".to_string());
         }
@@ -458,7 +458,9 @@ fn download_file_once(
     let continues = have > 0
         && response.status() == 206
         && response
-            .header("Content-Range")
+            .headers()
+            .get("Content-Range")
+            .and_then(|v| v.to_str().ok())
             .is_some_and(|range| range.trim().starts_with(&format!("bytes {have}-")));
 
     let mut hasher = Sha256::new();
@@ -480,7 +482,7 @@ fn download_file_once(
     };
     report(written, &mut *reported);
 
-    let mut reader = response.into_reader();
+    let mut reader = response.into_body().into_reader();
     let mut buf = [0u8; 64 * 1024];
     loop {
         let read = reader
@@ -542,15 +544,16 @@ fn file_len(path: &Path) -> u64 {
 /// for the file: a connection that gives no bytes for this long fails, and
 /// the next try continues the file.
 fn model_download_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout_read(Duration::from_secs(60))
-        .timeout_write(Duration::from_secs(60))
-        .user_agent(&format!(
+    ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .timeout_per_write(Some(Duration::from_secs(60)))
+        .user_agent(format!(
             "TDT/{} (+https://github.com/Hi9841/tdt)",
             env!("CARGO_PKG_VERSION")
         ))
         .build()
+        .into()
 }
 
 fn preferred_root() -> PathBuf {
