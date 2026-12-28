@@ -10,9 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 use zbus::{
-    proxy::CacheProperties,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Str},
-    Connection, Proxy,
+    proxy::CacheProperties, zvariant::DynamicType, Connection, OwnedObjectPath, OwnedVariant,
+    Proxy, Str,
 };
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
@@ -22,7 +21,7 @@ const DICTATION: &str = "toggle-dictation";
 /// Default shortcut in XDG shortcuts-spec format (`Ctrl+;`, matching Windows).
 const PREFERRED_TRIGGER: &str = "CTRL+semicolon";
 
-type Options = HashMap<String, OwnedValue>;
+type Options = HashMap<String, OwnedVariant>;
 type Shortcuts = Vec<(String, Options)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +80,7 @@ async fn proxy_no_cache<P>(
     interface: &'static str,
 ) -> zbus::Result<Proxy<'static>>
 where
-    P: TryInto<zbus::zvariant::ObjectPath<'static>>,
+    P: TryInto<zbus::ObjectPath<'static>>,
     P::Error: Into<zbus::Error>,
 {
     zbus::proxy::Builder::<Proxy<'static>>::new(connection)
@@ -372,7 +371,7 @@ async fn request(
     }
 }
 
-fn string_option(name: &str, value: impl Into<String>) -> (String, OwnedValue) {
+fn string_option(name: &str, value: impl Into<String>) -> (String, OwnedVariant) {
     (name.into(), Str::from(value.into()).into())
 }
 
