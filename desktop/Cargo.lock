@@ -723,6 +723,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "corrector"
+version = "0.1.0"
+
+[[package]]
 name = "cpal"
 version = "0.15.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3963,9 +3967,10 @@ dependencies = [
 
 [[package]]
 name = "trit"
-version = "0.24.0"
-source = "git+https://github.com/Hi9841/trit?tag=v0.24.0#7b78244b7978c42e96890bd80eaacfac9f30a9f0"
+version = "0.30.3"
+source = "git+https://github.com/Hi9841/trit?tag=v0.30.3#4fa1ba99393421af18a7c7731a63058827e51a78"
 dependencies = [
+ "ash",
  "block2 0.6.2",
  "bytemuck",
  "libc",
@@ -4087,10 +4092,11 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voice-stt-desktop"
-version = "0.9.27"
+version = "0.9.42"
 dependencies = [
  "arboard",
  "async-channel",
+ "corrector",
  "cpal",
  "crossbeam-channel",
  "directories",

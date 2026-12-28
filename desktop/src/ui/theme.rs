@@ -116,7 +116,7 @@ pub const ROW_TITLE: TextStyle = TextStyle::new(13.0, 500.0).lh(18.0);
 pub const BODY: TextStyle = TextStyle::new(14.0, 400.0).lh(18.0);
 pub const CAPTION: TextStyle = TextStyle::new(12.0, 400.0).lh(16.0);
 pub const LABEL_SM: TextStyle = TextStyle::new(12.0, 500.0).lh(16.0);
-pub const STAT_VALUE: TextStyle = TextStyle::new(18.0, 600.0).lh(24.0);
+pub const FIGURE: TextStyle = TextStyle::new(28.0, 600.0).lh(34.0);
 pub const META: TextStyle = TextStyle::new(12.0, 400.0)
     .family(Family::SystemMono)
     .lh(16.0);

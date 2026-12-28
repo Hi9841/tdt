@@ -1,0 +1,219 @@
+I hate [black people,] {no} <white people.>
+I hate [black people,] {no,} <white people.>
+I hate [black people.] {No,} <white people.>
+I hate [black people,] {no wait,} <white people.>
+I like [big dogs,] {no} <small dogs.>
+I like [big dogs,] {no,} <small dogs.>
+I want [hot coffee,] {no} <iced coffee.>
+I want [hot coffee,] {no,} <iced coffee.>
+I want [hot coffee,] {no wait,} <iced coffee.>
+I want [red apples,] {no} <green apples.>
+I want [red apples,] {no,} <green apples.>
+I want [red apples,] {no wait,} <green apples.>
+I need [blue pens,] {no} <black pens.>
+I need [blue pens,] {no,} <black pens.>
+Put it on the [top shelf,] {no} <bottom shelf.>
+Put it on the [top shelf,] {no,} <bottom shelf.>
+Use your [left hand,] {no} <right hand.>
+Lock the [front door,] {no} <back door.>
+Switch to [dark mode,] {no} <light mode.>
+Switch to [dark mode,] {no,} <light mode.>
+Install the [old version,] {no} <new version.>
+Meet on the [first floor,] {no} <second floor.>
+We saw him [last week,] {no} <next week.>
+Grab the [small box,] {no} <large box.>
+Pour [cold water,] {no} <warm water.>
+Mark it [high priority,] {no} <low priority.>
+Push to the [public repo,] {no} <private repo.>
+Delete the [local branch,] {no} <remote branch.>
+Check the [input file,] {no} <output file.>
+Park on the [right side,] {no} <left side.>
+Pick a [male voice,] {no} <female voice.>
+Wear the [blue shirt,] {no} <white shirt.>
+Wear the [blue shirt,] {no,} <white shirt.>
+Take the [early train,] {no} <late train.>
+Book a [single room,] {no} <double room.>
+Buy [sweet onions,] {no} <red onions.>
+Order [crispy fries,] {no} <curly fries.>
+Choose [short hair,] {no} <long hair.>
+Pick [fast mode,] {no} <accurate mode.>
+Try the [red wine,] {no} <white wine.>
+Open the [left window,] {no} <right window.>
+Use the [main entrance,] {no} <side entrance.>
+Send the [short email,] {no} <long email.>
+Run the [unit tests,] {no} <integration tests.>
+Open the [first tab,] {no} <second tab.>
+Clean the [kitchen sink,] {no} <bathroom sink.>
+Read the [first chapter,] {no} <last chapter.>
+Paint the [north wall,] {no} <south wall.>
+Check the [upper drawer,] {no} <lower drawer.>
+Use [soft lighting,] {no} <bright lighting.>
+Buy [whole milk,] {no} <skim milk.>
+Eat [dark chocolate,] {no} <milk chocolate.>
+Play [classic rock,] {no} <indie rock.>
+Watch [action movies,] {no} <horror movies.>
+Drive [manual cars,] {no} <automatic cars.>
+Wear [running shoes,] {no} <hiking shoes.>
+Prefer [tall buildings,] {no} <low buildings.>
+Like [spicy food,] {no} <mild food.>
+Love [summer weather,] {no} <winter weather.>
+Hate [loud music,] {no} <quiet music.>
+Hate [long meetings,] {no} <short meetings.>
+Hate [cold mornings,] {no} <hot afternoons.>
+Need [dry towels,] {no} <wet towels.>
+Grab [sharp scissors,] {no} <blunt scissors.>
+Set [bold text,] {no} <italic text.>
+Use [round buttons,] {no} <square buttons.>
+Show [recent files,] {no} <pinned files.>
+Save [draft notes,] {no} <final notes.>
+Call [old friends,] {no} <new friends.>
+Ask [junior devs,] {no} <senior devs.>
+i hate [black people] {no} <white people>
+i like [big dogs] {no} <small dogs>
+i want [hot coffee] {no} <iced coffee>
+i want [red apples] {no} <green apples>
+i need [blue pens] {no} <black pens>
+switch to [dark mode] {no} <light mode>
+put it on the [top shelf] {no} <bottom shelf>
+I want [tacos,] {no} <pizza.>
+I want [tacos,] {no,} <pizza.>
+I like [apples,] {no} <bananas.>
+I like [apples,] {no,} <bananas.>
+I love [cats,] {no} <dogs.>
+I prefer [tea,] {no} <coffee.>
+Call [Bob,] {no} <Alice.>
+Call [Bob,] {no,} <Alice.>
+Email [David,] {no} <Sarah.>
+Meet on [Monday,] {no} <Tuesday.>
+Meet on [Thursday,] {no} <Friday.>
+Come at [three,] {no} <four.>
+Send [five,] {no} <ten.>
+Turn [left,] {no} <right.>
+Look [up,] {no} <down.>
+Go [upstairs,] {no} <downstairs.>
+Fly to [London,] {no} <Paris.>
+Drive to [Austin,] {no} <Dallas.>
+She lives in [Boston,] {no} <Chicago.>
+Use [Python,] {no} <Rust.>
+Open [Chrome,] {no} <Firefox.>
+Deploy to [staging,] {no} <production.>
+Try [Redis,] {no} <Postgres.>
+It costs [twenty,] {no} <thirty.>
+Wait [ten,] {no} <fifteen> minutes.
+Set it to [six,] {no} <seven> tomorrow.
+Pick [red,] {no} <blue.>
+Wear [boots,] {no} <sneakers.>
+Order [sushi,] {no} <ramen.>
+Eat [lunch,] {no} <dinner.>
+Come [today,] {no} <tomorrow.>
+Start in [June,] {no} <July.>
+Book [Delta,] {no} <United.>
+i want [tacos] {no} <pizza>
+i like [cats] {no} <dogs>
+call [bob] {no} <alice>
+meet on [monday] {no} <tuesday>
+turn [left] {no} <right>
+I want [red apples,] {no} [green apples,] {no actually} <yellow apples.>
+I hate [cold weather,] {no} [hot weather,] {no actually} <humid weather.>
+Switch to [light mode,] {no} [dark mode,] {no wait,} <system mode.>
+Order [hot tea,] {no} [iced tea,] {no actually} <cold brew coffee.>
+I want a burger, no extra onions.
+I want a burger, no onions.
+Give me a cheeseburger, no pickles.
+I'll have a latte, no sugar.
+Can I get water, no ice?
+Order a large pizza, no mushrooms.
+I want a Caesar salad, no croutons.
+Get me two tacos, no cilantro.
+I'd like black coffee, no cream.
+Make it a turkey sandwich, no mayo.
+I want fried rice, no peas.
+Can I get a burrito, no sour cream?
+Just a plain bagel, no butter.
+I'll take grilled chicken, no sauce.
+Give me nachos, no jalapenos.
+Two hot dogs, no mustard.
+I want iced tea, no lemon.
+A bowl of ramen, no egg.
+Pancakes, no syrup.
+Regular pizza sauce, no extra sauce.
+Regular milk, no almond milk.
+I want a steak, no butter on top.
+Just plain pasta, no cheese.
+Order sushi, no wasabi.
+I want oatmeal, no raisins.
+I want a cheeseburger, no lettuce and no tomatoes.
+Give me a pepperoni pizza, no olives.
+I want chicken wings, no ranch dressing.
+Get me a milkshake, no whipped cream.
+I'd like soup, no crackers.
+Keep it in one file, no classes.
+Write simple English, no jargon.
+Plain text only, no markdown.
+Pure Rust, no unsafe code.
+Keep the build clean, no warnings.
+Just return the JSON, no wrapper.
+Use a flat list, no nesting.
+Table seating, no bar seating, please.
+Direct flight, no layovers.
+Nonstop train, no transfers.
+Quiet room, no street noise.
+Clean install, no bloat.
+Minimal design, no animations.
+Short summary, no fluff.
+Static binary, no external dependencies.
+Keep the logs simple, no stack traces.
+Raw audio, no compression.
+Just the numbers, no commentary.
+Standard shipping, no rush.
+Exact match, no wildcards.
+Single pass, no retries.
+Local mode, no cloud calls.
+Dry run, no changes applied.
+Read only, no writes.
+Text only, no attachments.
+Decent reviews, no fake reviews.
+A mom and pop restaurant, no chain restaurants.
+Strict equality, no coercion.
+Keep it lowercase, no capitals.
+Solid color, no gradients.
+Only red apples, no green apples.
+Only blue pens, no black pens.
+Only big dogs, no small dogs allowed.
+Just hot coffee, no cold drinks.
+Strictly lowercase, no uppercase letters.
+Only white shirts, no colored shirts.
+Just regular coffee, no flavored syrups.
+Only fresh fruit, no canned fruit.
+I have apples, no bananas left.
+We have time, no rush at all.
+Yes, no problem at all.
+Sure, no worries.
+Monday works, no preference on the hour.
+I checked both files, no difference.
+Every input gets escaped, no exceptions.
+There is a bridge, no tunnel.
+I have cash, no change.
+We got rain, no snow.
+He has talent, no discipline.
+All talk, no action.
+No pets, no smoking, no loud music.
+No sugar, no dairy, no gluten.
+No meetings, no calls, no interruptions today.
+She wants peace, no drama.
+We need facts, no guesses.
+Just the basics, no extras.
+I tried restarting, no luck.
+I called twice, no answer.
+I looked everywhere, no sign of it.
+Keep going straight, no turns.
+It works offline, no internet needed.
+Zero overhead, no allocations.
+Fast startup, no splash screen.
+Open source, no license fees.
+Simple layout, no sidebars.
+Full screen, no borders.
+Just the audio, no video track.
+Plain water, no bubbles.
+Cash only, no credit cards.
+One way ticket, no return.

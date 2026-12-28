@@ -7,6 +7,8 @@
 //! as Superwhisper S1-mini, and as the text decoder of the audio-LLM families.
 
 use crate::config::Json;
+use crate::cpu::pace::Pace;
+use crate::cpu::turn;
 use crate::cpu::{
     activation,
     buf::Buf,
@@ -16,8 +18,8 @@ use crate::cpu::{
     tensors::Tensors,
 };
 use crate::layers::{
-    add_into, add_scaled_into, attention, attention_step_kv_group, attention_steps, linear,
-    scale_all, stacked, RmsNorm, Rotary,
+    add_into, add_scaled_into, attention, attention_step_kv_group, attention_steps, scale_all,
+    RmsNorm, Rotary,
 };
 use crate::models::files::Files;
 use crate::{Device, Precision};
@@ -106,6 +108,8 @@ pub struct CausalLm {
     /// The output projection when it is not tied to `embed`.
     head: Option<Dense>,
     rotary: Rotary,
+    /// How the threads share a token.
+    pace: Pace,
     /// Per layer, a scale on the normed input of the MLP (Voxtral Realtime's
     /// delay-conditioned `1 + ada(t)`); none elsewhere.
     ffn_scales: Option<Vec<Vec<f32>>>,
@@ -145,7 +149,7 @@ pub struct Prefix {
 
 impl CausalLm {
     pub fn load(files: &Files, precision: Precision, device: Device) -> Result<Self, String> {
-        let device = crate::active_device(device, false)?;
+        let device = crate::active_device(device, crate::device::AutoGpu::Never)?;
         let config = Json::parse(&files.read("config.json")?)?;
         #[cfg(all(
             feature = "gpu",
@@ -191,6 +195,26 @@ impl CausalLm {
         (config_at, prefix): (&str, &str),
     ) -> Result<Self, String> {
         let c = Config::parse(json, config_at)?;
+        // The megakernel owns the GPU matrices. Defer individual copies until fallback.
+        #[cfg(all(
+            feature = "gpu",
+            target_pointer_width = "64",
+            any(windows, unix),
+            not(target_vendor = "apple")
+        ))]
+        let use_cuda = t.device() == Device::Gpu && crate::gpu::is_cuda_active();
+        #[cfg(not(all(
+            feature = "gpu",
+            target_pointer_width = "64",
+            any(windows, unix),
+            not(target_vendor = "apple")
+        )))]
+        let use_cuda = false;
+        let dense = if use_cuda {
+            Dense::load_deferred
+        } else {
+            Dense::load
+        };
         let (d, hd) = (c.d, c.head_dim);
         let layers = team::map(c.layers, |i| -> Result<Layer, String> {
             let p = Self::model_tensor(prefix, &format!("layers.{i}"));
@@ -198,7 +222,7 @@ impl CausalLm {
             let m = |n: &str| format!("{p}.mlp.{n}");
             Ok(Layer {
                 norm_attn: RmsNorm::load(t, &format!("{p}.input_layernorm"), d, c.eps)?,
-                qkv: Dense::load(
+                qkv: dense(
                     t,
                     &[
                         (&a("q_proj"), c.heads * hd),
@@ -214,10 +238,10 @@ impl CausalLm {
                     )),
                     false => None,
                 },
-                out: linear(t, &a("o_proj"), d, c.heads * hd)?,
+                out: dense(t, &[(&a("o_proj"), d)], c.heads * hd)?,
                 norm_mlp: RmsNorm::load(t, &format!("{p}.post_attention_layernorm"), d, c.eps)?,
-                gate_up: stacked(t, &[&m("gate_proj"), &m("up_proj")], c.ffn, d)?,
-                down: linear(t, &m("down_proj"), d, c.ffn)?,
+                gate_up: dense(t, &[(&m("gate_proj"), c.ffn), (&m("up_proj"), c.ffn)], d)?,
+                down: dense(t, &[(&m("down_proj"), d)], c.ffn)?,
             })
         })
         .into_iter()
@@ -228,7 +252,8 @@ impl CausalLm {
         } else {
             Some(Dense::table(t, &head_name, c.vocab, d)?)
         };
-        let lm = Self {
+        #[allow(unused_mut)]
+        let mut lm = Self {
             layers,
             norm: RmsNorm::load(t, &Self::model_tensor(prefix, "norm"), d, c.eps)?,
             embed: Dense::table(
@@ -239,6 +264,7 @@ impl CausalLm {
             )?,
             head,
             rotary: Rotary::halves(hd, c.rope_base),
+            pace: Pace::default(),
             ffn_scales: None,
             #[cfg(all(
                 feature = "gpu",
@@ -249,7 +275,27 @@ impl CausalLm {
             cuda: None,
             config: c,
         };
+        #[cfg(all(
+            feature = "gpu",
+            target_pointer_width = "64",
+            any(windows, unix),
+            not(target_vendor = "apple")
+        ))]
+        if use_cuda {
+            lm.try_attach_cuda();
+        }
         Ok(lm)
+    }
+
+    #[cfg(all(
+        feature = "gpu",
+        target_pointer_width = "64",
+        any(windows, unix),
+        not(target_vendor = "apple")
+    ))]
+    #[cfg(test)]
+    pub(crate) fn cuda_for_test(&self) -> Option<&crate::gpu::cuda::causal_lm::CudaCausalLm> {
+        self.cuda.as_ref()
     }
 
     #[cfg(all(
@@ -525,6 +571,17 @@ impl CausalLm {
     /// token or `max_new` tokens.
     pub fn generate_rows(&self, rows: Buf, max_new: usize, stop: &[usize]) -> Vec<usize> {
         let c = &self.config;
+        #[cfg(all(
+            feature = "gpu",
+            target_pointer_width = "64",
+            any(windows, unix),
+            not(target_vendor = "apple")
+        ))]
+        if let Some(cuda) = &self.cuda {
+            if let Some(tokens) = crate::gpu::try_run(|| cuda.generate_rows(&rows, max_new, stop)) {
+                return tokens;
+            }
+        }
         let length = rows.len() / c.d;
         let capacity = (length + max_new) * c.kv_heads * c.head_dim;
         let mut keys = vec![Vec::with_capacity(capacity); c.layers];
@@ -585,6 +642,7 @@ impl CausalLm {
             if out.len() == max_new {
                 break;
             }
+            turn::pass_text();
             let pos = position + out.len() - 1;
             token = if let Some(ws) = ws.as_mut() {
                 self.step_persistent_tokens(&[token], pos, (keys, values), false, ws)[0]
@@ -637,6 +695,7 @@ impl CausalLm {
                 return out;
             }
             out.push(token);
+            turn::pass_text();
             let mut x = self.embed(&[token]);
             add_into(&mut x, &audio[position * d..(position + 1) * d]);
             token = self.forward_rows_argmax(x, position, &mut keys, &mut values);
@@ -670,10 +729,6 @@ impl CausalLm {
         keys: &mut [Vec<f32>],
         values: &mut [Vec<f32>],
     ) -> usize {
-        if !tokens.is_empty() && self.can_run_persistent_cpu() {
-            let mut ws = CpuWorkspace::new(&self.config);
-            return self.step_persistent_tokens(tokens, first, (keys, values), false, &mut ws)[0];
-        }
         self.forward_rows_argmax(self.embed(tokens), first, keys, values)
     }
 
@@ -803,7 +858,7 @@ impl CausalLm {
         let max_k = d.max(qd).max(ffn);
         let max_g = max_k.div_ceil(32);
 
-        team::persistent_run(|w| {
+        team::persistent_step(&self.pace, |w| {
             for (l, layer) in self.layers.iter().enumerate() {
                 // Phase 1: Attention RMSNorm (+ fused Quantize for Int8 QKV)
                 let qkv_spec = layer.qkv.quant_spec();
@@ -1460,6 +1515,7 @@ fn verify_drafts<E>(
         if let Some((start, len)) = draft {
             batch.extend_from_slice(&lookup[start..start + len]);
         }
+        turn::pass_text();
         step(&batch, pos, &mut preds)?;
         let accepted = batch[1..]
             .iter()
@@ -1590,6 +1646,67 @@ fn draft_from_lookup(
 #[cfg(test)]
 mod tests {
     use super::draft_from_lookup;
+
+    /// `verification/check.py` gives prompts, lookups that are right for some
+    /// of the tokens, and the text of the Lean model without any draft.
+    #[test]
+    fn verification_drafts_match_the_model() {
+        let Some(path) = std::env::var_os("TRIT_VERIFY_DRAFTS_EXPECTED") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let numbers = |part: &str| -> Vec<usize> {
+            part.split_whitespace()
+                .map(|n| n.parse().unwrap())
+                .collect()
+        };
+        let (mut steps, mut tokens) = (0, 0);
+        for line in text.lines() {
+            let parts: Vec<Vec<usize>> = line.split('|').map(numbers).collect();
+            let ([vocab, most, draft], [prompt, lookup, want]) = (&parts[0][..], &parts[1..])
+            else {
+                panic!("{line}")
+            };
+            let next = |text: &[usize]| {
+                let hash = text.iter().fold(1, |h, token| (h * 31 + token + 7) % 65521);
+                hash * 40503 % 65521 % vocab
+            };
+            let norm = |token: usize| token as u64 / 2;
+            let norms: Vec<u64> = lookup.iter().copied().map(norm).collect();
+            for lookup_norm in [&[][..], &norms] {
+                // The rows of the cache, as the tokens that they belong to.
+                let mut cache = prompt.clone();
+                let out = super::verify_drafts(
+                    next(prompt),
+                    prompt.len(),
+                    *most,
+                    &[0],
+                    lookup,
+                    lookup_norm,
+                    norm,
+                    *draft,
+                    |batch, pos, preds| {
+                        assert!(pos <= cache.len(), "{line}");
+                        cache.truncate(pos);
+                        preds.clear();
+                        for &token in batch {
+                            cache.push(token);
+                            preds.push(next(&cache));
+                        }
+                        steps += 1;
+                        Ok::<_, ()>(())
+                    },
+                );
+                assert_eq!(&out.unwrap(), want, "{line}");
+                tokens += want.len();
+            }
+        }
+        // Guesses that are right save steps.
+        assert!(
+            steps > 100 && tokens > 2 * steps,
+            "{tokens} tokens in {steps} steps"
+        );
+    }
 
     #[test]
     fn rejected_draft_rewinds_to_first_mismatch() {

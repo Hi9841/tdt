@@ -10,14 +10,19 @@ pub mod fermion;
 pub mod files;
 pub mod gguf;
 pub mod nemo;
+pub(crate) mod on_cpu;
 pub mod package;
 pub mod parts;
+#[cfg(test)]
+pub(crate) mod tiny;
 
 use families::{
     canary, canary_qwen, cohere_v2, fun_asr, granite_ctc, granite_nar, granite_speech, moonshine,
     moss, parakeet, qwen3_asr, sensevoice, voxtral, voxtral_realtime, wav2vec2, whisper,
 };
 
+use crate::cpu::turn;
+use crate::device::AutoGpu;
 use crate::{BiasWeights, Device, Options, Precision, Segment, Spread};
 use parts::fastconformer::HeadKind;
 use std::path::Path;
@@ -53,6 +58,13 @@ pub trait Family: Send + Sync {
         None
     }
 
+    /// Whether a model that was loaded for the GPU runs on it. Without this,
+    /// a model that falls back to the CPU kept the small thread team of a GPU
+    /// model and did not queue: Nemotron streaming took 1.4 times as long.
+    fn uses_gpu(&self) -> bool {
+        true
+    }
+
     /// Whether `Trit::check` holds a code to `languages()`. False keeps the
     /// ISO 639-1 form check for a family whose list came after that check
     /// (Voxtral, Qwen3-ASR, SenseVoice): a code outside the list runs as if
@@ -75,9 +87,9 @@ pub struct Row {
     /// The files its loader reads from a Hugging Face folder.
     pub files: &'static [&'static str],
     spread: Spread,
-    /// `Device::Auto` selects the GPU: a measurement shows that the family
-    /// runs faster there (see `active_device`).
-    gpu_gain: bool,
+    /// Which GPU backends have a resident path faster than CPU under
+    /// `Device::Auto` (see `active_device`).
+    auto_gpu: AutoGpu,
     /// The head of a FastConformer family (Parakeet); `None` elsewhere.
     pub head: Option<HeadKind>,
     load: Load,
@@ -89,7 +101,7 @@ const fn row<F: Family + 'static>(model_type: &'static str, name: &'static str) 
         name,
         files: HF_FILES,
         spread: Spread::OneCache,
-        gpu_gain: false,
+        auto_gpu: AutoGpu::Never,
         head: None,
         load: |files, config, precision, device| {
             Ok(Box::new(F::load(files, config, precision, device)?))
@@ -106,13 +118,10 @@ impl Row {
         }
     }
 
-    /// The encoder stays on the GPU for a whole take (the FastConformer of
-    /// Parakeet).
-    const fn gpu_gain(self) -> Self {
-        Self {
-            gpu_gain: true,
-            ..self
-        }
+    /// Declares which GPU backends have a verified resident path faster than
+    /// CPU under `Device::Auto`.
+    const fn auto_gpu(self, auto_gpu: AutoGpu) -> Self {
+        Self { auto_gpu, ..self }
     }
 
     const fn head(self, head: HeadKind) -> Self {
@@ -141,21 +150,22 @@ pub const HF_FILES: &[&str] = &["config.json", "tokenizer.json", "model.safetens
 pub const FAMILIES: &[Row] = &[
     row::<parakeet::Parakeet>("parakeet_tdt", "Parakeet")
         .all_cores()
-        .gpu_gain()
+        .auto_gpu(AutoGpu::AnyHardware)
         .head(HeadKind::Transducer),
     row::<parakeet::Parakeet>("parakeet_rnnt", "Parakeet")
         .all_cores()
-        .gpu_gain()
+        .auto_gpu(AutoGpu::AnyHardware)
         .head(HeadKind::Rnnt),
     row::<parakeet::Parakeet>("parakeet_ctc", "Parakeet")
         .all_cores()
-        .gpu_gain()
+        .auto_gpu(AutoGpu::AnyHardware)
         .head(HeadKind::Ctc),
     row::<parakeet::Parakeet>("gigaam_rnnt", "GigaAM").head(HeadKind::Rnnt),
     row::<parakeet::Parakeet>("gigaam_ctc", "GigaAM").head(HeadKind::Ctc),
     row::<parakeet::Parakeet>("medasr", "MedASR").head(HeadKind::Ctc),
     row::<whisper::Whisper>("whisper", "Whisper")
         .all_cores()
+        .auto_gpu(AutoGpu::CudaOnly)
         .files(&[
             "config.json",
             "generation_config.json",
@@ -165,7 +175,9 @@ pub const FAMILIES: &[Row] = &[
     row::<moonshine::Moonshine>("moonshine", "Moonshine"),
     row::<moonshine::Moonshine>("moonshine_streaming", "Moonshine Streaming"),
     row::<canary::Canary>("canary", "Canary"),
-    row::<cohere_v2::CohereV2>("cohere_asr_v2", "Cohere Transcribe 2"),
+    row::<cohere_v2::CohereV2>("cohere_asr_v2", "Cohere Transcribe 2")
+        .all_cores()
+        .auto_gpu(AutoGpu::CudaOrMetal),
     row::<wav2vec2::Wav2Vec2>("wav2vec2", "wav2vec 2.0").files(&[
         "config.json",
         "preprocessor_config.json",
@@ -173,13 +185,15 @@ pub const FAMILIES: &[Row] = &[
         "vocab.json",
         "model.safetensors",
     ]),
-    row::<qwen3_asr::Qwen3Asr>("qwen3_asr", "Qwen3-ASR").files(&[
-        "config.json",
-        "tokenizer_config.json",
-        "vocab.json",
-        "merges.txt",
-        "model.safetensors",
-    ]),
+    row::<qwen3_asr::Qwen3Asr>("qwen3_asr", "Qwen3-ASR")
+        .all_cores()
+        .files(&[
+            "config.json",
+            "tokenizer_config.json",
+            "vocab.json",
+            "merges.txt",
+            "model.safetensors",
+        ]),
     row::<canary_qwen::CanaryQwen>("canary_qwen", "Canary-Qwen"),
     row::<fun_asr::FunAsr>("fun_asr_nano", "Fun-ASR"),
     row::<granite_speech::GraniteSpeech>("granite_speech", "Granite Speech"),
@@ -205,6 +219,8 @@ pub const MODEL_TYPES: [&str; FAMILIES.len()] = {
 pub struct Model {
     kind: &'static str,
     spread: Spread,
+    /// Whether calls run on the CPU, one at a time (`cpu::turn`).
+    on_cpu: bool,
     family: Box<dyn Family>,
 }
 
@@ -231,19 +247,24 @@ impl Model {
                     MODEL_TYPES.join(", ")
                 )
             })?;
-        let device = crate::active_device(device, row.gpu_gain)?;
-        // With a resident Parakeet encoder only the small products remain
-        // on the host. Spreading those across caches costs extra CPU time.
-        let spread = if device == Device::Gpu && row.gpu_gain {
-            Spread::OneCache
-        } else {
-            row.spread
+        let device = crate::active_device(device, row.auto_gpu)?;
+        // With a resident GPU engine only small host tasks remain (mel,
+        // resampling, tokenization). Keep them in one L3 domain instead of
+        // waking every core. Qwen3-ASR benefits from the larger team only
+        // when the language model also runs on the CPU.
+        let resident = || kind == "qwen3_asr" || crate::device::auto_gpu_matches(row.auto_gpu);
+        // `resident` starts the GPU, so a CPU load must not call it.
+        let spread = |on_gpu: bool| match on_gpu && resident() {
+            true => Spread::OneCache,
+            false => row.spread,
         };
-        let _team = crate::cpu::enter(spread);
+        let _team = crate::cpu::enter(spread(device == Device::Gpu));
         let family = (row.load)(&files, &config, precision, device)?;
+        let on_gpu = device == Device::Gpu && family.uses_gpu();
         Ok(Self {
             kind: row.model_type,
-            spread,
+            spread: spread(on_gpu),
+            on_cpu: !on_gpu,
             family,
         })
     }
@@ -254,14 +275,27 @@ impl Model {
 
     pub fn transcribe(&self, samples: &[f32], options: &Options) -> String {
         let options = self.resolved(options);
-        let _team = crate::cpu::enter(self.spread);
-        self.family.transcribe(samples, &options)
+        self.in_turn(&options, || self.family.transcribe(samples, &options))
     }
 
     pub fn segments(&self, samples: &[f32], options: &Options) -> Vec<Segment> {
         let options = self.resolved(options);
+        self.in_turn(&options, || self.family.segments(samples, &options))
+    }
+
+    /// `call` on the model's team, after the CPU calls that came before. A
+    /// call that is cancelled while it waits gives nothing.
+    fn in_turn<T: Default>(&self, options: &Options, call: impl FnOnce() -> T) -> T {
+        let _turn = if self.on_cpu {
+            let Some(turn) = turn::take(self.spread, || options.cancelled()) else {
+                return T::default();
+            };
+            Some(turn)
+        } else {
+            None
+        };
         let _team = crate::cpu::enter(self.spread);
-        self.family.segments(samples, &options)
+        call()
     }
 
     /// `options` with its language as the family's list spells it (trimmed,
@@ -339,29 +373,58 @@ pub fn release_caches() {
 
 /// One segment per window of at most `max` samples that gives text. A
 /// cancelled call stops before the next window and gives no segments, as
-/// Parakeet does.
+/// Parakeet does. Two windows can run at a time (`turn::parts`).
 fn windowed(
     samples: &[f32],
     max: usize,
     options: &Options,
-    mut text_of: impl FnMut(&[f32]) -> String,
+    text_of: impl Fn(&[f32]) -> String + Sync,
 ) -> Vec<Segment> {
-    let seconds = |samples: usize| samples as f32 / crate::SAMPLE_RATE as f32;
-    let mut segments = Vec::new();
-    for window in crate::audio::windows(samples, max) {
-        if options.cancelled() {
-            break;
-        }
-        let text = text_of(window);
-        let start = crate::audio::offset(samples, window);
-        if !text.is_empty() {
-            segments.push(Segment {
+    windows_of(samples, max, options, true, text_of)
+}
+
+/// `windowed`; without `together`, a window starts after the one before it.
+fn windows_of(
+    samples: &[f32],
+    max: usize,
+    options: &Options,
+    together: bool,
+    text_of: impl Fn(&[f32]) -> String + Sync,
+) -> Vec<Segment> {
+    let windows: Vec<_> = crate::audio::windows(samples, max)
+        .into_iter()
+        .map(|window| {
+            let start = crate::audio::offset(samples, window);
+            (start, start + window.len())
+        })
+        .collect();
+    segments_of(samples, &windows, options, together, text_of)
+}
+
+/// `windows_of` for windows that the caller cut: the first sample of each, and
+/// the sample after its last.
+fn segments_of(
+    samples: &[f32],
+    windows: &[(usize, usize)],
+    options: &Options,
+    together: bool,
+    text_of: impl Fn(&[f32]) -> String + Sync,
+) -> Vec<Segment> {
+    let seconds = |samples: usize| (samples as f64 / f64::from(crate::SAMPLE_RATE)) as f32;
+    let mut segments = turn::parts(
+        windows.len(),
+        together,
+        || options.cancelled(),
+        |index| {
+            let (start, end) = windows[index];
+            Segment {
                 start: seconds(start),
-                end: seconds(start + window.len()),
-                text,
-            });
-        }
-    }
+                end: seconds(end),
+                text: text_of(&samples[start..end]),
+            }
+        },
+    );
+    segments.retain(|segment| !segment.text.is_empty());
     if options.cancelled() {
         segments.clear();
     }
@@ -378,13 +441,28 @@ fn speech_windows(
     samples: &[f32],
     max: usize,
     options: &Options,
-    mut text_of: impl FnMut(&[f32]) -> String,
+    text_of: impl Fn(&[f32]) -> String + Sync,
 ) -> Vec<Segment> {
-    windowed(samples, max, options, |window| {
-        if window.len() < MIN_SPEECH_SAMPLES || crate::audio::is_silent(window) {
-            String::new()
-        } else {
+    speech_windows_of(samples, max, options, true, text_of)
+}
+
+/// `windows_of`, without the windows that hold no speech.
+fn speech_windows_of(
+    samples: &[f32],
+    max: usize,
+    options: &Options,
+    together: bool,
+    text_of: impl Fn(&[f32]) -> String + Sync,
+) -> Vec<Segment> {
+    windows_of(samples, max, options, together, |window| {
+        if has_speech(window) {
             text_of(window)
+        } else {
+            String::new()
         }
     })
+}
+
+fn has_speech(window: &[f32]) -> bool {
+    window.len() >= MIN_SPEECH_SAMPLES && !crate::audio::is_silent(window)
 }

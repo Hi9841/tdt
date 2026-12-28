@@ -9,16 +9,16 @@ use crate::cpu::activation;
 use crate::cpu::buf::Buf;
 use crate::cpu::fgemm;
 use crate::cpu::gemm::{Dense, Precision};
-use crate::cpu::kernels::{
-    quantize_group_into, quantize_row_into, QuantRef, QuantSpec, Quantized, Ternary,
-};
+use crate::cpu::int8::Int8;
+use crate::cpu::kernels::{QuantRef, QuantSlab, QuantSpec, Quantized, Ternary};
 use crate::cpu::store::Store;
 use crate::cpu::team;
 use crate::cpu::tensors::Tensors;
 use crate::layers::{conv_columns, folded_batch_norm, relu, scale_all, softmax_rows, Norm, Rotary};
+use crate::models::files::Files;
+use crate::models::on_cpu::OnCpu;
 use crate::Cancel;
 use parking_lot::{Mutex, RwLock};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 
 thread_local! {
@@ -417,10 +417,18 @@ impl Config {
         }
     }
 
-    /// Whether the GPU encoder runs this shape: full attention, a centered
-    /// conv with batch norm, and no speaker kernel.
+    /// Whether the encoder of the active GPU backend runs this shape.
     #[cfg(feature = "gpu")]
     fn gpu_shape(&self) -> bool {
+        match crate::gpu::is_cuda_active() {
+            true => self.cuda_shape(),
+            false => self.basic_shape(),
+        }
+    }
+
+    /// Full attention, a centered conv with batch norm, and no speaker kernel.
+    #[cfg(feature = "gpu")]
+    fn basic_shape(&self) -> bool {
         self.attention == Attention::Full
             && self.position == Position::Relative
             && self.norm_eps == 1e-5
@@ -429,6 +437,26 @@ impl Config {
             && !self.out_norm
             && self.conv_context.0 == self.conv_context.1
             && self.conv_norm == ConvNormKind::Batch
+            && !self.speaker_kernel
+    }
+
+    /// CUDA also handles cache-aware chunked attention, causal conv padding,
+    /// and LayerNorm conv blocks (Nemotron streaming).
+    #[cfg(feature = "gpu")]
+    fn cuda_shape(&self) -> bool {
+        let attn_ok = match self.attention {
+            Attention::Full => true,
+            Attention::Chunked { chunk, .. } => chunk > 0,
+            Attention::Band { .. } => false,
+        };
+        attn_ok
+            && self.position == Position::Relative
+            && self.norm_eps == 1e-5
+            && self.ff_residual == (1.0, 0.5)
+            && self.conv_residual == (1.0, 1.0)
+            && !self.out_norm
+            && self.conv_context.0 + self.conv_context.1 + 1 == self.conv_kernel
+            && matches!(self.conv_norm, ConvNormKind::Batch | ConvNormKind::Layer)
             && !self.speaker_kernel
     }
 }
@@ -471,68 +499,6 @@ impl Linear {
         match self {
             Self::Ternary(layer) => layer.forward_quantized(q, frames),
             Self::Dense(layer) => layer.forward_quantized(q, frames),
-        }
-    }
-
-    fn unit_rows(&self) -> Option<usize> {
-        match self {
-            Self::Ternary(layer) => Some(layer.unit_rows()),
-            Self::Dense(layer) => layer.as_int8().map(|(i8, _)| i8.unit_rows()),
-        }
-    }
-
-    fn units(&self) -> Option<usize> {
-        match self {
-            Self::Ternary(layer) => Some(layer.units()),
-            Self::Dense(layer) => layer.as_int8().map(|(i8, _)| i8.units()),
-        }
-    }
-
-    /// # Safety
-    /// Caller must uphold `Ternary::forward_q_units_tiled` / `Int8::forward_q_units_tiled`.
-    #[allow(clippy::too_many_arguments)]
-    unsafe fn forward_q_units_tiled(
-        &self,
-        q: QuantRef<'_>,
-        units: std::ops::Range<usize>,
-        frames: std::ops::Range<usize>,
-        out: *mut f32,
-        out_stride: usize,
-        frame_base: usize,
-        col_base: usize,
-    ) {
-        match self {
-            Self::Ternary(layer) => {
-                layer
-                    .forward_q_units_tiled(q, units, frames, out, out_stride, frame_base, col_base);
-            }
-            Self::Dense(layer) => {
-                let (i8, bias) = layer.as_int8().expect("checked int8 persistent linear");
-                i8.forward_q_units_tiled(
-                    q, units, frames, bias, out, out_stride, frame_base, col_base,
-                );
-            }
-        }
-    }
-
-    /// # Safety
-    /// Caller must uphold `Ternary::forward_q_units_residual_weighted` / `Int8::forward_q_units_residual_weighted`.
-    unsafe fn forward_q_units_residual_weighted(
-        &self,
-        q: QuantRef<'_>,
-        units: std::ops::Range<usize>,
-        scales: (f32, f32),
-        x: *mut f32,
-        x_stride: usize,
-    ) {
-        match self {
-            Self::Ternary(layer) => {
-                layer.forward_q_units_residual_weighted(q, units, scales, x, x_stride);
-            }
-            Self::Dense(layer) => {
-                let (i8, bias) = layer.as_int8().expect("checked int8 persistent linear");
-                i8.forward_q_units_residual_weighted(q, units, bias, scales, x, x_stride);
-            }
         }
     }
 }
@@ -762,6 +728,32 @@ struct Subsampling {
     dw2: (Vec<f32>, Vec<f32>),
     pw2: Dense,
     linear: Dense,
+}
+
+#[cfg(test)]
+#[cfg(all(
+    feature = "gpu",
+    target_pointer_width = "64",
+    any(windows, unix),
+    not(target_vendor = "apple")
+))]
+pub(crate) fn reference_subsampling(u: &crate::gpu::encoder::SubsamplingUpload, x: &[f32]) -> Buf {
+    let [pw1, pw2, linear] = u
+        .dense
+        .each_ref()
+        .map(|(w, b)| Dense::new(w.clone(), Some(b.clone()), b.len(), w.len() / b.len()).unwrap());
+    Subsampling {
+        channels: u.conv[0].1.len(),
+        pad: u.pad,
+        conv0: u.conv[0].clone(),
+        dw1: u.conv[1].clone(),
+        dw2: u.conv[2].clone(),
+        pw1,
+        pw2,
+        linear,
+    }
+    .forward(x, x.len() / u.mels, u.mels)
+    .0
 }
 
 impl Subsampling {
@@ -1024,7 +1016,7 @@ fn tap_major((weight, bias): (Vec<f32>, Vec<f32>), ch: usize) -> (Vec<f32>, Vec<
     )
 }
 
-fn out_len(n: usize, pad: usize) -> usize {
+pub(crate) fn out_len(n: usize, pad: usize) -> usize {
     let padded = n.saturating_add(pad);
     if padded < 2 {
         0
@@ -1616,6 +1608,535 @@ multiversion! {
     }
 }
 
+/// Frames of one tile of the persistent encoder.
+const STRIP: usize = 96;
+/// The most output columns of one unit of a product that a tile holds.
+const MAX_UNIT: usize = 32;
+/// The most values of one scale group that a tile holds.
+const MAX_GROUP: usize = 128;
+
+/// The kernel of a projection that the persistent encoder runs.
+#[derive(Clone, Copy)]
+enum QKernel<'a> {
+    Ternary(&'a Ternary),
+    Int8(&'a Int8, Option<&'a [f32]>),
+    Float(&'a Dense),
+}
+
+/// The form of a product's input: f32 for float weights.
+#[derive(Clone, Copy)]
+enum Form {
+    Quant(QuantSpec),
+    Float,
+}
+
+impl Form {
+    /// The scale group, 1 for floats.
+    fn group(self) -> usize {
+        match self {
+            Self::Quant(spec) => spec.group,
+            Self::Float => 1,
+        }
+    }
+}
+
+/// The input rows of a product.
+#[derive(Clone, Copy)]
+enum Input<'a> {
+    Quant(QuantRef<'a>),
+    Float(&'a [f32]),
+}
+
+/// A projection as the persistent encoder runs it: the kernel, the form of
+/// the input that it takes, the output columns of one unit, and
+/// the count of units.
+#[derive(Clone, Copy)]
+struct QLayer<'a> {
+    kernel: QKernel<'a>,
+    form: Form,
+    unit: usize,
+    units: usize,
+}
+
+impl<'a> QLayer<'a> {
+    /// `None` for float weights, and for a unit wider than a tile.
+    fn of(linear: &'a Linear) -> Option<Self> {
+        let spec = linear.quant_spec()?;
+        let (kernel, unit, units) = match linear {
+            Linear::Ternary(layer) => (QKernel::Ternary(layer), layer.unit_rows(), layer.units()),
+            Linear::Dense(layer) => {
+                let (int8, bias) = layer.as_int8()?;
+                (QKernel::Int8(int8, bias), int8.unit_rows(), int8.units())
+            }
+        };
+        (unit <= MAX_UNIT).then_some(Self {
+            kernel,
+            form: Form::Quant(spec),
+            unit,
+            units,
+        })
+    }
+
+    /// `of`, or a float layer: a GGUF file keeps the pointwise convolutions as
+    /// f16, and Parakeet Unified ran one product at a time for them.
+    fn of_any(linear: &'a Linear) -> Option<Self> {
+        const UNIT: usize = 32;
+        if let Some(layer) = Self::of(linear) {
+            return Some(layer);
+        }
+        let Linear::Dense(layer) = linear else {
+            return None;
+        };
+        let fits = layer.supports_persistent_cpu()
+            && layer.quant_spec().is_none()
+            && layer.as_int8().is_none()
+            && layer.out_features.is_multiple_of(UNIT);
+        fits.then_some(Self {
+            kernel: QKernel::Float(layer),
+            form: Form::Float,
+            unit: UNIT,
+            units: layer.out_features / UNIT,
+        })
+    }
+
+    fn cut_rows(&self) -> usize {
+        match self.kernel {
+            QKernel::Ternary(_) => Ternary::CUT_ROWS,
+            QKernel::Int8(..) | QKernel::Float(_) => Int8::CUT_ROWS,
+        }
+    }
+
+    /// The product of `units` for `frames` into `out`, whose first value is
+    /// frame `frames.start` and column `col_base`.
+    ///
+    /// # Safety
+    /// As for `Ternary::forward_q_units_tiled` and `Int8::forward_q_units_tiled`.
+    unsafe fn tiled(
+        &self,
+        input: Input<'_>,
+        units: std::ops::Range<usize>,
+        frames: std::ops::Range<usize>,
+        out: *mut f32,
+        out_stride: usize,
+        col_base: usize,
+    ) {
+        let first = frames.start;
+        match (self.kernel, input) {
+            (QKernel::Ternary(layer), Input::Quant(q)) => {
+                layer.forward_q_units_tiled(q, units, frames, out, out_stride, first, col_base);
+            }
+            (QKernel::Int8(layer, bias), Input::Quant(q)) => {
+                layer.forward_q_units_tiled(
+                    q, units, frames, bias, out, out_stride, first, col_base,
+                );
+            }
+            (QKernel::Float(layer), Input::Float(x)) => {
+                let cols = units.start * self.unit..units.end * self.unit;
+                assert!(cols.start == col_base && cols.len() == out_stride);
+                let x = &x[first * layer.in_features..frames.end * layer.in_features];
+                layer.forward_cols_panel_into(x, frames.len(), cols, out);
+            }
+            _ => unreachable!("the input has the form of the layer"),
+        }
+    }
+
+    /// `x = weights.0 * x + weights.1 * product` for the columns of `units`.
+    ///
+    /// # Safety
+    /// As for the `forward_q_units_residual_weighted` of the two kernels.
+    unsafe fn add_to(
+        &self,
+        input: Input<'_>,
+        units: std::ops::Range<usize>,
+        frames: std::ops::Range<usize>,
+        weights: (f32, f32),
+        x: *mut f32,
+        x_stride: usize,
+    ) {
+        match (self.kernel, input) {
+            (QKernel::Ternary(layer), Input::Quant(q)) => {
+                layer.forward_q_units_residual_weighted(q, units, frames, weights, x, x_stride);
+            }
+            (QKernel::Int8(layer, bias), Input::Quant(q)) => {
+                layer.forward_q_units_residual_weighted(
+                    q, units, frames, bias, weights, x, x_stride,
+                );
+            }
+            (QKernel::Float(layer), Input::Float(input)) => {
+                layer.add_cols_weighted(input, self.unit, units, frames, weights, x, x_stride);
+            }
+            _ => unreachable!("the input has the form of the layer"),
+        }
+    }
+}
+
+/// One block as the persistent encoder runs it.
+struct QBlock<'a> {
+    ff1: (QLayer<'a>, QLayer<'a>),
+    qkv: QLayer<'a>,
+    o: QLayer<'a>,
+    pw1: QLayer<'a>,
+    pw2: QLayer<'a>,
+    ff2: (QLayer<'a>, QLayer<'a>),
+    rel_k: &'a Linear,
+    rel_cache: &'a RelCache,
+    bias_u: &'a [f32],
+    bias_v: &'a [f32],
+}
+
+impl<'a> QBlock<'a> {
+    /// `None` for a block with rotary positions or a float layer outside the
+    /// convolution, or when a
+    /// shape does not divide into the tiles of the persistent encoder.
+    fn of(block: &'a Block, c: &Config) -> Option<Self> {
+        let Positions::Relative {
+            rel_k,
+            rel_cache,
+            bias_u,
+            bias_v,
+        } = &block.positions
+        else {
+            return None;
+        };
+        let q = Self {
+            ff1: (QLayer::of(&block.ff1.0)?, QLayer::of(&block.ff1.1)?),
+            qkv: QLayer::of(&block.qkv)?,
+            o: QLayer::of(&block.o)?,
+            pw1: QLayer::of_any(&block.pw1)?,
+            pw2: QLayer::of_any(&block.pw2)?,
+            ff2: (QLayer::of(&block.ff2.0)?, QLayer::of(&block.ff2.1)?),
+            rel_k,
+            rel_cache,
+            bias_u,
+            bias_v,
+        };
+        let hd = c.hidden / c.heads;
+        // A feed-forward tile is one scale group of `down`, in whole units of `up`.
+        let tiles = |(up, down): &(QLayer, QLayer)| {
+            let group = down.form.group();
+            group <= MAX_GROUP && c.ff.is_multiple_of(group) && group.is_multiple_of(up.unit)
+        };
+        let fits = tiles(&q.ff1)
+            && tiles(&q.ff2)
+            && hd.is_multiple_of(q.qkv.unit)
+            && c.hidden.is_multiple_of(q.qkv.unit)
+            && hd.is_multiple_of(q.o.form.group())
+            && c.hidden.is_multiple_of(q.pw1.unit);
+        fits.then_some(q)
+    }
+}
+
+/// What follows the output norm of a block.
+#[derive(Clone, Copy)]
+enum After<'a> {
+    /// The next block: its first norm, and the form of the input of its
+    /// first product.
+    Block(&'a Norm, Form),
+    /// The end of the encoder, with its output norm when the model has one.
+    Encoder(Option<&'a Norm>),
+}
+
+/// What the phases of one persistent encoder run share. Between two barriers
+/// every participant runs the same phase; a phase writes ranges that its
+/// tasks own (the rows of `Worker::range`, or the pieces of `team::Shares`)
+/// and reads what earlier phases wrote.
+struct Run<'a> {
+    c: &'a Config,
+    t: usize,
+    /// The residual stream, `[t][d]`.
+    x: team::SendPtr<f32>,
+    /// Q as `[head][frame][hd]` for the attention, then the gated input of
+    /// the convolution as `[frame][d]`.
+    q_or_gated: team::SendPtr<f32>,
+    /// K as `[head][frame][hd]`, then V transposed as `[head][hd][frame]`.
+    keys: team::SendPtr<f32>,
+    /// The input of the next product, `[t][d]`, for float weights.
+    f_d: team::SendPtr<f32>,
+    /// The quantized input of the next product: `d` values a row, or `ff`.
+    q_d: QuantSlab<'a>,
+    q_ff: QuantSlab<'a>,
+}
+
+/// The phases. Safety of each: call it from every participant of one
+/// `team::persistent_run`, between the same two barriers, with the buffers
+/// of `Run` alive.
+impl<'a> Run<'a> {
+    /// The columns from `at` on of input row `r` of the next product.
+    #[inline(always)]
+    unsafe fn put(&self, form: Form, values: &[f32], r: usize, at: usize) {
+        let d = self.c.hidden;
+        match form {
+            Form::Quant(spec) => self.q_d.put(spec, values, r, d, at),
+            Form::Float => self
+                .f_d
+                .slice_mut(r * d + at, values.len())
+                .copy_from_slice(values),
+        }
+    }
+
+    /// The input that the phase before wrote with `put`.
+    unsafe fn input(&self, form: Form) -> Input<'a> {
+        let (t, d) = (self.t, self.c.hidden);
+        match form {
+            Form::Quant(spec) => Input::Quant(self.q_d.view(t, d, spec.group)),
+            Form::Float => Input::Float(self.f_d.slice(0, t * d)),
+        }
+    }
+
+    /// The input of the next product gets the rows of `x` after `norm`.
+    unsafe fn norm_quant(&self, w: &team::Worker<'_>, norm: &Norm, form: Form, row: &mut [f32]) {
+        let d = self.c.hidden;
+        for r in w.range(self.t) {
+            norm.apply_row(self.x.slice(r * d, d), row);
+            self.put(form, row, r, 0);
+        }
+    }
+
+    /// `q_ff` gets `silu(up(q_d))`, quantized for `down`: one scale group of
+    /// `down` at a time, in strips of frames.
+    unsafe fn silu_quant(
+        &self,
+        shares: team::Shares<'_>,
+        (up, down): (QLayer<'_>, QLayer<'_>),
+        tile: &mut [f32],
+    ) {
+        let (t, ff) = (self.t, self.c.ff);
+        let q_in = self.input(up.form);
+        let Form::Quant(down) = down.form else {
+            unreachable!("`QBlock::of` takes no float feed-forward");
+        };
+        let group = down.group;
+        let ff_groups = ff / group;
+        let units = group / up.unit;
+        for (g, cut) in shares.pieces(ff_groups, t, up.cut_rows()) {
+            let first = g * units;
+            for f0 in cut.clone().step_by(STRIP) {
+                let frames = f0..(f0 + STRIP).min(cut.end);
+                up.tiled(
+                    q_in,
+                    first..first + units,
+                    frames.clone(),
+                    tile.as_mut_ptr(),
+                    group,
+                    first * up.unit,
+                );
+                for (frame, row) in frames.zip(tile.chunks_exact_mut(group)) {
+                    activation::silu(row);
+                    self.q_ff.put_group(down, row, frame, ff_groups, g);
+                }
+            }
+        }
+    }
+
+    /// `x = weights.0 * x + weights.1 * layer(q)`, a unit of output columns
+    /// at a time.
+    unsafe fn add_product(
+        &self,
+        shares: team::Shares<'_>,
+        layer: QLayer<'_>,
+        q: Input<'_>,
+        weights: (f32, f32),
+    ) {
+        for (unit, frames) in shares.pieces(layer.units, self.t, layer.cut_rows()) {
+            layer.add_to(
+                q,
+                unit..unit + 1,
+                frames,
+                weights,
+                self.x.as_mut_ptr(),
+                self.c.hidden,
+            );
+        }
+    }
+
+    /// Q and K of `qkv(q_d)` by head, and V by head with its frames along a
+    /// row, so the attention reads each without a copy.
+    unsafe fn qkv_by_head(&self, shares: team::Shares<'_>, qkv: QLayer<'_>, tile: &mut [f32]) {
+        let (t, d) = (self.t, self.c.hidden);
+        let hd = d / self.c.heads;
+        let q_in = self.input(qkv.form);
+        let unit = qkv.unit;
+        let units = d / unit;
+        for u in shares.tasks(3 * units) {
+            let col = (u % units) * unit;
+            let (h, e) = (col / hd, col % hd);
+            let part = u / units;
+            if part < 2 {
+                let out = if part == 0 {
+                    self.q_or_gated
+                } else {
+                    self.keys
+                };
+                let at = out.as_mut_ptr().add(h * t * hd + e);
+                qkv.tiled(q_in, u..u + 1, 0..t, at, hd, u * unit);
+                continue;
+            }
+            let v_head = t * d + h * hd * t;
+            for f0 in (0..t).step_by(STRIP) {
+                let frames = f0..(f0 + STRIP).min(t);
+                let len = frames.len();
+                qkv.tiled(q_in, u..u + 1, frames, tile.as_mut_ptr(), unit, u * unit);
+                for column in 0..unit {
+                    let dst = self.keys.slice_mut(v_head + (e + column) * t + f0, len);
+                    for (local, slot) in dst.iter_mut().enumerate() {
+                        *slot = tile[local * unit + column];
+                    }
+                }
+            }
+        }
+    }
+
+    /// `q_d` gets the relative-position attention of each head, quantized
+    /// for `o`: `ATTENTION_ROWS` queries of one head at a time.
+    unsafe fn attention_quant(
+        &self,
+        shares: team::Shares<'_>,
+        q: &QBlock<'_>,
+        positions: &RelRows,
+    ) {
+        let c = self.c;
+        let (t, d, heads) = (self.t, c.hidden, c.heads);
+        let hd = d / heads;
+        let scale = 1.0 / (hd as f32).sqrt();
+        let chunk = ATTENTION_ROWS.min(t);
+        let chunks = t.div_ceil(chunk);
+        SCRATCH.with(|scratch| {
+            let mut scratch = scratch.borrow_mut();
+            for task in shares.tasks(heads * chunks) {
+                let (h, first) = (task / chunks, (task % chunks) * chunk);
+                let rows = first..(first + chunk).min(t);
+                let m = rows.len();
+                let q_head = self.q_or_gated.slice(h * t * hd, t * hd);
+                let k_head = self.keys.slice(h * t * hd, t * hd);
+                let v_t_head = self.keys.slice(t * d + h * hd * t, hd * t);
+                let width = t + m - 1;
+                let band_first = positions.first(t) + t - rows.end;
+                let band = &positions.head(h, hd)[band_first * hd..][..width * hd];
+                let (bias_u, bias_v) = (&q.bias_u[h * hd..][..hd], &q.bias_v[h * hd..][..hd]);
+                let need = m * (3 * hd + t + width);
+                if scratch.len() < need {
+                    scratch.resize(need, 0.0);
+                }
+                let (qu, rest) = scratch.split_at_mut(m * hd);
+                let (qv, rest) = rest.split_at_mut(m * hd);
+                let (scores, rest) = rest.split_at_mut(m * t);
+                let (shifted, rest) = rest.split_at_mut(m * width);
+                let head_out = &mut rest[..m * hd];
+                for ((u_row, v_row), i) in qu
+                    .chunks_exact_mut(hd)
+                    .zip(qv.chunks_exact_mut(hd))
+                    .zip(rows.clone())
+                {
+                    add_bias_uv(&q_head[i * hd..][..hd], bias_u, bias_v, u_row, v_row);
+                }
+                fgemm::matmul_into(qu, m, hd, k_head, t, scores);
+                fgemm::matmul_into(qv, m, hd, band, width, shifted);
+                for (row, i) in scores.chunks_exact_mut(t).zip(rows.clone()) {
+                    let local = i - rows.start;
+                    let position = &shifted[local * width + (rows.end - 1 - i)..][..t];
+                    add_pos_scale(row, position, scale);
+                    let keys = c.attention.keys(i, t);
+                    row[..keys.start].fill(f32::NEG_INFINITY);
+                    row[keys.end..].fill(f32::NEG_INFINITY);
+                }
+                softmax_rows(scores, t, |_| t);
+                fgemm::matmul_into(scores, m, t, v_t_head, hd, head_out);
+                for (part, i) in head_out.chunks_exact(hd).zip(rows) {
+                    self.put(q.o.form, part, i, h * hd);
+                }
+            }
+        });
+    }
+
+    /// `q_or_gated` gets the gated input of the convolution: the first half
+    /// of `pw1(q_d)` times the sigmoid of the second.
+    unsafe fn glu(
+        &self,
+        shares: team::Shares<'_>,
+        pw1: QLayer<'_>,
+        (a, b): (&mut [f32], &mut [f32]),
+    ) {
+        let (t, d) = (self.t, self.c.hidden);
+        let q_in = self.input(pw1.form);
+        let unit = pw1.unit;
+        let units = d / unit;
+        for (u, cut) in shares.pieces(units, t, pw1.cut_rows()) {
+            for f0 in cut.clone().step_by(STRIP) {
+                let frames = f0..(f0 + STRIP).min(cut.end);
+                let n = frames.len() * unit;
+                pw1.tiled(
+                    q_in,
+                    u..u + 1,
+                    frames.clone(),
+                    a.as_mut_ptr(),
+                    unit,
+                    u * unit,
+                );
+                let second = units + u;
+                pw1.tiled(
+                    q_in,
+                    second..second + 1,
+                    frames.clone(),
+                    b.as_mut_ptr(),
+                    unit,
+                    second * unit,
+                );
+                activation::sigmoid(&mut b[..n]);
+                mul_slice(&mut b[..n], &a[..n]);
+                for (frame, gated) in frames.zip(b[..n].chunks_exact(unit)) {
+                    self.q_or_gated
+                        .slice_mut(frame * d + u * unit, unit)
+                        .copy_from_slice(gated);
+                }
+            }
+        }
+    }
+
+    /// `q_d` gets the depthwise convolution over time of the gated rows with
+    /// its norm and SiLU, quantized for `pw2`.
+    unsafe fn conv_quant(&self, w: &team::Worker<'_>, block: &Block, pw2: Form, row: &mut [f32]) {
+        let (t, d) = (self.t, self.c.hidden);
+        let gated = self.q_or_gated.slice(0, t * d);
+        for r in w.range(t) {
+            row.fill(0.0);
+            time_conv_row(
+                block,
+                gated,
+                (t, self.c.conv_kernel, self.c.conv_context.0),
+                r,
+                row,
+            );
+            activation::silu(row);
+            self.put(pw2, row, r, 0);
+        }
+    }
+
+    /// `x` gets its rows after `norm`. Before another block, the same pass
+    /// gives `q_d` the input of that block's first product.
+    unsafe fn norm_out(
+        &self,
+        w: &team::Worker<'_>,
+        norm: &Norm,
+        after: After<'_>,
+        (row, row2): (&mut [f32], &mut [f32]),
+    ) {
+        let d = self.c.hidden;
+        for r in w.range(self.t) {
+            let xr = self.x.slice_mut(r * d, d);
+            norm.apply_row(xr, row);
+            match after {
+                After::Block(norm_ff1, form) => {
+                    xr.copy_from_slice(row);
+                    norm_ff1.apply_row(row, row2);
+                    self.put(form, row2, r, 0);
+                }
+                After::Encoder(Some(out_norm)) => out_norm.apply_row(row, xr),
+                After::Encoder(None) => xr.copy_from_slice(row),
+            }
+        }
+    }
+}
+
 enum Positions {
     Relative {
         rel_k: Linear,
@@ -1900,8 +2421,7 @@ fn relative_positions(t: usize, d: usize) -> Vec<f32> {
     table
 }
 
-pub struct Parakeet {
-    pub config: Config,
+struct CpuParakeet {
     subsampling: Subsampler,
     blocks: Vec<Block>,
     head: Head,
@@ -1911,6 +2431,11 @@ pub struct Parakeet {
     prompt: Option<Prompt>,
     /// LASR's norm after the last block.
     out_norm: Option<Norm>,
+}
+
+pub struct Parakeet {
+    pub config: Config,
+    cpu: OnCpu<CpuParakeet>,
     /// The conformer, when this model was loaded on the GPU.
     #[cfg(feature = "gpu")]
     gpu_encoder: Option<crate::gpu::encoder::Encoder>,
@@ -1995,9 +2520,8 @@ enum Head {
     Encoder,
 }
 
-impl Parakeet {
-    pub fn load(t: &Tensors, config: Config) -> Result<Self, String> {
-        let c = &config;
+impl CpuParakeet {
+    fn load(t: &Tensors, c: &Config) -> Result<Self, String> {
         let blocks = team::map(c.layers, |index| Block::load(t, c, index))
             .into_iter()
             .collect::<Result<Vec<_>, _>>()?;
@@ -2008,28 +2532,13 @@ impl Parakeet {
             }
             HeadKind::Encoder => Head::Encoder,
         };
-        #[cfg(feature = "gpu")]
-        let gpu_encoder = if t.device() == crate::Device::Gpu && !c.gpu_shape() {
-            crate::gpu::log_fallback(
-                "this encoder shape (masked attention, a causal conv, a layer-norm conv) runs on the CPU",
-            );
-            None
-        } else if t.device() == crate::Device::Gpu {
-            match gpu_encoder(&blocks, c) {
-                Ok(encoder) => Some(encoder),
-                Err(error) => {
-                    crate::gpu::log_fallback(&error);
-                    None
-                }
-            }
-        } else {
-            None
-        };
+        let subsampling = Subsampler::load(t, c)?;
+        let vad = VadHead::load(t, c)?;
         Ok(Self {
-            subsampling: Subsampler::load(t, c)?,
+            subsampling,
             blocks,
             head,
-            vad: VadHead::load(t, c)?,
+            vad,
             speaker_kernel: SpeakerKernel::load(t, c)?,
             prompt: Prompt::load(t, c)?,
             out_norm: match c.out_norm {
@@ -2039,9 +2548,318 @@ impl Parakeet {
                 ),
                 false => None,
             },
+        })
+    }
+}
+
+/// The subsampler's weights for the GPU, `None` for int8 ones, which the CPU
+/// runs.
+#[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+fn subsampling_upload(
+    t: &Tensors,
+    c: &Config,
+) -> Result<Option<crate::gpu::encoder::SubsamplingUpload>, String> {
+    let name = |part: &str| format!("{}encoder.subsampling.{part}", c.prefix);
+    let products = ["layers.3", "layers.6", "linear"].map(name);
+    let weight = |name: &String| t.precision_of(&format!("{name}.weight"));
+    if products.iter().any(|name| weight(name) == Precision::Int8) {
+        return Ok(None);
+    }
+    let ch = c.sub_channels;
+    let pad = if c.causal_subsampling { 2 } else { 1 };
+    let bins = out_len(out_len(out_len(c.mels, pad), pad), pad);
+    // By tap, then channel.
+    let conv = |index: usize| -> Result<(Vec<f32>, Vec<f32>), String> {
+        let name = name(&format!("layers.{index}"));
+        let w = t.f32_len(&format!("{name}.weight"), ch * 9)?;
+        let b = t.f32_len(&format!("{name}.bias"), ch)?;
+        Ok(((0..9 * ch).map(|i| w[(i % ch) * 9 + i / ch]).collect(), b))
+    };
+    // The values that `Dense` has at this precision, as f32.
+    let product = |i: usize, out: usize, inp: usize| -> Result<(Vec<f32>, Vec<f32>), String> {
+        let (weight, bias) = (
+            format!("{}.weight", products[i]),
+            format!("{}.bias", products[i]),
+        );
+        let len = out * inp;
+        let weights = match t.precision_of(&weight) {
+            Precision::Q8_0 if inp.is_multiple_of(32) => t.q8_0(&weight, len)?.to_f32(),
+            Precision::F16 => t
+                .f16_bits(&weight, len)?
+                .into_iter()
+                .map(crate::cpu::tensors::f16_to_f32)
+                .collect(),
+            _ => t.f32_len(&weight, len)?,
+        };
+        let bias = match t.has(&bias) {
+            true => t.f32_len(&bias, out)?,
+            false => vec![0.0; out],
+        };
+        Ok((weights, bias))
+    };
+    Ok(Some(crate::gpu::encoder::SubsamplingUpload {
+        pad,
+        mels: c.mels,
+        conv: [conv(0)?, conv(2)?, conv(5)?],
+        dense: [
+            product(0, ch, ch)?,
+            product(1, ch, ch)?,
+            product(2, c.hidden, ch * bins)?,
+        ],
+    }))
+}
+
+/// The subsampler and the greedy decoder of a model, for its encoder on the GPU.
+#[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+fn resident_upload(t: &Tensors, c: &Config) -> Result<Resident, String> {
+    let subsampling = match c.subsampler {
+        SubsamplerKind::Conv2d => subsampling_upload(t, c)?,
+        _ => None,
+    };
+    let decodes = matches!(c.head, HeadKind::Transducer | HeadKind::Rnnt) && c.prompt.is_none();
+    let decoder = decodes.then(|| crate::models::parts::transducer::tdt_upload(t, c));
+    Ok((subsampling, decoder.transpose()?))
+}
+
+#[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+type Resident = (
+    Option<crate::gpu::encoder::SubsamplingUpload>,
+    Option<crate::gpu::encoder::TdtUpload>,
+);
+
+#[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+fn attach_resident(
+    encoder: &mut crate::gpu::encoder::Encoder,
+    (subsampling, decoder): Resident,
+) -> Result<(), String> {
+    if let Some(subsampling) = subsampling {
+        encoder.attach_subsampling(subsampling)?;
+    }
+    if let Some(decoder) = decoder {
+        encoder.attach_tdt(decoder)?;
+    }
+    Ok(())
+}
+
+/// Reads a transducer straight from the file to the GPU, with no copy for the
+/// CPU: the encoder, its subsampler, and the greedy decoder. `None` for a model
+/// that `Parakeet::load` puts there instead, after its CPU weights.
+#[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+fn load_on_gpu(t: &Tensors, c: &Config) -> Result<Option<crate::gpu::encoder::Encoder>, String> {
+    use crate::gpu::encoder::{Encoder, LayerUpload};
+    use crate::gpu::host::{upload_all, HostMat};
+
+    let ternary = format!("{}encoder.layers.0.feed_forward1.linear1.qweight", c.prefix);
+    let resident = c.gpu_shape()
+        && c.subsampler == SubsamplerKind::Conv2d
+        && matches!(c.head, HeadKind::Transducer | HeadKind::Rnnt)
+        && c.group == 0
+        && c.prompt.is_none()
+        // Int8 products of the subsampler run on the CPU.
+        && t.precision_of(&format!("{}encoder.subsampling.linear.weight", c.prefix))
+            != Precision::Int8
+        && !t.has(&ternary)
+        // The CPU looks for speech between the subsampler and the encoder.
+        && !t.has("vad_head.proj.weight")
+        && (1..=1024).contains(&c.decoder_hidden)
+        && c.decoder_hidden.is_multiple_of(8)
+        && (1..=4).contains(&c.decoder_layers)
+        && c.durations.len() <= 16
+        && Encoder::has_decoders();
+    if !resident {
+        return Ok(None);
+    }
+
+    let (d, kernel) = (c.hidden, c.conv_kernel);
+    struct Block {
+        norms: [Norm; 5],
+        bias_u: Vec<f32>,
+        bias_v: Vec<f32>,
+        dw_by_tap: Vec<f32>,
+        conv_norm: ConvNorm,
+    }
+    let block = |i: usize| -> Result<Block, String> {
+        let p = format!("{}encoder.layers.{i}", c.prefix);
+        let vector = |name: &str, len: usize| t.f32_len(&format!("{p}.{name}"), len);
+        let norm = |name: &str| -> Result<Norm, String> {
+            Ok(Norm::load(t, &format!("{p}.norm_{name}"), d)?.with_eps(c.norm_eps))
+        };
+        let (weight, bias) = (vector("conv.norm.weight", d)?, vector("conv.norm.bias", d)?);
+        let dw_bias = match t.has(&format!("{p}.conv.depthwise_conv.bias")) {
+            true => vector("conv.depthwise_conv.bias", d)?,
+            false => vec![0.0; d],
+        };
+        let dw = vector("conv.depthwise_conv.weight", d * kernel)?;
+        Ok(Block {
+            norms: [
+                norm("feed_forward1")?,
+                norm("self_att")?,
+                norm("conv")?,
+                norm("feed_forward2")?,
+                norm("out")?,
+            ],
+            bias_u: vector("self_attn.bias_u", d)?,
+            bias_v: vector("self_attn.bias_v", d)?,
+            dw_by_tap: (0..kernel * d)
+                .map(|i| dw[(i % d) * kernel + i / d])
+                .collect(),
+            conv_norm: match c.conv_norm {
+                ConvNormKind::Batch => {
+                    let mean = vector("conv.norm.running_mean", d)?;
+                    let var = vector("conv.norm.running_var", d)?;
+                    let (scale, shift) = folded_batch_norm(&weight, &bias, &mean, &var, &dw_bias);
+                    ConvNorm::Batch { scale, shift }
+                }
+                ConvNormKind::Layer => ConvNorm::Layer {
+                    dw_bias,
+                    weight,
+                    bias,
+                },
+            },
+        })
+    };
+    let blocks = team::map(c.layers, block)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    let mat = |task: usize| {
+        let p = format!("{}encoder.layers.{}", c.prefix, task / 9);
+        let load = |names: &[&str], out: usize, inp: usize| {
+            let names: Vec<String> = names.iter().map(|name| format!("{p}.{name}")).collect();
+            let parts: Vec<_> = names.iter().map(|name| (name.as_str(), out)).collect();
+            HostMat::load(t, &parts, inp)
+        };
+        // The order of `LayerUpload::mats`, and `rel_k` last.
+        match task % 9 {
+            0 => load(&["feed_forward1.linear1"], c.ff, d),
+            1 => load(&["feed_forward1.linear2"], d, c.ff),
+            2 => {
+                let names = ["self_attn.q_proj", "self_attn.k_proj", "self_attn.v_proj"];
+                load(&names, d, d)
+            }
+            3 => load(&["self_attn.o_proj"], d, d),
+            4 => load(&["conv.pointwise_conv1"], 2 * d, d),
+            5 => load(&["conv.pointwise_conv2"], d, d),
+            6 => load(&["feed_forward2.linear1"], c.ff, d),
+            7 => load(&["feed_forward2.linear2"], d, c.ff),
+            _ => load(&["self_attn.relative_k_proj"], d, d),
+        }
+    };
+    // The queue of wgpu takes the uploads of one thread, that of CUDA of many.
+    let beside = crate::gpu::Gpu::get()?.is_cuda();
+    let (mats, resident) = std::thread::scope(|scope| {
+        let thread = beside.then(|| scope.spawn(|| resident_upload(t, c)));
+        let mats = upload_all(c.layers * 9, mat);
+        let resident = match thread.map(|thread| thread.join()) {
+            Some(read) => read.unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
+            None => resident_upload(t, c),
+        };
+        Ok::<_, String>((mats?, resident?))
+    })?;
+
+    let mut mats = mats.into_iter();
+    let uploads = blocks
+        .iter()
+        .map(|block| {
+            let (bn_scale, bn_shift, conv_dw_bias) = match &block.conv_norm {
+                ConvNorm::Batch { scale, shift } => (scale, shift, None),
+                ConvNorm::Layer {
+                    dw_bias,
+                    weight,
+                    bias,
+                } => (weight, bias, Some(&dw_bias[..])),
+            };
+            LayerUpload {
+                norms: block.norms.each_ref().map(|n| (n.weight(), n.bias())),
+                mats: mats.by_ref().take(8).collect(),
+                rel_k: mats.next().expect("nine matrices for each block"),
+                bias_u: &block.bias_u,
+                bias_v: &block.bias_v,
+                dw: &block.dw_by_tap,
+                bn_scale,
+                bn_shift,
+                conv_dw_bias,
+            }
+        })
+        .collect();
+    let mut encoder = build_encoder(uploads, c)?;
+    drop(blocks);
+    attach_resident(&mut encoder, resident)?;
+    Ok(Some(encoder))
+}
+
+impl Parakeet {
+    pub fn load_from_files(
+        files: &Files,
+        config: Config,
+        precision: Precision,
+        device: crate::Device,
+    ) -> Result<Self, String> {
+        #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+        if device == crate::Device::Gpu {
+            match load_on_gpu(&files.tensors(precision, crate::Device::Cpu)?, &config) {
+                Ok(Some(encoder)) => {
+                    return Ok(Self {
+                        config,
+                        cpu: OnCpu::later(files, precision),
+                        gpu_encoder: Some(encoder),
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => crate::gpu::log_fallback(&error),
+            }
+        }
+        let tensors = files.tensors(precision, device)?;
+        Self::load(&tensors, config)
+    }
+
+    pub fn load(t: &Tensors, config: Config) -> Result<Self, String> {
+        let c = &config;
+        let cpu_model = CpuParakeet::load(t, c)?;
+        #[cfg(feature = "gpu")]
+        let gpu_ok = t.device() == crate::Device::Gpu && c.gpu_shape();
+        #[cfg(feature = "gpu")]
+        let gpu_encoder = if t.device() == crate::Device::Gpu && !gpu_ok {
+            crate::gpu::log_fallback(
+                "this encoder shape (masked attention, a causal conv, a layer-norm conv) runs on the CPU",
+            );
+            None
+        } else if t.device() == crate::Device::Gpu {
+            match gpu_encoder(&cpu_model.blocks, c) {
+                Ok(encoder) => Some(encoder),
+                Err(error) => {
+                    crate::gpu::log_fallback(&error);
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        #[cfg(all(
+            feature = "gpu",
+            target_pointer_width = "64",
+            any(windows, unix),
+            not(target_vendor = "apple")
+        ))]
+        let gpu_encoder = gpu_encoder.map(|mut encoder| {
+            if encoder.cuda().is_some() {
+                let resident =
+                    resident_upload(t, c).and_then(|upload| attach_resident(&mut encoder, upload));
+                resident.unwrap_or_else(|error| crate::gpu::log_fallback(&error));
+            }
+            encoder
+        });
+        Ok(Self {
             config,
+            cpu: OnCpu::ready(cpu_model),
             #[cfg(feature = "gpu")]
             gpu_encoder,
+        })
+    }
+
+    fn cpu(&self) -> &CpuParakeet {
+        self.cpu.get(|files, precision| {
+            let tensors = files.tensors(precision, crate::Device::Cpu)?;
+            CpuParakeet::load(&tensors, &self.config)
         })
     }
 }
@@ -2051,8 +2869,12 @@ impl Parakeet {
 const GPU_REACH: usize = 255;
 
 /// Shorter takes stay on the CPU. The GPU tile does not fill the device.
-#[cfg(feature = "gpu")]
+#[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
 const GPU_MIN_FRAMES: usize = 48;
+/// Metal has the memory of the CPU, so no take is too short for it: a read of 2 s
+/// took 5 to 10 times the CPU time there, and the first one 74 MB for positions.
+#[cfg(all(feature = "gpu", target_vendor = "apple"))]
+const GPU_MIN_FRAMES: usize = 1;
 
 /// Keeps products on the CPU until dropped.
 #[cfg(feature = "gpu")]
@@ -2103,8 +2925,17 @@ fn gpu_encoder(blocks: &[Block], c: &Config) -> Result<crate::gpu::encoder::Enco
                 return Err("rotary attention runs on the CPU".into())
             }
         };
-        let (bn_scale, bn_shift) = match &block.conv_norm {
-            ConvNorm::Batch { scale, shift } => (scale.as_slice(), shift.as_slice()),
+        // The Metal encoder has only the batch norm.
+        #[cfg_attr(target_vendor = "apple", allow(unused_variables))]
+        let (bn_scale, bn_shift, conv_dw_bias) = match &block.conv_norm {
+            ConvNorm::Batch { scale, shift } => (scale.as_slice(), shift.as_slice(), None),
+            ConvNorm::Layer {
+                dw_bias,
+                weight,
+                bias,
+            } if crate::gpu::is_cuda_active() => {
+                (weight.as_slice(), bias.as_slice(), Some(dw_bias.as_slice()))
+            }
             ConvNorm::Layer { .. } => return Err("a layer-norm conv runs on the CPU".into()),
         };
         layers.push(crate::gpu::encoder::LayerUpload {
@@ -2125,8 +2956,18 @@ fn gpu_encoder(blocks: &[Block], c: &Config) -> Result<crate::gpu::encoder::Enco
             dw: &block.dw_by_tap,
             bn_scale,
             bn_shift,
+            #[cfg(not(target_vendor = "apple"))]
+            conv_dw_bias,
         });
     }
+    build_encoder(layers, c)
+}
+
+#[cfg(feature = "gpu")]
+fn build_encoder(
+    layers: Vec<crate::gpu::encoder::LayerUpload<'_>>,
+    c: &Config,
+) -> Result<crate::gpu::encoder::Encoder, String> {
     let sine = relative_positions(GPU_REACH + 1, c.hidden);
     crate::gpu::encoder::Encoder::build(
         crate::gpu::encoder::Cfg {
@@ -2140,6 +2981,22 @@ fn gpu_encoder(blocks: &[Block], c: &Config) -> Result<crate::gpu::encoder::Enco
             ff_w1: c.ff_residual.1,
             conv_w1: c.conv_residual.1,
             norm_eps: c.norm_eps,
+            #[cfg(not(target_vendor = "apple"))]
+            attn_chunk: match c.attention {
+                Attention::Chunked { chunk, .. } => {
+                    u32::try_from(chunk).map_err(|_| "attention chunk does not fit".to_string())?
+                }
+                _ => 0,
+            },
+            #[cfg(not(target_vendor = "apple"))]
+            attn_left_chunks: match c.attention {
+                Attention::Chunked { left_chunks, .. } => u32::try_from(left_chunks)
+                    .map_err(|_| "attention left_chunks does not fit".to_string())?,
+                _ => 0,
+            },
+            #[cfg(not(target_vendor = "apple"))]
+            conv_pad: u32::try_from(c.conv_context.0)
+                .map_err(|_| "conv pad does not fit".to_string())?,
         },
         layers,
         &sine,
@@ -2148,6 +3005,33 @@ fn gpu_encoder(blocks: &[Block], c: &Config) -> Result<crate::gpu::encoder::Enco
 }
 
 impl Parakeet {
+    /// Runs the CUDA encoder and gives `consume` its output in GPU memory:
+    /// the stream, the address, and the count of frames. `None` without a CUDA
+    /// encoder or after an error, for the CPU path.
+    #[cfg(all(
+        feature = "gpu",
+        target_pointer_width = "64",
+        any(windows, unix),
+        not(target_vendor = "apple")
+    ))]
+    pub fn try_encode_features_with<R>(
+        &self,
+        features: &[f32],
+        frames: usize,
+        consume: impl FnOnce(*mut std::ffi::c_void, u64, usize) -> Result<R, String>,
+    ) -> Option<R> {
+        let encoder = self.gpu_encoder.as_ref()?.cuda()?;
+        crate::gpu::try_run(|| {
+            encoder.encode_features_with(
+                features,
+                frames,
+                self.config.mels,
+                |reach| relative_positions(reach + 1, self.config.hidden),
+                consume,
+            )
+        })?
+    }
+
     /// True when this model loaded a resident GPU conformer encoder.
     pub fn has_gpu_encoder(&self) -> bool {
         #[cfg(feature = "gpu")]
@@ -2160,10 +3044,157 @@ impl Parakeet {
         }
     }
 
+    #[cfg(all(
+        feature = "gpu",
+        target_pointer_width = "64",
+        any(windows, unix),
+        not(target_vendor = "apple")
+    ))]
+    fn cuda_features(
+        &self,
+        features: &[f32],
+        frames: usize,
+        check: Option<crate::gpu::cuda::fastconformer::SubsampleCheck<'_>>,
+    ) -> Option<Option<(Buf, usize)>> {
+        let encoder = self.gpu_encoder.as_ref()?.cuda()?;
+        let t = encoder.output_frames(frames)?;
+        if t < 16 {
+            return None;
+        }
+        crate::gpu::try_run(|| {
+            encoder.encode_features(
+                features,
+                frames,
+                self.config.mels,
+                |reach| relative_positions(reach + 1, self.config.hidden),
+                check,
+            )
+        })
+        .map(|encoded| encoded.map(|x| (x, t)))
+    }
+
+    #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+    fn wgpu_features(&self, features: &[f32], frames: usize) -> Option<(Buf, usize)> {
+        let encoder = self.gpu_encoder.as_ref()?;
+        if !encoder.has_wgpu_subsampling() {
+            return None;
+        }
+        let t = encoder.wgpu_output_frames(frames)?;
+        let loaded_cpu = self.cpu.loaded();
+        if t == 0 || (loaded_cpu.is_some() && t < GPU_MIN_FRAMES) {
+            return None;
+        }
+        crate::gpu::try_run(|| {
+            encoder.encode_features_wgpu(features, frames, self.config.mels, |reach| {
+                relative_positions(reach + 1, self.config.hidden)
+            })
+        })
+    }
+
+    /// Runs GPU subsampling, Conformer encoder, `encoder_projector`, and the
+    /// resident GPU TDT greedy decoder end-to-end on VRAM when attached and
+    /// no CPU-only hooks (dictionary, speaker kernel, prompt, out_norm) apply.
+    /// `while_running` runs on the CPU while the GPU works; its value comes with
+    /// the tokens.
+    #[allow(unused_variables, clippy::type_complexity)]
+    pub fn try_encode_and_decode_tdt_with<R>(
+        &self,
+        features: &[f32],
+        frames: usize,
+        banned: &[usize],
+        cancel: Option<&Cancel>,
+        while_running: impl FnOnce() -> R,
+    ) -> Option<((Vec<usize>, Vec<usize>), Option<R>)> {
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return Some(((Vec::new(), Vec::new()), None));
+        }
+        #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+        {
+            if self.config.speaker_kernel || self.config.prompt.is_some() || self.config.out_norm {
+                return None;
+            }
+            let encoder = self.gpu_encoder.as_ref()?;
+            #[cfg(all(target_pointer_width = "64", any(windows, unix)))]
+            if let Some(cuda) = encoder.cuda() {
+                if !cuda.has_tdt() {
+                    return None;
+                }
+                let t = cuda.output_frames(frames)?;
+                let loaded_cpu = self.cpu.loaded();
+                if t == 0 || (loaded_cpu.is_some() && t < 16) {
+                    return None;
+                }
+                let vad = loaded_cpu.and_then(|cpu| cpu.vad.as_ref());
+                let guard = |subsampled: &[f32], sub_t: usize| {
+                    !cancel.is_some_and(Cancel::is_cancelled)
+                        && vad.is_none_or(|vad| vad.speech(subsampled, sub_t))
+                };
+                let check: Option<crate::gpu::cuda::fastconformer::SubsampleCheck<'_>> =
+                    if vad.is_some() { Some(&guard) } else { None };
+                let (result, overlap) = crate::gpu::try_run(|| {
+                    cuda.encode_and_decode_tdt_with(
+                        features,
+                        frames,
+                        self.config.mels,
+                        |reach| relative_positions(reach + 1, self.config.hidden),
+                        check,
+                        banned,
+                        while_running,
+                    )
+                })?;
+                if cancel.is_some_and(Cancel::is_cancelled) {
+                    return Some(((Vec::new(), Vec::new()), None));
+                }
+                return Some((result.unwrap_or_default(), overlap));
+            }
+            if encoder.has_wgpu_tdt() {
+                let loaded_cpu = self.cpu.loaded();
+                if loaded_cpu.is_some_and(|cpu| cpu.vad.is_some()) {
+                    return None;
+                }
+                let t = encoder.wgpu_output_frames(frames)?;
+                if t == 0 || (loaded_cpu.is_some() && t < GPU_MIN_FRAMES) {
+                    return None;
+                }
+                let (result, overlap) = crate::gpu::try_run(|| {
+                    encoder.encode_and_decode_tdt_wgpu(
+                        features,
+                        frames,
+                        self.config.mels,
+                        |reach| relative_positions(reach + 1, self.config.hidden),
+                        banned,
+                        while_running,
+                    )
+                })?;
+                if cancel.is_some_and(Cancel::is_cancelled) {
+                    return Some(((Vec::new(), Vec::new()), None));
+                }
+                return Some((result, Some(overlap)));
+            }
+            None
+        }
+        #[cfg(not(all(feature = "gpu", not(target_vendor = "apple"))))]
+        None
+    }
+
     /// Encoder output after the 24 blocks: `frames x hidden`.
     pub fn encode(&self, features: &[f32], frames: usize) -> (Buf, usize) {
-        let (x, t) = self.subsampling.forward(features, frames, self.config.mels);
-        self.encode_subsampled(x, t, None)
+        #[cfg(all(
+            feature = "gpu",
+            target_pointer_width = "64",
+            any(windows, unix),
+            not(target_vendor = "apple")
+        ))]
+        if let Some(Some(result)) = self.cuda_features(features, frames, None) {
+            return result;
+        }
+        #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+        if let Some(result) = self.wgpu_features(features, frames) {
+            return result;
+        }
+        let cpu = self.cpu();
+        let (x, t) = cpu.subsampling.forward(features, frames, self.config.mels);
+        self.encode_subsampled(cpu, x, t, None)
     }
 
     /// `encode`, or `None` when the model's speech head finds no speech
@@ -2178,18 +3209,53 @@ impl Parakeet {
         if cancel.is_some_and(Cancel::is_cancelled) {
             return None;
         }
-        let (x, t) = self.subsampling.forward(features, frames, self.config.mels);
+        #[cfg(all(
+            feature = "gpu",
+            target_pointer_width = "64",
+            any(windows, unix),
+            not(target_vendor = "apple")
+        ))]
+        {
+            let loaded_cpu = self.cpu.loaded();
+            let vad = loaded_cpu.and_then(|cpu| cpu.vad.as_ref());
+            let guard = |subsampled: &[f32], t: usize| {
+                !cancel.is_some_and(Cancel::is_cancelled)
+                    && vad.is_none_or(|vad| vad.speech(subsampled, t))
+            };
+            let check: Option<crate::gpu::cuda::fastconformer::SubsampleCheck<'_>> =
+                if vad.is_some() { Some(&guard) } else { None };
+            if let Some(result) = self.cuda_features(features, frames, check) {
+                return result;
+            }
+        }
+        #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+        {
+            let loaded_cpu = self.cpu.loaded();
+            if loaded_cpu.is_none_or(|cpu| cpu.vad.is_none()) {
+                if let Some(result) = self.wgpu_features(features, frames) {
+                    return Some(result);
+                }
+            }
+        }
+        let cpu = self.cpu();
+        let (x, t) = cpu.subsampling.forward(features, frames, self.config.mels);
         // A take too short for one frame of this subsampler holds no speech.
         if t == 0
             || cancel.is_some_and(Cancel::is_cancelled)
-            || self.vad.as_ref().is_some_and(|vad| !vad.speech(&x, t))
+            || cpu.vad.as_ref().is_some_and(|vad| !vad.speech(&x, t))
         {
             return None;
         }
-        Some(self.encode_subsampled(x, t, cancel))
+        Some(self.encode_subsampled(cpu, x, t, cancel))
     }
 
-    fn encode_subsampled(&self, mut x: Buf, t: usize, cancel: Option<&Cancel>) -> (Buf, usize) {
+    fn encode_subsampled(
+        &self,
+        cpu: &CpuParakeet,
+        mut x: Buf,
+        t: usize,
+        cancel: Option<&Cancel>,
+    ) -> (Buf, usize) {
         // No frames: the attention has no rows to split into tasks.
         if t == 0 {
             return (x, 0);
@@ -2204,6 +3270,8 @@ impl Parakeet {
         {
             let d = self.config.hidden;
             let positions = |reach| relative_positions(reach + 1, d);
+            #[cfg(target_vendor = "apple")]
+            team::rest();
             if let Some(encoded) = crate::gpu::try_run(|| encoder.encode(&x, t, positions)) {
                 return (encoded, t);
             }
@@ -2211,31 +3279,23 @@ impl Parakeet {
         // A short take, or a GPU failure, uses the CPU products.
         #[cfg(feature = "gpu")]
         let _host = HostProducts::new();
+        #[cfg(all(feature = "gpu", target_vendor = "apple"))]
+        let _all = team::use_threads(team::max_threads());
         let c = &self.config;
-        if self.can_run_persistent_cpu() {
-            let fuse_input_scale = self.speaker_kernel.is_none() && c.input_scale != 1.0;
-            if !fuse_input_scale && c.input_scale != 1.0 {
-                let scale = c.input_scale;
-                team::chunks_mut(&mut x, c.hidden, |_, row| {
-                    row.iter_mut().for_each(|v| *v *= scale)
-                });
-            }
-            if let Some(kernel) = &self.speaker_kernel {
-                kernel.apply(&mut x, t);
-            }
-            self.encode_persistent(&mut x, t, fuse_input_scale, cancel);
-            return (x, t);
-        }
         if c.input_scale != 1.0 {
             let scale = c.input_scale;
             team::chunks_mut(&mut x, c.hidden, |_, row| {
                 row.iter_mut().for_each(|v| *v *= scale)
             });
         }
-        if let Some(kernel) = &self.speaker_kernel {
+        if let Some(kernel) = &cpu.speaker_kernel {
             kernel.apply(&mut x, t);
         }
-        for block in &self.blocks {
+        if let Some(blocks) = self.persistent_blocks(cpu) {
+            self.encode_persistent(cpu, &blocks, &mut x, t, cancel);
+            return (x, t);
+        }
+        for block in &cpu.blocks {
             if cancel.is_some_and(Cancel::is_cancelled) {
                 break;
             }
@@ -2243,840 +3303,196 @@ impl Parakeet {
         }
         // A take that grew the position tables is done with their sinusoid table.
         *SINES.lock() = None;
-        if let Some(norm) = &self.out_norm {
+        if let Some(norm) = &cpu.out_norm {
             x = norm.apply(&x, c.hidden);
         }
         (x, t)
     }
 
-    fn can_run_persistent_cpu(&self) -> bool {
-        if !team::persistent_enabled() {
-            return false;
-        }
+    /// The blocks as `encode_persistent` runs them. `None` (rotary positions,
+    /// a float layer, or `TRIT_CPU_MEGA=0`) runs each block one product at a
+    /// time.
+    fn persistent_blocks<'a>(&self, cpu: &'a CpuParakeet) -> Option<Vec<QBlock<'a>>> {
         let c = &self.config;
-        if self.blocks.is_empty()
-            || c.hidden == 0
-            || c.heads == 0
-            || !c.hidden.is_multiple_of(c.heads)
-        {
-            return false;
+        let usable = team::persistent_enabled()
+            && !cpu.blocks.is_empty()
+            && c.hidden != 0
+            && c.heads != 0
+            && c.hidden.is_multiple_of(c.heads);
+        if !usable {
+            return None;
         }
-        let hd = c.hidden / c.heads;
-        self.blocks.iter().all(|b| {
-            if !matches!(b.positions, Positions::Relative { .. }) {
-                return false;
-            }
-            let (
-                Some(ff1_0_s),
-                Some(ff1_1_s),
-                Some(qkv_s),
-                Some(o_s),
-                Some(pw1_s),
-                Some(pw2_s),
-                Some(ff2_0_s),
-                Some(ff2_1_s),
-            ) = (
-                b.ff1.0.quant_spec(),
-                b.ff1.1.quant_spec(),
-                b.qkv.quant_spec(),
-                b.o.quant_spec(),
-                b.pw1.quant_spec(),
-                b.pw2.quant_spec(),
-                b.ff2.0.quant_spec(),
-                b.ff2.1.quant_spec(),
-            )
-            else {
-                return false;
-            };
-            let (
-                Some(ff1_0_u),
-                Some(ff1_1_u),
-                Some(qkv_u),
-                Some(o_u),
-                Some(pw1_u),
-                Some(pw2_u),
-                Some(ff2_0_u),
-                Some(ff2_1_u),
-            ) = (
-                b.ff1.0.unit_rows(),
-                b.ff1.1.unit_rows(),
-                b.qkv.unit_rows(),
-                b.o.unit_rows(),
-                b.pw1.unit_rows(),
-                b.pw2.unit_rows(),
-                b.ff2.0.unit_rows(),
-                b.ff2.1.unit_rows(),
-            )
-            else {
-                return false;
-            };
-            let _ = (ff1_0_s, qkv_s, pw1_s, pw2_s, ff2_0_s);
-            let max_u_ok = ff1_0_u <= 32
-                && ff1_1_u <= 32
-                && qkv_u <= 32
-                && o_u <= 32
-                && pw1_u <= 32
-                && pw2_u <= 32
-                && ff2_0_u <= 32
-                && ff2_1_u <= 32;
-            max_u_ok
-                && ff1_1_s.group <= 128
-                && c.ff.is_multiple_of(ff1_1_s.group)
-                && ff1_1_s.group.is_multiple_of(ff1_0_u)
-                && ff2_1_s.group <= 128
-                && c.ff.is_multiple_of(ff2_1_s.group)
-                && ff2_1_s.group.is_multiple_of(ff2_0_u)
-                && hd.is_multiple_of(qkv_u)
-                && c.hidden.is_multiple_of(qkv_u)
-                && hd.is_multiple_of(o_s.group)
-                && c.hidden.is_multiple_of(pw1_u)
-        })
+        cpu.blocks.iter().map(|b| QBlock::of(b, c)).collect()
     }
 
-    /// 24-layer CPU persistent megakernel for FastConformer (`parakeet-redux`
-    /// ternary and `parakeet-tdt-0.6b-v3` int8). Runs ALL conformer blocks
-    /// inside ONE `team::persistent_run` session with reusable scratch buffers:
-    /// - Eliminates ~480 `team::for_each` dispatches and ~400 `Buf::scratch` pool locks
-    /// - Fuses `FF1/2_up -> SiLU -> quant` in 24 KiB L1d tiles (eliminates `hidden`)
-    /// - Fuses `QKV -> direct Q[h][t][hd], K[h][t][hd], V^T[h][hd][t]` (eliminates K/V transpose)
-    /// - Fuses `Attention -> direct L1d head quant` (eliminates `context` + `Quantized` pass)
-    /// - Fuses `PW1 -> GLU` in 12 KiB L1d tiles (eliminates `wide`)
-    /// - Fuses `FF1_down / O / PW2 / FF2_down + weighted residual` directly into `x` (eliminates `branch`)
-    /// - Fuses `norm_out(l) -> norm_ff1(l+1) + quant` across layers (eliminates 23 barriers)
+    /// The blocks in one `team::persistent_run`, with the text of
+    /// `Block::forward` on the bench clips. A product writes the quantized
+    /// input of the next product in tiles, a residual goes straight into
+    /// `x`, and the output norm of a block gives the input of the next one in
+    /// the same pass. A barrier takes the place of a job for each product,
+    /// so the phases can reuse buffers between products.
     fn encode_persistent(
         &self,
+        cpu: &CpuParakeet,
+        blocks: &[QBlock<'_>],
         x: &mut Buf,
         t: usize,
-        fuse_input_scale: bool,
         cancel: Option<&Cancel>,
     ) {
         let c = &self.config;
         let (d, ff, heads) = (c.hidden, c.ff, c.heads);
-        let hd = d / heads;
         assert_eq!(x.len(), t * d);
+        let cancelled = || cancel.is_some_and(Cancel::is_cancelled);
 
-        // Pre-resolve every layer's relative-position table BEFORE entering
-        // `team::persistent_run` to avoid nested team dispatch / RwLock inversion.
-        let mut rel_tables: Vec<Arc<RelRows>> = Vec::with_capacity(self.blocks.len());
-        for block in &self.blocks {
-            if cancel.is_some_and(Cancel::is_cancelled) {
+        // The position rows of every block, before the run: a block that
+        // has to build them starts a job of the team.
+        let mut rel_tables: Vec<Arc<RelRows>> = Vec::with_capacity(blocks.len());
+        for q in blocks {
+            if cancelled() {
                 *SINES.lock() = None;
                 return;
             }
-            let Positions::Relative {
-                rel_k, rel_cache, ..
-            } = &block.positions
-            else {
-                unreachable!("checked in can_run_persistent_cpu");
-            };
-            rel_tables.push(rel_cache.rows(t, (d, heads), Store::owned, |table, rows| {
-                rel_k.forward(table, rows)
-            }));
+            rel_tables.push(
+                q.rel_cache
+                    .rows(t, (d, heads), Store::owned, |table, rows| {
+                        q.rel_k.forward(table, rows)
+                    }),
+            );
         }
         *SINES.lock() = None;
 
-        // Allocate reusable workspace buffers ONCE for all 24 layers.
-        let mut min_d_group = d;
-        let mut min_ff_group = ff;
-        for b in &self.blocks {
-            for lin in [&b.ff1.0, &b.qkv, &b.o, &b.pw1, &b.pw2, &b.ff2.0] {
-                min_d_group = min_d_group.min(lin.quant_spec().expect("checked").group);
+        let (mut min_d_group, mut min_ff_group) = (d, ff);
+        for q in blocks {
+            for layer in [q.ff1.0, q.qkv, q.o, q.pw1, q.pw2, q.ff2.0] {
+                if let Form::Quant(spec) = layer.form {
+                    min_d_group = min_d_group.min(spec.group);
+                }
             }
-            for lin in [&b.ff1.1, &b.ff2.1] {
-                min_ff_group = min_ff_group.min(lin.quant_spec().expect("checked").group);
+            for layer in [q.ff1.1, q.ff2.1] {
+                min_ff_group = min_ff_group.min(layer.form.group());
             }
         }
-        // `q_or_gated` holds `Q` as `[head][frame][hd]` during attention, then `gated`
-        // (`[frame][d]`) during convolution (strictly separated by barriers).
+        // One set of buffers for all blocks.
         let mut q_or_gated = Buf::scratch(t * d);
-        // `keys_buf` holds `K` (`[head][frame][hd]`) in `0..t*d` and `V^T` (`[head][hd][frame]`) in `t*d..2*t*d`.
-        let mut keys_buf = Buf::scratch(2 * t * d);
+        let mut keys = Buf::scratch(2 * t * d);
+        let float = |q: &QBlock| [q.pw1, q.pw2].iter().any(|l| matches!(l.form, Form::Float));
+        let mut f_d = Buf::scratch(if blocks.iter().any(float) { t * d } else { 0 });
         let mut q_d = Quantized::workspace(t, d, d / min_d_group);
         let mut q_ff = Quantized::workspace(t, ff, ff / min_ff_group);
-        // Per-phase dynamic work-stealing counters (9 heavy phases per layer):
-        // preserves all megakernel fusions and zero-dispatch barriers while making
-        // latency immune to SMT sibling collisions, OS preemption, and hybrid cores.
-        let phase_next: Vec<AtomicUsize> = (0..self.blocks.len() * 9)
-            .map(|_| AtomicUsize::new(0))
-            .collect();
-
-        let x_ptr = team::SendPtr::new(x);
-        let qg_ptr = team::SendPtr::new(&mut q_or_gated);
-        let k_ptr = team::SendPtr::new(&mut keys_buf);
-        let (qd_v, qd_s, qd_m) = q_d.raw_ptrs();
-        let (qff_v, qff_s, qff_m) = q_ff.raw_ptrs();
-
-        let scale = 1.0 / (hd as f32).sqrt();
-        let att_chunk = ATTENTION_ROWS.min(t);
-        let att_chunks = t.div_ceil(att_chunk);
-        let att_total_tasks = heads * att_chunks;
-        let n_layers = self.blocks.len();
-
-        const STRIP: usize = 96;
+        let homes = team::Homes::new();
+        let run = Run {
+            c,
+            t,
+            x: team::SendPtr::new(x),
+            q_or_gated: team::SendPtr::new(&mut q_or_gated),
+            keys: team::SendPtr::new(&mut keys),
+            f_d: team::SendPtr::new(&mut f_d),
+            q_d: q_d.slab(),
+            q_ff: q_ff.slab(),
+        };
 
         team::persistent_run(|w| {
             PERSISTENT_SCRATCH.with(|cell| {
                 let mut scratch = cell.borrow_mut();
-                let need = 2 * d + STRIP * 128 + 2 * STRIP * 32;
+                let need = 2 * d + STRIP * MAX_GROUP + 2 * STRIP * MAX_UNIT;
                 if scratch.len() < need {
                     scratch.resize(need, 0.0);
                 }
-                let (row_tmp, rest) = scratch.split_at_mut(d);
-                let (row_tmp2, rest) = rest.split_at_mut(d);
-                let (group_tile, rest) = rest.split_at_mut(STRIP * 128);
-                let (tile_a, tile_b) = rest.split_at_mut(STRIP * 32);
-                let tile_b = &mut tile_b[..STRIP * 32];
-
-                // Phase 0: optional input_scale + Layer 0 norm_ff1 + quant(ff1.0)
-                {
-                    let spec0 = self.blocks[0].ff1.0.quant_spec().expect("checked");
-                    let groups0 = d / spec0.group;
-                    let rows = w.range(t);
-                    // SAFETY: each worker owns disjoint rows of `x` and `q_d`.
-                    unsafe {
-                        for r in rows {
-                            let xr = x_ptr.slice_mut(r * d, d);
-                            if fuse_input_scale {
-                                let s = c.input_scale;
-                                for v in xr.iter_mut() {
-                                    *v *= s;
-                                }
-                            }
-                            self.blocks[0].norm_ff1.apply_row(xr, row_tmp);
-                            quantize_row_into(
-                                spec0,
-                                row_tmp,
-                                qd_v.slice_mut(r * d, d),
-                                qd_s.slice_mut(r * groups0, groups0),
-                                qd_m.slice_mut(r * groups0, groups0),
-                            );
-                        }
-                    }
-                }
-                if w.rank() == 0 && cancel.is_some_and(Cancel::is_cancelled) {
-                    w.abort();
-                }
-                if !w.barrier() {
-                    return;
-                }
-
-                for (l, block) in self.blocks.iter().enumerate() {
-                    let pbase = l * 9;
-                    // Phase 1: Fused FF1_up -> SiLU -> quant(FF1_down) in L1d tiles
-                    let ff1_0_spec = block.ff1.0.quant_spec().expect("checked");
-                    let ff1_1_spec = block.ff1.1.quant_spec().expect("checked");
-                    {
-                        let in_groups = d / ff1_0_spec.group;
-                        let g_size = ff1_1_spec.group;
-                        let ff_groups = ff / g_size;
-                        let u = block.ff1.0.unit_rows().expect("checked");
-                        let upg = g_size / u;
-                        let next_g = &phase_next[pbase];
-                        // SAFETY: `q_d` is read-only after barrier; each claimed `g` writes disjoint groups of `q_ff`.
-                        unsafe {
-                            let q_in = QuantRef {
-                                m: t,
-                                values: qd_v.slice(0, t * d),
-                                scales: qd_s.slice(0, t * in_groups),
-                                sums: qd_m.slice(0, t * in_groups),
-                            };
-                            loop {
-                                let g = next_g.fetch_add(1, Ordering::Relaxed);
-                                if g >= ff_groups {
-                                    break;
-                                }
-                                let unit0 = g * upg;
-                                let col0 = unit0 * u;
-                                let mut f0 = 0;
-                                while f0 < t {
-                                    let f1 = (f0 + STRIP).min(t);
-                                    let len = f1 - f0;
-                                    block.ff1.0.forward_q_units_tiled(
-                                        q_in,
-                                        unit0..unit0 + upg,
-                                        f0..f1,
-                                        group_tile.as_mut_ptr(),
-                                        g_size,
-                                        f0,
-                                        col0,
-                                    );
-                                    for local in 0..len {
-                                        let frame = f0 + local;
-                                        let row =
-                                            &mut group_tile[local * g_size..(local + 1) * g_size];
-                                        activation::silu(row);
-                                        let (sc, sum) = quantize_group_into(
-                                            ff1_1_spec,
-                                            row,
-                                            qff_v.slice_mut(frame * ff + g * g_size, g_size),
-                                        );
-                                        qff_s.slice_mut(frame * ff_groups + g, 1)[0] = sc;
-                                        qff_m.slice_mut(frame * ff_groups + g, 1)[0] = sum;
-                                    }
-                                    f0 = f1;
-                                }
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 2: Fused FF1_down + weighted residual directly into `x`
-                    {
-                        let ff_groups = ff / ff1_1_spec.group;
-                        let total_units = block.ff1.1.units().expect("checked");
-                        let next_u = &phase_next[pbase + 1];
-                        // SAFETY: `q_ff` is read-only; each claimed unit updates disjoint columns of `x`.
-                        unsafe {
-                            let q_in = QuantRef {
-                                m: t,
-                                values: qff_v.slice(0, t * ff),
-                                scales: qff_s.slice(0, t * ff_groups),
-                                sums: qff_m.slice(0, t * ff_groups),
-                            };
-                            loop {
-                                let u = next_u.fetch_add(1, Ordering::Relaxed);
-                                if u >= total_units {
-                                    break;
-                                }
-                                block.ff1.1.forward_q_units_residual_weighted(
-                                    q_in,
-                                    u..u + 1,
-                                    c.ff_residual,
-                                    x_ptr.as_mut_ptr(),
-                                    d,
-                                );
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 3: norm_att + quant(qkv)
-                    let qkv_spec = block.qkv.quant_spec().expect("checked");
-                    {
-                        let groups = d / qkv_spec.group;
-                        let rows = w.range(t);
-                        // SAFETY: `x` is read-only; each rank writes disjoint rows of `q_d`.
-                        unsafe {
-                            for r in rows {
-                                block.norm_att.apply_row(x_ptr.slice(r * d, d), row_tmp);
-                                quantize_row_into(
-                                    qkv_spec,
-                                    row_tmp,
-                                    qd_v.slice_mut(r * d, d),
-                                    qd_s.slice_mut(r * groups, groups),
-                                    qd_m.slice_mut(r * groups, groups),
-                                );
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 4: Fused QKV -> direct Q[h][t][hd], K[h][t][hd], V^T[h][hd][t]
-                    {
-                        let groups = d / qkv_spec.group;
-                        let u_rows = block.qkv.unit_rows().expect("checked");
-                        let d_units = d / u_rows;
-                        let total_units = 3 * d_units;
-                        let next_u = &phase_next[pbase + 2];
-                        // SAFETY: `q_d` is read-only; each claimed unit writes disjoint `(h, e0..e0+u_rows)`
-                        // into `q_by_head` (`qg_ptr`), `k_by_head` (`k_ptr[0..t*d]`), or `v_t` (`k_ptr[t*d..2*t*d]`).
-                        unsafe {
-                            let q_in = QuantRef {
-                                m: t,
-                                values: qd_v.slice(0, t * d),
-                                scales: qd_s.slice(0, t * groups),
-                                sums: qd_m.slice(0, t * groups),
-                            };
-                            loop {
-                                let u = next_u.fetch_add(1, Ordering::Relaxed);
-                                if u >= total_units {
-                                    break;
-                                }
-                                if u < d_units {
-                                    let col = u * u_rows;
-                                    let h = col / hd;
-                                    let e0 = col % hd;
-                                    block.qkv.forward_q_units_tiled(
-                                        q_in,
-                                        u..u + 1,
-                                        0..t,
-                                        qg_ptr.as_mut_ptr().add(h * t * hd + e0),
-                                        hd,
-                                        0,
-                                        col,
-                                    );
-                                } else if u < 2 * d_units {
-                                    let col = (u - d_units) * u_rows;
-                                    let h = col / hd;
-                                    let e0 = col % hd;
-                                    block.qkv.forward_q_units_tiled(
-                                        q_in,
-                                        u..u + 1,
-                                        0..t,
-                                        k_ptr.as_mut_ptr().add(h * t * hd + e0),
-                                        hd,
-                                        0,
-                                        u * u_rows,
-                                    );
-                                } else {
-                                    let col = (u - 2 * d_units) * u_rows;
-                                    let h = col / hd;
-                                    let e0 = col % hd;
-                                    let v_base = t * d + h * hd * t;
-                                    let mut f0 = 0;
-                                    while f0 < t {
-                                        let f1 = (f0 + STRIP).min(t);
-                                        let len = f1 - f0;
-                                        block.qkv.forward_q_units_tiled(
-                                            q_in,
-                                            u..u + 1,
-                                            f0..f1,
-                                            tile_a.as_mut_ptr(),
-                                            u_rows,
-                                            f0,
-                                            u * u_rows,
-                                        );
-                                        for c_off in 0..u_rows {
-                                            let dst = k_ptr
-                                                .slice_mut(v_base + (e0 + c_off) * t + f0, len);
-                                            for (local, slot) in dst.iter_mut().enumerate() {
-                                                *slot = tile_a[local * u_rows + c_off];
-                                            }
-                                        }
-                                        f0 = f1;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 5: Relative multi-head attention -> direct L1d head quant(o)
-                    let o_spec = block.o.quant_spec().expect("checked");
-                    {
-                        let Positions::Relative {
-                            bias_u: all_bias_u,
-                            bias_v: all_bias_v,
-                            ..
-                        } = &block.positions
-                        else {
-                            unreachable!("checked in can_run_persistent_cpu");
-                        };
-                        let positions = &rel_tables[l];
-                        let o_groups = d / o_spec.group;
-                        let gph = hd / o_spec.group;
-                        let next_task = &phase_next[pbase + 3];
-                        // SAFETY: `q_by_head`, `k_by_head`, `v_t` are read-only; each `(h, rows)` task
-                        // writes disjoint `(row, head)` slices of `q_d`.
-                        unsafe {
-                            SCRATCH.with(|scratch| {
-                                let mut scratch = scratch.borrow_mut();
-                                loop {
-                                    let task = next_task.fetch_add(1, Ordering::Relaxed);
-                                    if task >= att_total_tasks {
-                                        break;
-                                    }
-                                    let (h, blk) = (task / att_chunks, task % att_chunks);
-                                    let rows = blk * att_chunk..((blk + 1) * att_chunk).min(t);
-                                    let m = rows.len();
-                                    let q_head = qg_ptr.slice(h * t * hd, t * hd);
-                                    let k_head = k_ptr.slice(h * t * hd, t * hd);
-                                    let v_t_head = k_ptr.slice(t * d + h * hd * t, hd * t);
-                                    let width = t + m - 1;
-                                    let first = positions.first(t) + t - rows.end;
-                                    let band = &positions.head(h, hd)[first * hd..][..width * hd];
-                                    let (bias_u, bias_v) =
-                                        (&all_bias_u[h * hd..][..hd], &all_bias_v[h * hd..][..hd]);
-                                    let need = m * (3 * hd + t + width);
-                                    if scratch.len() < need {
-                                        scratch.resize(need, 0.0);
-                                    }
-                                    let (qu, rest) = scratch.split_at_mut(m * hd);
-                                    let (qv, rest) = rest.split_at_mut(m * hd);
-                                    let (scores, rest) = rest.split_at_mut(m * t);
-                                    let (shifted, rest) = rest.split_at_mut(m * width);
-                                    let head_out = &mut rest[..m * hd];
-                                    for ((u_row, v_row), i) in qu
-                                        .chunks_exact_mut(hd)
-                                        .zip(qv.chunks_exact_mut(hd))
-                                        .zip(rows.clone())
-                                    {
-                                        add_bias_uv(
-                                            &q_head[i * hd..][..hd],
-                                            bias_u,
-                                            bias_v,
-                                            u_row,
-                                            v_row,
-                                        );
-                                    }
-                                    fgemm::matmul_into(qu, m, hd, k_head, t, scores);
-                                    fgemm::matmul_into(qv, m, hd, band, width, shifted);
-                                    for (row, i) in scores.chunks_exact_mut(t).zip(rows.clone()) {
-                                        let local = i - rows.start;
-                                        let position =
-                                            &shifted[local * width + (rows.end - 1 - i)..][..t];
-                                        add_pos_scale(row, position, scale);
-                                        let keys = c.attention.keys(i, t);
-                                        row[..keys.start].fill(f32::NEG_INFINITY);
-                                        row[keys.end..].fill(f32::NEG_INFINITY);
-                                    }
-                                    softmax_rows(scores, t, |_| t);
-                                    fgemm::matmul_into(scores, m, t, v_t_head, hd, head_out);
-                                    for (part, i) in head_out.chunks_exact(hd).zip(rows.clone()) {
-                                        quantize_row_into(
-                                            o_spec,
-                                            part,
-                                            qd_v.slice_mut(i * d + h * hd, hd),
-                                            qd_s.slice_mut(i * o_groups + h * gph, gph),
-                                            qd_m.slice_mut(i * o_groups + h * gph, gph),
-                                        );
-                                    }
-                                }
-                            });
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 6: Fused O-proj + residual directly into `x`
-                    {
-                        let o_groups = d / o_spec.group;
-                        let total_units = block.o.units().expect("checked");
-                        let next_u = &phase_next[pbase + 4];
-                        // SAFETY: `q_d` is read-only; each claimed unit updates disjoint columns of `x`.
-                        unsafe {
-                            let q_in = QuantRef {
-                                m: t,
-                                values: qd_v.slice(0, t * d),
-                                scales: qd_s.slice(0, t * o_groups),
-                                sums: qd_m.slice(0, t * o_groups),
-                            };
-                            loop {
-                                let u = next_u.fetch_add(1, Ordering::Relaxed);
-                                if u >= total_units {
-                                    break;
-                                }
-                                block.o.forward_q_units_residual_weighted(
-                                    q_in,
-                                    u..u + 1,
-                                    (1.0, 1.0),
-                                    x_ptr.as_mut_ptr(),
-                                    d,
-                                );
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 7: norm_conv + quant(pw1)
-                    let pw1_spec = block.pw1.quant_spec().expect("checked");
-                    {
-                        let groups = d / pw1_spec.group;
-                        let rows = w.range(t);
-                        // SAFETY: `x` is read-only; each rank writes disjoint rows of `q_d`.
-                        unsafe {
-                            for r in rows {
-                                block.norm_conv.apply_row(x_ptr.slice(r * d, d), row_tmp);
-                                quantize_row_into(
-                                    pw1_spec,
-                                    row_tmp,
-                                    qd_v.slice_mut(r * d, d),
-                                    qd_s.slice_mut(r * groups, groups),
-                                    qd_m.slice_mut(r * groups, groups),
-                                );
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 8: Fused PW1 -> GLU directly into `gated` (`qg_ptr`)
-                    {
-                        let groups = d / pw1_spec.group;
-                        let u_rows = block.pw1.unit_rows().expect("checked");
-                        let d_units = d / u_rows;
-                        let next_u = &phase_next[pbase + 5];
-                        // SAFETY: `q_d` is read-only; each claimed unit writes disjoint channel strips of `qg_ptr`.
-                        unsafe {
-                            let q_in = QuantRef {
-                                m: t,
-                                values: qd_v.slice(0, t * d),
-                                scales: qd_s.slice(0, t * groups),
-                                sums: qd_m.slice(0, t * groups),
-                            };
-                            loop {
-                                let u = next_u.fetch_add(1, Ordering::Relaxed);
-                                if u >= d_units {
-                                    break;
-                                }
-                                let col_a = u * u_rows;
-                                let col_b = (d_units + u) * u_rows;
-                                let mut f0 = 0;
-                                while f0 < t {
-                                    let f1 = (f0 + STRIP).min(t);
-                                    let len = f1 - f0;
-                                    block.pw1.forward_q_units_tiled(
-                                        q_in,
-                                        u..u + 1,
-                                        f0..f1,
-                                        tile_a.as_mut_ptr(),
-                                        u_rows,
-                                        f0,
-                                        col_a,
-                                    );
-                                    block.pw1.forward_q_units_tiled(
-                                        q_in,
-                                        d_units + u..d_units + u + 1,
-                                        f0..f1,
-                                        tile_b.as_mut_ptr(),
-                                        u_rows,
-                                        f0,
-                                        col_b,
-                                    );
-                                    let n_elem = len * u_rows;
-                                    activation::sigmoid(&mut tile_b[..n_elem]);
-                                    mul_slice(&mut tile_b[..n_elem], &tile_a[..n_elem]);
-                                    for local in 0..len {
-                                        qg_ptr
-                                            .slice_mut((f0 + local) * d + col_a, u_rows)
-                                            .copy_from_slice(
-                                                &tile_b[local * u_rows..(local + 1) * u_rows],
-                                            );
-                                    }
-                                    f0 = f1;
-                                }
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 9: Fused depthwise time_conv + conv_norm + SiLU + quant(pw2)
-                    let pw2_spec = block.pw2.quant_spec().expect("checked");
-                    {
-                        let groups = d / pw2_spec.group;
-                        let rows = w.range(t);
-                        // SAFETY: `qg_ptr` (`gated`) is read-only; each rank writes disjoint rows of `q_d`.
-                        unsafe {
-                            let gated = qg_ptr.slice(0, t * d);
-                            for r in rows {
-                                row_tmp.fill(0.0);
-                                time_conv_row(
-                                    block,
-                                    gated,
-                                    (t, c.conv_kernel, c.conv_context.0),
-                                    r,
-                                    row_tmp,
-                                );
-                                activation::silu(row_tmp);
-                                quantize_row_into(
-                                    pw2_spec,
-                                    row_tmp,
-                                    qd_v.slice_mut(r * d, d),
-                                    qd_s.slice_mut(r * groups, groups),
-                                    qd_m.slice_mut(r * groups, groups),
-                                );
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 10: Fused PW2 + weighted residual directly into `x`
-                    {
-                        let groups = d / pw2_spec.group;
-                        let total_units = block.pw2.units().expect("checked");
-                        let next_u = &phase_next[pbase + 6];
-                        // SAFETY: `q_d` is read-only; each claimed unit updates disjoint columns of `x`.
-                        unsafe {
-                            let q_in = QuantRef {
-                                m: t,
-                                values: qd_v.slice(0, t * d),
-                                scales: qd_s.slice(0, t * groups),
-                                sums: qd_m.slice(0, t * groups),
-                            };
-                            loop {
-                                let u = next_u.fetch_add(1, Ordering::Relaxed);
-                                if u >= total_units {
-                                    break;
-                                }
-                                block.pw2.forward_q_units_residual_weighted(
-                                    q_in,
-                                    u..u + 1,
-                                    c.conv_residual,
-                                    x_ptr.as_mut_ptr(),
-                                    d,
-                                );
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 11: norm_ff2 + quant(ff2.0)
-                    let ff2_0_spec = block.ff2.0.quant_spec().expect("checked");
-                    let ff2_1_spec = block.ff2.1.quant_spec().expect("checked");
-                    {
-                        let groups = d / ff2_0_spec.group;
-                        let rows = w.range(t);
-                        // SAFETY: `x` is read-only; each rank writes disjoint rows of `q_d`.
-                        unsafe {
-                            for r in rows {
-                                block.norm_ff2.apply_row(x_ptr.slice(r * d, d), row_tmp);
-                                quantize_row_into(
-                                    ff2_0_spec,
-                                    row_tmp,
-                                    qd_v.slice_mut(r * d, d),
-                                    qd_s.slice_mut(r * groups, groups),
-                                    qd_m.slice_mut(r * groups, groups),
-                                );
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 12: Fused FF2_up -> SiLU -> quant(FF2_down) in L1d tiles
-                    {
-                        let in_groups = d / ff2_0_spec.group;
-                        let g_size = ff2_1_spec.group;
-                        let ff_groups = ff / g_size;
-                        let u = block.ff2.0.unit_rows().expect("checked");
-                        let upg = g_size / u;
-                        let next_g = &phase_next[pbase + 7];
-                        // SAFETY: `q_d` is read-only; each claimed `g` writes disjoint groups of `q_ff`.
-                        unsafe {
-                            let q_in = QuantRef {
-                                m: t,
-                                values: qd_v.slice(0, t * d),
-                                scales: qd_s.slice(0, t * in_groups),
-                                sums: qd_m.slice(0, t * in_groups),
-                            };
-                            loop {
-                                let g = next_g.fetch_add(1, Ordering::Relaxed);
-                                if g >= ff_groups {
-                                    break;
-                                }
-                                let unit0 = g * upg;
-                                let col0 = unit0 * u;
-                                let mut f0 = 0;
-                                while f0 < t {
-                                    let f1 = (f0 + STRIP).min(t);
-                                    let len = f1 - f0;
-                                    block.ff2.0.forward_q_units_tiled(
-                                        q_in,
-                                        unit0..unit0 + upg,
-                                        f0..f1,
-                                        group_tile.as_mut_ptr(),
-                                        g_size,
-                                        f0,
-                                        col0,
-                                    );
-                                    for local in 0..len {
-                                        let frame = f0 + local;
-                                        let row =
-                                            &mut group_tile[local * g_size..(local + 1) * g_size];
-                                        activation::silu(row);
-                                        let (sc, sum) = quantize_group_into(
-                                            ff2_1_spec,
-                                            row,
-                                            qff_v.slice_mut(frame * ff + g * g_size, g_size),
-                                        );
-                                        qff_s.slice_mut(frame * ff_groups + g, 1)[0] = sc;
-                                        qff_m.slice_mut(frame * ff_groups + g, 1)[0] = sum;
-                                    }
-                                    f0 = f1;
-                                }
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 13: Fused FF2_down + weighted residual directly into `x`
-                    {
-                        let ff_groups = ff / ff2_1_spec.group;
-                        let total_units = block.ff2.1.units().expect("checked");
-                        let next_u = &phase_next[pbase + 8];
-                        // SAFETY: `q_ff` is read-only; each claimed unit updates disjoint columns of `x`.
-                        unsafe {
-                            let q_in = QuantRef {
-                                m: t,
-                                values: qff_v.slice(0, t * ff),
-                                scales: qff_s.slice(0, t * ff_groups),
-                                sums: qff_m.slice(0, t * ff_groups),
-                            };
-                            loop {
-                                let u = next_u.fetch_add(1, Ordering::Relaxed);
-                                if u >= total_units {
-                                    break;
-                                }
-                                block.ff2.1.forward_q_units_residual_weighted(
-                                    q_in,
-                                    u..u + 1,
-                                    c.ff_residual,
-                                    x_ptr.as_mut_ptr(),
-                                    d,
-                                );
-                            }
-                        }
-                    }
-                    if !w.barrier() {
-                        return;
-                    }
-
-                    // Phase 14: Fused norm_out(l) + (next layer norm_ff1 + quant OR out_norm)
-                    {
-                        let next = self.blocks.get(l + 1);
-                        let rows = w.range(t);
-                        // SAFETY: each worker owns disjoint rows of `x` and `q_d`.
-                        unsafe {
-                            for r in rows {
-                                let xr = x_ptr.slice_mut(r * d, d);
-                                block.norm_out.apply_row(xr, row_tmp);
-                                if let Some(next_block) = next {
-                                    xr.copy_from_slice(row_tmp);
-                                    next_block.norm_ff1.apply_row(row_tmp, row_tmp2);
-                                    let next_spec = next_block.ff1.0.quant_spec().expect("checked");
-                                    let next_groups = d / next_spec.group;
-                                    quantize_row_into(
-                                        next_spec,
-                                        row_tmp2,
-                                        qd_v.slice_mut(r * d, d),
-                                        qd_s.slice_mut(r * next_groups, next_groups),
-                                        qd_m.slice_mut(r * next_groups, next_groups),
-                                    );
-                                } else if let Some(out_norm) = &self.out_norm {
-                                    out_norm.apply_row(row_tmp, xr);
-                                } else {
-                                    xr.copy_from_slice(row_tmp);
-                                }
-                            }
-                        }
-                    }
-                    if l + 1 < n_layers {
-                        if w.rank() == 0 && cancel.is_some_and(Cancel::is_cancelled) {
-                            w.abort();
-                        }
+                let (row, rest) = scratch.split_at_mut(d);
+                let (row2, rest) = rest.split_at_mut(d);
+                let (group_tile, rest) = rest.split_at_mut(STRIP * MAX_GROUP);
+                let (a, b) = rest.split_at_mut(STRIP * MAX_UNIT);
+                macro_rules! barrier {
+                    () => {
                         if !w.barrier() {
                             return;
+                        }
+                    };
+                }
+                // One phase, its barrier, and in a profile build its wall time.
+                macro_rules! phase {
+                    ($stage:ident, $work:expr) => {{
+                        let _span =
+                            (w.rank() == 0).then(|| crate::prof::span(crate::prof::Stage::$stage));
+                        $work;
+                        barrier!();
+                    }};
+                }
+                let phase = std::cell::Cell::new(0);
+                let d_rows = |layer: QLayer<'_>| {
+                    // SAFETY: the phase that reads the view comes after the barrier
+                    // that ends the phase which wrote `q_d`.
+                    unsafe { run.input(layer.form) }
+                };
+                let ff_rows = |layer: QLayer<'_>| {
+                    // SAFETY: as for `d_rows`, for `q_ff`.
+                    unsafe { Input::Quant(run.q_ff.view(t, ff, layer.form.group())) }
+                };
+                // SAFETY: every participant runs these phases in this order with a
+                // barrier after each (see `Run`), and the buffers outlive the run.
+                unsafe {
+                    run.norm_quant(w, &cpu.blocks[0].norm_ff1, blocks[0].ff1.0.form, row);
+                    if w.rank() == 0 && cancelled() {
+                        w.abort();
+                    }
+                    barrier!();
+                    for (l, (block, q)) in cpu.blocks.iter().zip(blocks).enumerate() {
+                        let following = cpu.blocks.get(l + 1).zip(blocks.get(l + 1));
+                        let work = || homes.phase(w, &phase);
+
+                        // x = ff_residual(x, FF1(norm_ff1(x)))
+                        phase!(PhaseFeed, run.silu_quant(work(), q.ff1, group_tile));
+                        phase!(
+                            PhaseOutput,
+                            run.add_product(work(), q.ff1.1, ff_rows(q.ff1.1), c.ff_residual)
+                        );
+
+                        // x += Attention(norm_att(x))
+                        phase!(
+                            PhaseNorm,
+                            run.norm_quant(w, &block.norm_att, q.qkv.form, row)
+                        );
+                        phase!(PhaseProject, run.qkv_by_head(work(), q.qkv, a));
+                        phase!(PhaseAttend, run.attention_quant(work(), q, &rel_tables[l]));
+                        phase!(
+                            PhaseOutput,
+                            run.add_product(work(), q.o, d_rows(q.o), (1.0, 1.0))
+                        );
+
+                        // x = conv_residual(x, Conv(norm_conv(x)))
+                        phase!(
+                            PhaseNorm,
+                            run.norm_quant(w, &block.norm_conv, q.pw1.form, row)
+                        );
+                        phase!(PhaseGate, run.glu(work(), q.pw1, (&mut *a, &mut *b)));
+                        phase!(PhaseConv, run.conv_quant(w, block, q.pw2.form, row));
+                        phase!(
+                            PhaseOutput,
+                            run.add_product(work(), q.pw2, d_rows(q.pw2), c.conv_residual)
+                        );
+
+                        // x = ff_residual(x, FF2(norm_ff2(x)))
+                        phase!(
+                            PhaseNorm,
+                            run.norm_quant(w, &block.norm_ff2, q.ff2.0.form, row)
+                        );
+                        phase!(PhaseFeed, run.silu_quant(work(), q.ff2, group_tile));
+                        phase!(
+                            PhaseOutput,
+                            run.add_product(work(), q.ff2.1, ff_rows(q.ff2.1), c.ff_residual)
+                        );
+
+                        // x = norm_out(x), and the input of the next block
+                        let after = match following {
+                            Some((block, q)) => After::Block(&block.norm_ff1, q.ff1.0.form),
+                            None => After::Encoder(cpu.out_norm.as_ref()),
+                        };
+                        run.norm_out(w, &block.norm_out, after, (&mut *row, &mut *row2));
+                        if following.is_some() {
+                            if w.rank() == 0 && cancelled() {
+                                w.abort();
+                            }
+                            barrier!();
                         }
                     }
                 }
@@ -3088,7 +3504,10 @@ impl Parakeet {
     /// prompt-conditioned model (else unchanged): `None` or a code the
     /// model does not list lets it find the language.
     pub fn prompted(&self, encoded: Buf, t: usize, code: Option<&str>) -> Buf {
-        match &self.prompt {
+        if self.config.prompt.is_none() {
+            return encoded;
+        }
+        match &self.cpu().prompt {
             Some(prompt) => prompt.apply(&encoded, t, code),
             None => encoded,
         }
@@ -3096,11 +3515,14 @@ impl Parakeet {
 
     /// Fills every layer's position table up front, so the first take does not wait.
     pub fn warm_positions(&self) {
+        let Some(cpu) = self.cpu.loaded() else {
+            return;
+        };
         // Project these rows on the CPU. The GPU product changes the sum order.
         #[cfg(feature = "gpu")]
         let _host = HostProducts::new();
         let shape = (self.config.hidden, self.config.heads);
-        for (index, block) in self.blocks.iter().enumerate() {
+        for (index, block) in cpu.blocks.iter().enumerate() {
             if let Positions::Relative {
                 rel_k, rel_cache, ..
             } = &block.positions
@@ -3131,8 +3553,9 @@ impl Parakeet {
         if cancel.is_some_and(Cancel::is_cancelled) {
             return (Vec::new(), Vec::new());
         }
+        let cpu = self.cpu();
         let c = &self.config;
-        match &self.head {
+        match &cpu.head {
             Head::Transducer(tdt) => {
                 let projected = tdt.encoder_projector.forward(encoded, t);
                 if cancel.is_some_and(Cancel::is_cancelled) {
@@ -3148,5 +3571,256 @@ impl Parakeet {
             ),
             Head::Encoder => (Vec::new(), Vec::new()),
         }
+    }
+}
+
+#[cfg(all(test, feature = "gpu", not(target_vendor = "apple")))]
+mod tests {
+    use super::*;
+    use crate::models::tiny::{Agreement, Folder, Tiny};
+    use crate::Device;
+
+    const VOCAB: usize = 257;
+    const MELS: usize = 80;
+
+    /// A transducer of two layers, with the causal subsampler of the streaming
+    /// models when it has no durations. `blank` is the bias of the blank token:
+    /// with more of it, more frames give no token.
+    fn tiny(durations: &[usize], blank: f32) -> (Folder, Config) {
+        let (d, ff, kernel, ch, dh) = (128, 256, 9, 32, 64);
+        let causal = durations.is_empty();
+        let bins = (0..3).fold(MELS, |bins, _| out_len(bins, 1 + usize::from(causal)));
+        let mut m = Tiny::new();
+        let layer = |m: &mut Tiny, name: String, out: usize, input: usize| {
+            m.random(format!("{name}.weight"), &[out, input], 0.2);
+            m.random(format!("{name}.bias"), &[out], 0.1);
+        };
+        let sub = "encoder.subsampling";
+        for i in [0, 2, 5] {
+            m.random(format!("{sub}.layers.{i}.weight"), &[ch, 1, 3, 3], 0.5);
+            m.random(format!("{sub}.layers.{i}.bias"), &[ch], 0.1);
+        }
+        layer(&mut m, format!("{sub}.layers.3"), ch, ch);
+        layer(&mut m, format!("{sub}.layers.6"), ch, ch);
+        layer(&mut m, format!("{sub}.linear"), d, ch * bins);
+        for i in 0..2 {
+            let p = format!("encoder.layers.{i}");
+            for norm in ["feed_forward1", "self_att", "conv", "feed_forward2", "out"] {
+                m.same(format!("{p}.norm_{norm}.weight"), d, 1.0);
+                m.same(format!("{p}.norm_{norm}.bias"), d, 0.0);
+            }
+            for name in ["feed_forward1", "feed_forward2"] {
+                layer(&mut m, format!("{p}.{name}.linear1"), ff, d);
+                layer(&mut m, format!("{p}.{name}.linear2"), d, ff);
+            }
+            for part in ["q", "k", "v", "o"] {
+                layer(&mut m, format!("{p}.self_attn.{part}_proj"), d, d);
+            }
+            let relative = format!("{p}.self_attn.relative_k_proj.weight");
+            m.random(relative, &[d, d], 0.2);
+            m.random(format!("{p}.self_attn.bias_u"), &[d], 0.1);
+            m.random(format!("{p}.self_attn.bias_v"), &[d], 0.1);
+            layer(&mut m, format!("{p}.conv.pointwise_conv1"), 2 * d, d);
+            layer(&mut m, format!("{p}.conv.pointwise_conv2"), d, d);
+            let taps = format!("{p}.conv.depthwise_conv.weight");
+            m.random(taps, &[d, 1, kernel], 0.5);
+            for (stat, value) in [
+                ("weight", 1.0),
+                ("bias", 0.0),
+                ("running_mean", 0.0),
+                ("running_var", 1.0),
+            ] {
+                m.same(format!("{p}.conv.norm.{stat}"), d, value);
+            }
+        }
+        layer(&mut m, "encoder_projector".into(), dh, d);
+        m.random("decoder.embedding.weight", &[VOCAB, dh], 1.0);
+        for l in 0..2 {
+            for part in ["ih", "hh"] {
+                let name = |kind: &str| format!("decoder.lstm.{kind}_{part}_l{l}");
+                m.random(name("weight"), &[4 * dh, dh], 0.3);
+                m.random(name("bias"), &[4 * dh], 0.1);
+            }
+        }
+        layer(&mut m, "decoder.decoder_projector".into(), dh, dh);
+        layer(&mut m, "joint.head".into(), VOCAB + durations.len(), dh);
+        m.last()[VOCAB - 1] = blank;
+        let mut json = serde_json::json!({
+            "vocab_size": VOCAB,
+            "blank_token_id": VOCAB - 1,
+            "decoder_hidden_size": dh,
+            "num_decoder_layers": 2,
+            "max_symbols_per_step": 10,
+            "encoder_config": {
+                "hidden_size": d,
+                "intermediate_size": ff,
+                "num_attention_heads": 2,
+                "num_hidden_layers": 2,
+                "num_mel_bins": MELS,
+                "conv_kernel_size": kernel,
+                "subsampling_conv_channels": ch,
+                "subsampling_factor": 8,
+                "subsampling_conv_kernel_size": 3,
+                "subsampling_conv_stride": 2,
+                "causal_downsampling": causal,
+            },
+        });
+        let head = match durations {
+            [] => HeadKind::Rnnt,
+            _ => {
+                json["durations"] = durations.into();
+                HeadKind::Transducer
+            }
+        };
+        let config = Config::parse(&Json::parse(&json.to_string()).unwrap(), head).unwrap();
+        (m.write("fastconformer"), config)
+    }
+
+    fn features(frames: usize) -> Vec<f32> {
+        let mut values = Tiny::new();
+        (0..frames * MELS).map(|_| 2.0 * values.next()).collect()
+    }
+
+    /// The largest difference, to the largest value of `want`.
+    fn apart(got: &[f32], want: &[f32]) -> f32 {
+        assert_eq!(got.len(), want.len());
+        let most = want.iter().fold(0f32, |a, b| a.max(b.abs()));
+        let pairs = got.iter().zip(want);
+        pairs.map(|(a, b)| (a - b).abs()).fold(0.0, f32::max) / most
+    }
+
+    /// The subsampler, the encoder, and the greedy decoders of the GPU, for
+    /// windows that end inside, at, and after a pass of the subsampler.
+    #[test]
+    fn a_transducer_on_the_gpu_gives_the_tokens_of_the_cpu() {
+        let _lock = crate::gpu::test_lock();
+        if crate::gpu::Gpu::get().is_err() {
+            return;
+        }
+        crate::gpu::reset_failures_for_test();
+        for durations in [&[0, 1, 2, 3, 4][..], &[]] {
+            let (mut tokens, mut mixed) = (Agreement::default(), 0);
+            for blank in [0.0, 2.25, 2.5, 3.0, 3.5] {
+                let (dir, config) = tiny(durations, blank);
+                let files = Files::open(&dir).unwrap();
+                let load = |precision, device| {
+                    Parakeet::load_from_files(&files, config.clone(), precision, device).unwrap()
+                };
+                let cpu = load(Precision::F16, Device::Cpu);
+                let other = load(Precision::Q8_0, Device::Cpu);
+                let gpu = load(Precision::F16, Device::Gpu);
+                for frames in [8, 9, 133, 1023, 1024, 1025, 1040, 2051] {
+                    let mel = features(frames);
+                    let (encoded, t) = cpu.encode(&mel, frames);
+                    let (encoded_by_other, _) = other.encode(&mel, frames);
+                    for banned in [&[3, 64, 218][..], &[]] {
+                        let both = |(ids, at): (Vec<usize>, Vec<usize>)| -> Vec<_> {
+                            ids.into_iter().zip(at).collect()
+                        };
+                        let want = both(cpu.decode(&encoded, t, None, banned, None));
+                        let near = both(other.decode(&encoded_by_other, t, None, banned, None));
+                        let (got, _) = gpu
+                            .try_encode_and_decode_tdt_with(&mel, frames, banned, None, || ())
+                            .expect("the decoder of the GPU");
+                        mixed += usize::from(!want.is_empty() && want.len() < t);
+                        tokens.add(&both(got), &want, &near);
+                    }
+                    // A shorter one runs on the CPU here.
+                    if t >= 16 {
+                        let (got, gpu_t) = gpu.encode(&mel, frames);
+                        assert_eq!(gpu_t, t, "{frames} frames");
+                        let far = apart(&got, &encoded);
+                        assert!(far < 0.01, "{frames} frames: the encoder is {far} away");
+                    }
+                    assert!(
+                        gpu.cpu.loaded().is_none(),
+                        "{frames} frames: not on the GPU"
+                    );
+                }
+            }
+            tokens.check(1000, &format!("{} durations", durations.len()));
+            assert!(mixed > 4, "{mixed} windows have both blanks and tokens");
+        }
+        assert_eq!(crate::gpu::failures_for_test(), 0);
+    }
+
+    /// A longer window needs a longer table of positions. When the GPU failed
+    /// while it was made, later short windows read the new buffers, which were
+    /// empty, and gave another text with no error.
+    #[test]
+    fn a_failed_position_table_is_not_used() {
+        let _lock = crate::gpu::test_lock();
+        if crate::gpu::Gpu::get().map_or(true, |gpu| gpu.is_cuda()) {
+            return;
+        }
+        crate::gpu::reset_failures_for_test();
+        let (dir, config) = tiny(&[0, 1, 2, 3, 4], 0.0);
+        let files = Files::open(&dir).unwrap();
+        let gpu = Parakeet::load_from_files(&files, config, Precision::F16, Device::Gpu).unwrap();
+        let (short, long) = (features(1040), features(8 * POSITION_REACH + 80));
+        let (want, _) = gpu.encode(&short, 1040);
+        let fail =
+            |on| crate::gpu::encoder::FAIL_TABLES.store(on, std::sync::atomic::Ordering::SeqCst);
+        fail(true);
+        gpu.encode(&long, 8 * POSITION_REACH + 80);
+        fail(false);
+        assert!(crate::gpu::failures_for_test() > 0, "no table failed");
+        let (got, _) = gpu.encode(&short, 1040);
+        let far = apart(&got, &want);
+        assert!(far < 1e-4, "after the failure the encoder is {far} away");
+        crate::gpu::reset_failures_for_test();
+    }
+
+    /// The frontend of the next window waits for the team of the CPU, and a load
+    /// can hold the team while its tasks upload weights. When this call held the
+    /// lock for uploads, neither of the two ended.
+    #[test]
+    fn a_load_can_upload_while_the_next_window_is_computed() {
+        let _lock = crate::gpu::test_lock();
+        if crate::gpu::Gpu::get().map_or(true, |gpu| gpu.is_cuda()) {
+            return;
+        }
+        crate::gpu::reset_failures_for_test();
+        let (dir, config) = tiny(&[0, 1, 2, 3, 4], 0.0);
+        let files = Files::open(&dir).unwrap();
+        let gpu = Parakeet::load_from_files(&files, config, Precision::F16, Device::Gpu).unwrap();
+        let next_window = || {
+            let (sent, uploaded) = std::sync::mpsc::channel();
+            std::thread::spawn(move || {
+                let mode = crate::gpu::Upload::AtLoad;
+                let layer = crate::gpu::Layer::f32(32, 32, &[0.0; 32 * 32], None, mode);
+                sent.send(layer.is_ok())
+            });
+            uploaded.recv_timeout(std::time::Duration::from_secs(20))
+        };
+        let (_, uploaded) = gpu
+            .try_encode_and_decode_tdt_with(&features(1024), 1024, &[], None, next_window)
+            .expect("the decoder of the GPU");
+        assert_eq!(uploaded, Some(Ok(true)), "the upload waited for this call");
+        assert_eq!(crate::gpu::failures_for_test(), 0);
+    }
+
+    /// The same encoder with int8 weights, whose activations are int8 too
+    /// where the GPU has the instruction.
+    #[test]
+    fn an_int8_encoder_on_the_gpu_is_near_that_of_the_cpu() {
+        let _lock = crate::gpu::test_lock();
+        if crate::gpu::Gpu::get().is_err() {
+            return;
+        }
+        crate::gpu::reset_failures_for_test();
+        let (dir, config) = tiny(&[0, 1, 2, 3, 4], 0.0);
+        let files = Files::open(&dir).unwrap();
+        let load =
+            |device| Parakeet::load_from_files(&files, config.clone(), Precision::Q8_0, device);
+        let (cpu, gpu) = (load(Device::Cpu).unwrap(), load(Device::Gpu).unwrap());
+        for frames in [40, 1031] {
+            let mel = features(frames);
+            let (want, _) = cpu.encode(&mel, frames);
+            let (got, _) = gpu.encode(&mel, frames);
+            let far = apart(&got, &want);
+            assert!(far < 0.05, "{frames} frames: the encoder is {far} away");
+        }
+        assert_eq!(crate::gpu::failures_for_test(), 0);
     }
 }

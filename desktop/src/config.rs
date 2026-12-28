@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
+use voice_stt_desktop::stt::LiveTranscript;
 
 fn config_dir() -> Option<PathBuf> {
     let new = directories::ProjectDirs::from("com", "tdt", "TDT")
@@ -71,6 +72,9 @@ fn salvage_config(content: &str) -> Option<AppConfig> {
     Some(AppConfig {
         auto_paste: json_field(object, "auto_paste").unwrap_or(defaults.auto_paste),
         remove_fillers: json_field(object, "remove_fillers").unwrap_or(defaults.remove_fillers),
+        use_dictionary: json_field(object, "use_dictionary").unwrap_or(defaults.use_dictionary),
+        show_pill: json_field(object, "show_pill").unwrap_or(defaults.show_pill),
+        fix_corrections: json_field(object, "fix_corrections").unwrap_or(defaults.fix_corrections),
         check_updates: json_field(object, "check_updates").unwrap_or(defaults.check_updates),
         hotkey: json_field(object, "hotkey").unwrap_or(defaults.hotkey),
         #[cfg(target_os = "linux")]
@@ -132,6 +136,12 @@ pub struct AppConfig {
     pub auto_paste: bool,
     /// Drop "um", "uh", and similar sounds from transcripts.
     pub remove_fillers: bool,
+    /// Apply saved spellings on the next take without modifying the dictionary file.
+    pub use_dictionary: bool,
+    /// Show the floating pill independently of the recording sounds.
+    pub show_pill: bool,
+    /// Drop the words that the user takes back ("Friday, no wait, Thursday").
+    pub fix_corrections: bool,
     /// Look for a new release at start, every hour, and when the panel opens.
     pub check_updates: bool,
     pub hotkey: String,
@@ -150,6 +160,9 @@ impl Default for AppConfig {
         Self {
             auto_paste: cfg!(windows),
             remove_fillers: true,
+            use_dictionary: true,
+            show_pill: true,
+            fix_corrections: true,
             check_updates: true,
             hotkey: crate::hotkey::HotkeyBinding::DEFAULT.display(),
             #[cfg(target_os = "linux")]
@@ -197,6 +210,15 @@ impl AppConfig {
                 ));
                 Self::default()
             }
+        }
+    }
+
+    /// Where the speech model runs.
+    pub fn device(&self) -> trit::Device {
+        if self.use_gpu {
+            trit::Device::Gpu
+        } else {
+            trit::Device::Cpu
         }
     }
 
@@ -270,8 +292,23 @@ impl Settings {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryItem {
     pub text: String,
+    /// Kept for older builds, which required this field and included delivery.
     pub latency_ms: u64,
+    /// TDT 0.9.40 stored the wait after release here. Keep it separate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transcription_ms: Option<u64>,
+    /// Trit inference time across the windows used for this transcript.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trit_ms: Option<u64>,
     pub timestamp: String,
+    /// Older versions measured only the last window in these fields.
+    #[serde(default)]
+    pub read_secs: f32,
+    #[serde(default)]
+    pub read_ms: f32,
+    /// What the user said, when TDT took a self-correction out of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -282,6 +319,15 @@ pub struct AppStats {
     pub total_transcriptions: usize,
     pub last_latency_ms: u64,
     pub history: Vec<HistoryItem>,
+}
+
+/// What the last takes had, for the Stats page.
+#[derive(Clone, Copy, Debug)]
+pub struct RecentSpeed {
+    /// Median Trit time for entries with this measurement.
+    pub trit_ms: u64,
+    /// The number of takes behind these figures.
+    pub takes: usize,
 }
 
 /// How many recent transcripts stay visible in the stats tab.
@@ -306,27 +352,46 @@ impl AppStats {
     }
 
     /// Adds a take to the totals and to History, in memory.
-    pub fn record(&mut self, text: &str, duration_secs: f32, latency_ms: u64) {
-        let words = text.split_whitespace().count();
-        self.total_words += words;
-        self.total_seconds += duration_secs;
+    pub fn record(&mut self, take: &LiveTranscript) {
+        let latency_ms = take.transcription_ms();
+        self.total_words += take.text.split_whitespace().count();
+        self.total_seconds += take.duration_secs;
         self.total_transcriptions += 1;
         self.last_latency_ms = latency_ms;
-
-        let time_str = crate::clock::local_hms();
 
         self.history.insert(
             0,
             HistoryItem {
-                text: text.to_string(),
+                text: take.text.clone(),
                 latency_ms,
-                timestamp: time_str,
+                transcription_ms: None,
+                trit_ms: Some(latency_ms),
+                timestamp: crate::clock::local_hms(),
+                read_secs: take.read_secs,
+                read_ms: take.read_took.as_secs_f32() * 1e3,
+                said: take.said.clone(),
             },
         );
 
         if self.history.len() > MAX_HISTORY {
             self.history.truncate(MAX_HISTORY);
         }
+    }
+
+    /// The figures of the takes in History that TDT measured, or `None`
+    /// before the first one.
+    pub fn recent_speed(&self) -> Option<RecentSpeed> {
+        let mut times: Vec<_> = self
+            .history
+            .iter()
+            .filter_map(|item| item.trit_ms)
+            .collect();
+        times.sort_unstable();
+        let takes = times.len();
+        Some(RecentSpeed {
+            trit_ms: *times.get(takes / 2)?,
+            takes,
+        })
     }
 
     /// Loads stats.json, applies `change`, and saves it, as one step. The
@@ -351,6 +416,20 @@ mod tests {
     use super::AppConfig;
 
     #[test]
+    fn old_delivery_times_are_not_transcription_measurements() {
+        let mut stats: super::AppStats = serde_json::from_str(
+            r#"{"history":[{"text":"Old","timestamp":"yesterday","latency_ms":900,"read_ms":30,"transcription_ms":0}]}"#,
+        )
+        .unwrap();
+        assert!(stats.recent_speed().is_none());
+        let mut new = stats.history[0].clone();
+        new.trit_ms = Some(70);
+        stats.history.push(new);
+        let measured = stats.recent_speed().unwrap();
+        assert_eq!((measured.takes, measured.trit_ms), (1, 70));
+    }
+
+    #[test]
     fn default_use_gpu_is_false() {
         assert!(!AppConfig::default().use_gpu);
     }
@@ -368,6 +447,32 @@ mod tests {
         assert!(!parsed.use_gpu);
         assert!(!parsed.auto_paste);
         assert_eq!(parsed.model_id, "parakeet-redux");
+        assert!(parsed.use_dictionary);
+        assert!(parsed.show_pill);
+    }
+
+    #[test]
+    fn hidden_pill_survives_reload_and_salvage() {
+        let text = r#"{"show_pill":false}"#;
+        let saved =
+            serde_json::to_string(&serde_json::from_str::<AppConfig>(text).unwrap()).unwrap();
+        assert!(!serde_json::from_str::<AppConfig>(&saved).unwrap().show_pill);
+        assert!(!super::salvage_config(&saved).unwrap().show_pill);
+    }
+
+    #[test]
+    fn disabled_dictionary_survives_reload_and_salvage() {
+        let config = AppConfig {
+            use_dictionary: false,
+            ..Default::default()
+        };
+        let text = serde_json::to_string(&config).unwrap();
+        assert!(
+            !serde_json::from_str::<AppConfig>(&text)
+                .unwrap()
+                .use_dictionary
+        );
+        assert!(!super::salvage_config(&text).unwrap().use_dictionary);
     }
 
     #[test]

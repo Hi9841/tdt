@@ -1,0 +1,1511 @@
+Can you rename getUser to [fetchUser,] {uh, I mean} <loadUser,> and update all the call sites?
+The crash happens on line [214,] {let me look, it's line} <241> of the tokenizer, right after the loop exits.
+Put the sidebar on the [left,] {hmm, on second thought} <right,> and make it collapsible.
+Wait for the CI to go green before you touch the lock file.
+We use pnpm in this repo, not npm, so please delete that package-lock file.
+Add a dark mode toggle in the [footer,] {oops, in the} <header,> next to the avatar.
+Hey Priya, the memory leak is in the [websocket client,] {my bad, in the} <polling worker.> It never clears the interval.
+No, that is wrong. The test should fail when the token is expired.
+Bump the node version to [18,] {make that} <20,> and see if anything breaks.
+the migration failed on the [orders] table {correction the} <invoices> {table}
+Actually read the file before you edit it, last time you guessed the function names and half of them didn't exist.
+I want that you make the modal [smaller,] {ah no, not smaller,} <wider,> because the table inside is cut on the right side.
+Commit message: fix race condition in [upload] queue. {Strike that,} <download> {queue.}
+Undo the last commit but keep the changes in the working tree.
+Use a [dropdown] for the country field, {hmm, you know what, a} <combobox,> people need to type to search in it.
+[Let's cache the response in Redis.] {Scratch that.} Just keep it in memory, it's like four kilobytes.
+The p99 went from 80 to [300] milliseconds, {sorry, I misread the graph, to} <180> {milliseconds} after the deploy.
+Can you review my PR when you have time? It's the one that touches the scheduler, number 4412.
+Please ask [Dmitri] to rotate the keys, {hang on, he's on vacation, ask} <Oluwaseun> {to rotate the keys.}
+Remove the border from the cards and give them a very soft shadow instead.
+I'm seeing a null pointer in [parseConfig,] {well, not in parseConfig itself, in} <the function that calls it.>
+Set the batch size to 32 and the learning rate to [1e-3,] {nope, too high,} <3e-4.>
+don't touch the styles just move the button to the right
+move the [login button] to the right {oops the} <signup button>
+Whatever you did to the scroll behavior, revert it. It was better before.
+So the plan is we ship the importer on [Tuesday,] {or rather} <Wednesday,> since Tuesday is the board demo.
+The font on the pricing page should be Inter, size [14.] {Uh. Size} <16.>
+Wait, why did you delete the integration tests? I only asked you to skip the flaky one.
+In the README, change the install command to [brew] install, {ugh, we're not on brew yet, to} <cargo> {install.}
+We need two replicas for the API, [and three for the worker,] {forget the worker, that one scales on its own,} and one for the cron.
+Hold on to the old endpoint for one more release, mobile still calls it.
+Make the error message [red,] {actually} <orange,> red looks like the whole app crashed.
+I think the regression came in with [version 2.3,] {let me think,} <2.4,> because 2.3 was only docs.
+Sorry for the late review, I left a few comments on the retry logic.
+Our training loss is flat after [two] epochs, {I keep saying two, it's} <four,> which makes me think the schedule decays way too early.
+Never mind the warnings, those come from the vendored code.
+delete the feature flag for the new checkout [and the one for the old checkout] {wait leave that one} and then run the type checker
+Can you make the toast disappear after [three] seconds? {Hmm, better} <five?>
+Extract that logic into a hook, call it [useDebounce,] {we already have that one, call it} <useDebouncedValue.>
+Not sure if this is a bug or a feature, but the filter resets every time I switch tabs.
+Tell Ingrid the dashboard is ready for [prod,] {ha, not for prod, sorry, for} <staging.>
+[Add a loading spinner while the report generates.] {Actually, skip the spinner,} <show a skeleton of the table.>
+The columns are in the wrong order. Date first, then amount, then status.
+I pushed the fix to [main,] {oh god, not main,} <my branch,> it's called fix slash double charge.
+Refactor the payment module, but do not change the public interface, and do not rename anything.
+The customer is on the [enterprise] plan, {let me check, they're on the} <team> {plan,} so SSO shouldn't even show up for them.
+Rename the variable x to [count.] {Rather,} <row count,> count is already taken a few lines up.
+Move the [search bar] to the top of the page, {I meant the} <filter bar,> the search bar is fine where it is.
+Check if the bucket is public. If it is, that's a mistake, lock it down.
+The new onboarding is nice but step three feels long, maybe split it?
+okay so the container needs [512] megs {wait it needs} <768> because the jvm eats most of it
+Open the settings, go to integrations, and tell me what you see under Slack.
+Please bring back the old icon, the new one looks like a trash can.
+For the retry use [exponential backoff with five] attempts. {Eh, let's keep it simple,} <a fixed delay with three> {attempts.}
+I would rather have one slow query than forty fast ones.
+Kwame wrote the [parser,] {no, he wrote the} <lexer,> the parser is from Lucía.
+Let's bump the timeout from ten to [thirty] seconds, {hmm, wait,} <sixty,> the cold start on lambda is terrible.
+The endpoint returns a [404] when the user is not logged in, {pardon, a} <401,> and the frontend shows a blank page.
+Then you run docker compose [up,] {sorry, first docker compose} <build,> and it should pull the base image.
+There's no wait group in that function, so main exits before the goroutines are done.
+[Use the red from the brand palette for the badge.] {Forget that,} <use the green one,> it means success after all.
+Ask the agent to stop writing comments that just repeat the code.
+The dataset has [twelve thousand] rows, {excuse me,} <a hundred and twenty thousand,> after we dropped the duplicates.
+I need you to look at the auth middleware, something there is off, the session cookie gets dropped on redirect when the subdomain changes.
+Replace moment with [dayjs,] {or how about} <date-fns,> we already have it in the other package.
+The API should accept JSON and [XML,] {what am I saying, JSON and} <CSV,> nobody sends us XML.
+Stop the server, clear the cache, start it again, and send me the first ten lines of the log.
+ship it [today] {eh tomorrow} <tomorrow morning> when everybody is online
+Can we use a [slider] here? {Mmm, a slider is bad on mobile, a} <stepper?> With plus and minus.
+Yes, no problem, I can take the on-call shift from Hiroshi.
+This function is [never called,] {okay that's not true, it's} <only called from the tests,> so we can delete it.
+The bug is in the date picker. When I choose the 31st, and then go to a month with 30 days, it jumps two months.
+Please add an index on [user] id, {apologies, on} <account> {id,} that's the column in the where clause.
+Let me rephrase the ticket, right now nobody understands what it asks for.
+We store the embeddings in [Pinecone,] {we moved, it's} <pgvector now,> so the cleanup job has to change too.
+[Write a unit test for the date formatter.] {Changed my mind,} <write a snapshot test for the whole component.>
+I actually like the old layout more, it had fewer boxes.
+Give the card a border radius of [8 pixels,] {let's say} <12,> and take out the divider under the title.
+Do we need the polyfill or can we drop it?
+Fix the typo in the hero, it says recieve instead of receive.
+The deploy is blocked by [Ana's] PR, {uh, not Ana's,} <Anya's,> the one with the schema change.
+run the linter on the [whole repo] {nah just the} <files i changed> and fix what it finds
+You can squash the first [two] commits, {hmm, the first} <three,> and leave the last one as it is.
+What I mean is that the cache key has to include the locale.
+Please set the [max] width of the text column to 65 characters, {hang on, the} <min> {width,} it collapses to nothing on small screens.
+The rollback took [forty minutes,] {I exaggerate, it took} <about fifteen,> but it felt like forty.
+Go through the components folder and list every file that still uses the class syntax.
+The agent keeps saying the tests pass. They do not pass.
+Install the package [globally.] {Well, better} <as a dev dependency,> otherwise CI won't have it.
+Hey, quick one, does the staging database get reset every night or every week?
+On the settings page, group the notifications under one heading, [and put the billing first,] {strike the billing part,} and make the save button sticky.
+Tomás, can you check whether the webhook secret in [prod] matches the one in Stripe? {Wrong env, in} <staging?>
+We trained on [A100s,] {correction, we trained on} <H100s,> and it took a bit over nine hours.
+Use the existing Button component instead of writing a new one.
+Turns out the 500s come from the [image resizer,] {no no no, from the} <PDF export,> it runs out of file handles.
+Make a new branch from [develop,] {I always say develop, from} <main,> and cherry-pick the two commits about the header.
+Okay so I have this form with like six fields, and when you press enter in any of them it submits. I want that enter goes to the next field, and in the [last one] it makes a new line, {ah, how do I say, in the} <notes field,> because people write long notes there and they lose everything.
+Set the memory limit for the worker pod to [2] gigs, {let me correct that,} <4> {gigs,} and leave the request at one.
+Create a new file called [helpers.py,] {we said no more helpers files, so} <text_cleaning.py,> and move the three regex functions there.
+In the changelog, put this under [fixed,] {it's not a fix really,} <changed,> and mention the ticket number.
+When the upload fails, show the retry button and [clear] the selected file, {clearing it is annoying,} <keep> {it,} so they only have to click once.
+Wait until the animation ends, then remove the element from the DOM.
+Is it wrong to put business logic in the serializer? I never know.
+the health check should return [200] {i mean} <204> with an empty body
+Mei found the cause, it's the TTL on the [DNS record,] {hmm, wait, it was the} <certificate cache,> so new pods get the old cert for an hour.
+Set the default sort to [newest] first, {actually} <oldest,> support wants to work the queue in order.
+Please do not refactor anything while you fix this, I want a small diff.
+The eval ran on [five hundred] prompts, {looking at the sheet, it's} <four hundred eighty,> and the new checkpoint wins on 61 percent.
+Schedule the retro for [Thursday at four,] {Thursday's a holiday for the Lisbon folks,} <Friday at eleven,> and invite the whole platform team.
+In the nginx config, set the client max body size to [10] megabytes, {that's too small for the videos,} <200,> and reload it.
+Actually, that works great, leave it like this.
+put the helper in [lib] {that's not how we name it here} <utils> next to the other date stuff
+The access token expires after [an hour,] {that was the old setup,} <fifteen minutes,> and the refresh token after thirty days.
+We should [drop] the index before the bulk insert, {wrong word,} <disable> {it,} and turn it on again after.
+Could you look why the search is so slow? It scans the whole table, not the index.
+[Center the logo.] {Rewind.} <Left-align the logo,> and give it the same padding as the menu items.
+Svetlana says the job ran [twice,] {three times, sorry, she said} <three times,> once for each region.
+Remove the sorry message from the error page, it sounds childish.
+I would like the tooltip to come up [immediately,] {maybe not immediately,} <after like 300 milliseconds,> otherwise it flickers when you move over the toolbar.
+The fix is one line in the [Dockerfile,] {brain fart, the} <compose file,> you just have to map the port.
+Run the migration on staging, wait ten minutes, and if nobody screams run it on prod.
+Hey, the numbers in my last message are not correct, please use the ones in the sheet.
+Let the user pick [one file,] {let me think about it, um, yeah,} <several files,> and show the total size at the bottom.
+The model is [a seven] billion {what is it, it's} <an eight> {billion} one from last spring.
+Please check the logs from [last night,] {sorry, the} <night before last,> between two and three, that's when the alerts came.
+Write the changelog entry in simple English, no marketing words.
+Set up a cron that runs every [six] hours, {hmm, that's a lot of API calls,} <twelve,> and writes the result to the bucket.
+I'd rather keep both buttons, just make one of them secondary.
+Kasia, the page you need is under admin, [billing,] {they moved it,} <organization,> third tab.
+Name the env variable API [URL,] {that clashes with the other one, so API} <BASE URL,> all caps with underscores.
+Don't mock the database in these tests, use the real one in the container.
+the build is broken since [monday] {hmm} <tuesday> because of the new eslint config
+Add a column for [first name and last] name, {people have all kinds of names, just do} <full> {name,} and make it required.
+In the pull request template, remove the checkbox about screenshots, [and the one about tests,] {leave the tests one,} and add a line for the ticket.
+Hmm, I'm not sure that the queue is the problem. Can you print the depth every second and show me?
+Ravi is going to demo the [export] feature, {slip of the tongue, the} <import> {feature,} so please don't deploy anything between three and four.
+The precision is point nine one and the recall is point [eight four,] {I'm reading the wrong row, point} <seven nine,> so we still miss a lot.
+Correct the spelling of the company name in the footer, it's with two t's.
+Convert the images to [PNG,] {sorry, what I want is} <WebP,> and keep the originals in another folder.
+Make the hit area of the close icon at least 44 pixels, my thumb never finds it.
+We could give each tenant its own [schema.] {Or better, its own} <database.> The noisy ones hurt everyone else.
+I think the title should say [Welcome back,] {too cheesy,} <Your projects,> and the subtitle can go.
+Can you split this commit in [two?] {Uh, in} <three?> One for the rename, one for the logic and one for the tests.
+You forgot the empty state. When there are no projects, show a short text and a create button.
+For the animation use ease [in,] {the opposite, ease} <out,> 200 milliseconds, nothing fancy.
+Alright, new idea for the import screen. The user drops a CSV, we show the first ten rows, and he maps the columns with dropdowns. If a column is called email or e-mail or mail we map it on our own. Then there's a button that says import, and while it runs we [block the screen with a big spinner,] {hmm, blocking is bad, people import for minutes, so rather} <show a small progress bar at the bottom,> and they can keep working.
+Set replicas back to [three,] {it was less before, right,} <two,> we pay for nothing at night.
+Ask Femi or Beatriz, one of them has access to the registrar.
+The script takes a path and a [max depth,] {what do we call it,} <recursion limit,> and prints the tree.
+What was the reason we pinned that version, does anybody remember?
+Move all the feature flags from the [database to the config file,] {other way, from the} <config file to the database,> so product can change them without a deploy.
+Close the ticket about the avatars, it's a duplicate of the one from Joon.
+this query needs [a left] join {i said left but it's} <an inner> {join} because we don't want the empty ones
+The new hire starts on [Friday the second,] {it was moved,} <Monday the fifth,> so please have the laptop and the GitHub access ready.
+There's no undo in this editor, so be careful with the bulk edit.
+Pin torch to [2.4,] {hold up, the new CUDA needs} <2.6,> and regenerate the lock file.
+When the list is empty hide the [filters,] {or actually just the} <sort control,> filters can stay.
+It's not a crash, it's a hang. The process is alive but the CPU is at zero.
+Use [snake case] for the JSON keys, {the frontend will kill me,} <camel case> {for the keys,} and document it in the API guide.
+Hi Marek, I reviewed your branch. Mostly good. In the [cache module] you catch every exception and then swallow it, {I got the file wrong, that's in the} <storage module,> so when the disk is full nobody will ever know. Please log it at least, and maybe raise it again.
+Please never commit directly to main again, even for a typo.
+The gap between the cards should be [sixteen,] {the design says} <twenty-four,> and on mobile eight.
+The disk on the build machine was full, so I deleted the [old images,] {let me be exact, the} <images older than thirty days,> and the build is green again.
+Add rate limiting to the [login] endpoint, {hmm, it's really the} <password reset> {that gets hammered,} five requests per minute per IP.
+Next to each comment show the author, the date, [and the avatar,] {leave the avatar out, it's too busy,} and a small menu with edit and delete.
+My mistake, I tested it on the old build. On the new one it works.
+Give Noor write access to the [infra] repo, {uff, not infra, the} <docs> {repo,} she only has to fix some pages.
+Sort by [price,] {by} <popularity> {is smarter,} and show twenty per page.
+Whoever is on call this week, please mute the disk alert for the old cluster.
+I set the [temperature] to zero point nine, {that's the wrong knob, I set} <top p,> and now the answers are much less random.
+The tests need about [two] minutes on my machine, {lies,} <six,> and more like ten on the runner.
+Take the first [paragraph] of the readme, {the first} <two paragraphs,> {really,} and use that on the landing page.
+Look at the screenshot, the text goes over the edge of the card when the name is long. Cut it with an ellipsis.
+Let's name the package [fastgrid,] {taken on PyPI,} <quickgrid,> all lowercase, and reserve it today.
+The websocket should reconnect after [one second,] {that hammers the server,} <a random time between one and five seconds,> and give up after ten tries.
+I have a question about the token refresh. Do we do it in the client or on the server?
+Archive the old Slack channel and invite everyone to [team-backend,] {sorry, wrong one,} <team-platform.>
+Generate the thumbnails [when the user uploads the file.] {Nah, generate them} <on the first request,> most files nobody ever opens.
+You are right, my bad, the flag was already there.
+Hey Yusuf, the design for the empty state is in Figma, page [three,] {uh, page} <four,> under the big blue frame.
+Change the primary color to indigo [500,] {a bit darker please, indigo} <600,> and check the contrast on the white background.
+The function should take a list of ids and return a [list] of users, {duh, a} <map> {of users} by id, so we don't loop twice.
+Don't wait for me with the release, I'm on a plane until six.
+For now hardcode the [currency to euros,] {the} <locale to German,> {I mean,} and leave a to-do.
+In the k8s manifest the readiness probe points to port [8080,] {it's, uh, where is it,} <9090,> so the pod never gets ready.
+Can somebody approve the [Terraform] PR? {It's not Terraform anymore, the} <OpenTofu> {PR?} I need it before lunch.
+Sorry but I don't agree with this comment, the lock is needed because two workers can pick the same row.
+The old API gives you a page number, the new one gives you a cursor.
+The import script skips [the first row,] {uh, let me rephrase,} <every row with an empty id,> and nobody gets a warning about it.
+Undo your last change, the header is completely gone now.
+Merge the [billing] branch first, {hold on, billing depends on the} <accounts> {branch,} and tag me when it's in.
+No, I don't want a new dependency for this. Write the ten lines yourself.
+We load the config from [an environment variable,] {that was before,} <a YAML file,> and the path comes from the command line.
+can you make the sidebar [darker] {sorry} <lighter> the text is hard to read
+Set up an alert when the error rate goes over [five] percent, {five is way too late,} <one,> for ten minutes.
+Actually it's the other way around, the client calls the server every minute.
+Please translate the buttons to [Portuguese,] {to be precise,} <Brazilian Portuguese,> and leave the product names in English.
+The bug only happens in [Firefox,] {what did Thandiwe say,} <Safari,> {Safari,} when the window is smaller than the video.
+I don't mean the unit tests, I mean the ones that run against the real API.
+Try it with [greedy decoding,] {sorry, with} <beam search,> width four, and compare the word error rate.
+Remove the [second] argument from the constructor, {I counted wrong, the} <third> {argument,} nobody passes it.
+Give me a list of all routes that have no auth check. Do not fix them yet.
+For the invoice PDF the date goes top [left,] {looks weird there,} <right,> and the address under the logo.
+We are not going to support Internet Explorer, whatever sales says.
+Hey team, standup moves to [9:30] {um} <9:45> starting next week, same link.
+The button should be disabled while the request is running, [and turn green after,] {green is overkill,} and go back to normal when it's done.
+Let me know if I should rebase or if a merge commit is okay.
+Name the class [DataManager,] {I hate managers,} <ProjectStore,> and put it in its own file.
+The latency budget is [100] milliseconds, {I wish,} <250> {milliseconds,} from the end of speech to the first word on the screen.
+Please write the summary in German instead of English, it goes to a customer in Graz.
+There is a deadlock between the [reader and the writer,] {let me look at the trace again, okay, it's between the} <writer and the flush thread,> and it only shows up under load.
+Change the text on the button from Submit to [Send,] {hmm,} <Send message,> and make it full width on mobile.
+Wait a second before you retry, otherwise the server blocks us.
+I need a script that reads the CSV, groups by [country,] {argh, by} <region,> and prints the total for each one.
+Replace the magic number with a constant called seconds per [hour,] {24 times 3600, so that's seconds per} <day,> and use it in both files.
+We tested the new prompt on [Sonnet,] {typo in my notes,} <Haiku,> and the format was right in 97 of 100 cases.
+The variable is called retry count but it counts the attempts, not the retries.
+Set the flag to [true] by default, {that breaks old installs,} <false,> and write it in the release notes.
+is there a reason why this function is async it never awaits anything
+Can you write a migration that adds [a nullable] column, {make it} <a non-null> {column} with a default of zero?
+The queue consumer is written in [Rust,] {the producer is Rust,} <Go,> and it eats the messages one at a time.
+Please round the prices to two decimals and add the currency sign [in front,] {it's Europe, so} <after the number,> and use a comma for the decimals.
+Sorry, I pushed the wrong branch yesterday, please ignore the preview link.
+In line 88 it should be less than, not less than or equal.
+Let's meet with the vendor on [Wednesday] at two, {Wednesday's gone already,} <Thursday,> and bring the numbers for egress.
+Set the z-index of the dropdown to [10,] {the modal is on 50, so I guess} <60,> it hides behind the dialog right now.
+okay new task go to the settings page and add a section called danger zone with a red border and inside put [delete workspace] {scratch delete workspace} <export data> and leave workspace
+Revert means revert, please don't write new code on top of it.
+The daily report goes to Amara and [Jonas,] {Jonas left, Amara and} <Hye-jin,> every morning at seven.
+Why is there a sleep of two seconds in the login flow?
+I want the numbers in the table [centered,] {you know what I mean, not centered,} <right-aligned,> with the same number of decimals.
+Our S3 bill doubled because the old [backups] never get deleted, {it's not the backups,} <build artifacts,> so please add a lifecycle rule.
+The agent should ask before it deletes files. It should not ask before it reads them.
+Compile it with [O2,] {or let's go crazy,} <O3,> and tell me the size of the binary.
+Don't forget to stop the GPU machine when the run is done, it costs four dollars an hour.
+Add the [email] as a unique key, {people share emails,} <username,> and return a clear error when it's taken.
+Mark the function as [deprecated,] {okay we don't need to be that nice,} <private,> and fix the two places that call it.
+On the chart, use [bars] for the revenue, {bars look heavy with that many days, use} <a line,> and show the value on hover.
+We've got three environments, dev, staging and production, and each one has its own key.
+Point the DNS to the load balancer in [Frankfurt,] {ah wait, that one is gone, load balancer in} <Dublin,> and keep the TTL low until Friday.
+Update the docs, the CLI has no dash dash force flag anymore, it was renamed to dash dash yes.
+Add [a confirm dialog before] the delete, {dialogs are lazy, add} <an undo toast after> {the delete,} with five seconds to click it.
+The problem isn't the model, it's the prompt.
+Reduce the learning rate by a factor of [ten] every five epochs, {let's be careful,} <two,> and stop when the validation loss goes up.
+Hmm, wait for Lindiwe's answer first, maybe we don't need any of this.
+Cache the result for [an hour,] {hmm, prices change more often, so} <five minutes,> and clear it when an admin edits the product.
+In the test, wait for the spinner to disappear instead of sleeping for three seconds.
+Let's use [Playwright] for the end to end tests, {we already have} <Cypress> {in the repo,} and start with the checkout.
+Return a promise from this function so that the caller can wait on it.
+The container runs as [root,] {let me see the Dockerfile, ah okay,} <user 1001,> so it can't write to that folder.
+You changed the wrong file. I said the footer of the email, not the footer of the site.
+Bug report. When I paste a text with line breaks into the title field, the whole layout jumps. Expected, the line breaks are removed. Tested on Windows [11 with Chrome,] {that was my other machine, here it's Windows} <10 with Edge,> happens every time.
+Hide the scrollbar in the menu, but not in the code blocks.
+Put the total at the [bottom of the table,] {people never scroll, put it at the} <top,> in bold.
+Forget about IE and old Edge, we only support the last two versions of each browser.
+Use one [thread] for the audio and one for the UI, {better one} <process> {for the audio,} because the UI sometimes freezes.
+The regex should match [three] digits, {let me count,} <four,> a dash and two letters.
+I mean, sure, we can do it in SQL, but then nobody can test it.
+The loader should fade out in 150 ms and the content should not move when it's gone.
+Generate types from the [GraphQL schema,] {we have no GraphQL here, from the} <OpenAPI spec,> and commit them.
+Delete the lock file, install again, and if it still fails, delete node modules too.
+[Let's start with the Android app.] {Hmm, on reflection,} <let's start with the web app,> because everything else reuses that API.
+Please make the notification sound [louder,] {it's not about the volume,} <shorter,> right now it goes on for two seconds.
+Drop me a message when the backfill is through, I'll turn the cron on again.
+The dashboard shows the time in [UTC,] {UTC is what I want, it's in} <my local time,> and that confuses everybody in the incident channel.
+Refactor the [auth service] so that the token check is its own function, {I'm in the wrong tab, the} <session service,> and add a test for the expired case.
+Give the hero image a max height of [600] pixels, {on a laptop that's everything, so} <420,> and crop it from the bottom.
+In my last commit I [renamed] the config keys, {renamed is too much, I} <sorted> {them,} nothing else changed.
+Tell the agent to read the whole file first, not only the first hundred lines.
+we ship on [android] first {i always swap them} <ios> and two weeks later the other one
+The tokenizer has a vocabulary of [32,000,] {with the special tokens} <32,064,> so the last layer has the wrong shape.
+Let's put a banner on top that says maintenance on [Sunday,] {we moved it to maintenance on} <Saturday,> from six to eight in the morning.
+Remove the word actually from the tooltip, it sounds like we argue with the user.
+[Add a retry to the payment call.] {Bad idea, we'd charge people twice.} Just show the error and let them press the button again.
+I need the list sorted by [created] at, {let's take} <updated> {at,} newest on top, and the archived ones at the end in grey.
+Chiamaka is right, the lock should be taken before the read, not after.
+What happens when two people edit the same document? Right now the last one wins, and I think that's fine, but we should [lock the document,] {locking is a pain,} <show who else is in there,> like a small avatar at the top right.
+Add type hints to [all the functions] in this module, {that's a lot of noise,} <the public functions,> and run mypy in strict mode.
+The background job runs as the [user,] {let me look at the code, it runs as the} <system account,> that's why the permission check passes.
+In the SQL, use a [subquery,] {make it a} <CTE,> it's easier to read, and give it a good name.
+Sorry about the noise in the channel, I was testing the new bot.
+The first request after a deploy takes [eight] seconds, {sorry guys,} <eighteen> {seconds,} because the model loads lazily.
+Make a list of what we need for the release, the changelog, the screenshots, the store text, and a new icon.
+You should not catch the exception here, let it go up, the framework makes a 500 out of it.
+For the badge I was thinking [purple,] {purple is taken by the beta label,} <teal,> with white text.
+The GPU has [16] gigs, {it's the other model, the one with} <24> {gigs,} so a batch of 48 should fit.
+Hey Aisha, can you send me the [design] for the onboarding? {I have the design, I need the} <copy> {for the onboarding?}
+Rename the test folder to [spec,] {everyone will hate it, let's keep it simple,} <tests,> plural, like in the other repos.
+Lower the log level of this message to [info,] {even info is noisy,} <debug,> it fires on every request.
+Do you think that is a mistake or did they do it on purpose?
+Put the API key in the [env file,] {the env file is in git, God help us,} <secret manager,> and rotate the one that leaked.
+Okay, I looked at it again and I still think the bug is on their side, but let's add a workaround until they answer.
+Make the [first column] of the table sticky, {what I need is the} <header row,> so you always see what is what.
+The migration should run in [one transaction,] {it's forty million rows, so} <batches of ten thousand,> with a short pause between them.
+Never edit the generated files by hand, change the template and run the generator.
+Shorten the intro to [three] sentences, {better} <two,> and move the rest to an FAQ.
+Kill the process on port [3000,] {it's Vite, so} <5173,> and start the dev server again.
+The coverage went down from 81 to [71] percent, {I can't read,} <77> {percent,} because the new module has no tests.
+When I say delete I mean soft delete, just set the deleted at column.
+[Fix the flaky test by adding a sleep.] {Ugh, I hate myself for saying that.} <Fix the flaky test by waiting for the event.>
+The logo in the email should link to the [homepage,] {marketing wants it to go to the} <pricing page,> with the campaign parameter.
+use the [medium] model for the drafts {small is enough} <small> and the large one for the final text
+Put a limit of [200] characters on the bio, {Twitter style,} <280,> and show a counter when there are less than twenty left.
+Two things. First, the export button does nothing in Safari. Second, the exported file is named [undefined] dot csv, {I just checked again,} <null> {dot csv,} which is not much better.
+The webhook has to answer in [five] seconds, {according to the docs} <three> {seconds,} or they send it again.
+Hold the shift key and click to select a range, that's what people expect.
+Swap the order of these two steps, build first and test second.
+Move the business logic to the [frontend,] {wow, I'm tired, move the business logic to the} <backend,> and let the frontend only show what it gets.
+Set the quantization to [4] bit, {the quality was awful, go with} <8> {bit,} and measure the memory again.
+We don't need a wait here, the call is synchronous.
+Deploy the docs site to [GitHub] Pages, {we need redirects, so} <Cloudflare> {Pages,} and set up the custom domain.
+Jorge said that the [index] was missing, {let me read his message, right, the} <foreign key> {was missing,} and that's why we got orphan rows.
+Undo and redo should also work for the color changes, right now they only work for the text.
+Move the filters into a [popover,] {on mobile it has to be a} <bottom sheet on mobile and a popover on desktop,> and remember the last choice.
+Hello Rasmus, thanks for the PR. One thing, the function returns [undefined] when the list is empty, {hmm, I read it again, it returns} <null,> and all other functions here return an empty array. Could you do the same?
+The unit is wrong, it should be milliseconds and not seconds.
+Install [ripgrep] on the CI image, {ripgrep's already there, I need} <fd,> because the script calls it.
+I can't reproduce the crash with the [debug] build, {I mixed them up, it's the} <release> {build,} so maybe it's a race.
+Keep the old function as an alias, mark it deprecated, and remove it in version five.
+Set the font weight of the headings to [bold,] {bold is shouting,} <semibold,> and the line height to 1.2.
+We get around [a thousand] sign-ups a day, {on a good day, let's say} <six hundred,> and half of them never confirm the email.
+The cancel button should be on the left and the save button on the right, as on every other page.
+In the Makefile there's a target called [deploy,] {scratch that, it's called} <release,> run that one and paste the output.
+the agent wrote a new function but we have already one that does the same please use the old one
+Compare the two branches and tell me what changed in the [API,] {the API didn't change, look at the} <database models,> especially the nullable fields.
+[Sort the imports in every file.] {Never mind, the formatter does that.} Remove the unused variables.
+The dropdown opens [upwards,] {it should open upwards but it opens} <downwards,> so the last items are outside of the window.
+Before you start, tell me your plan in three sentences and wait for my okay.
+Write the error messages for [developers,] {for normal people, sorry,} <normal people,> no stack traces, no codes.
+Oluwatobi, the new embedding model gives us recall at [five] of 0.88, {I should say at} <ten,> and it's three times cheaper.
+Use a queue between the API and the renderer, or a simple table with a status column, both are fine for me.
+In production we have Postgres [14,] {we upgraded in June, so it's Postgres} <16,> you can use the new merge syntax.
+Highlight the row when you hover, [and make the whole row clickable,] {hmm, not the whole row, people want to copy the text,} and put a small arrow at the end.
+Make sure that nothing blocks the main thread, not the network, not the disk, not the model.
+The feature is behind a flag for [all users,] {let me start over, for} <users outside the EU,> because legal still checks the consent text.
+Reply to the reviewer that I'll fix the [naming] now, {sorry, the} <docs> {now,} and do the naming in a follow-up.
+Paste the stack trace into the ticket, the whole thing, don't cut it.
+We should thank [Nikolai] for the patch, {it was from} <Nikita,> {sorry,} and mention the name in the release notes.
+The slider goes from zero to [ten,] {like the volume in the other app, zero to} <one hundred,> in steps of five.
+Please run it a second time, the first run has always a cold cache.
+Create an issue titled search [is slow,] {too vague, search} <takes four seconds with more than ten thousand notes,> and assign it to me.
+Tag the image with the [branch name,] {tags with slashes don't work, so use the} <short commit hash,> and push it to the registry.
+Please make a small CLI tool that takes a folder and finds duplicate photos. It should compare them by [file name,] {file name is useless, two phones make the same names, so compare them by} <a hash of the pixels,> and print the pairs with their paths. Do not delete anything, only print.
+Open the socket on [localhost only,] {can't do that in Docker, on} <all interfaces,> and protect it with the token.
+The commit that broke it is [a3f,] {wrong line,} <a4f,> you can see it in the bisect output.
+Actually, can you first tell me how the cache works before we change it?
+Sort the [tests] by duration, {I want to say the} <test files,> slowest first, and show the top ten.
+We have to support [right to left languages] in this release, {this is not for this release, my mistake, only} <long German words,> so check that the buttons can grow.
+The user clicks delete, then the row [disappears immediately,] {how should I put it, the row} <turns grey for five seconds with an undo link,> and after that it's really gone.
+Wait, is the staging environment down again or is it only me?
+Run the benchmark [five] times, {five isn't enough with this noise,} <twenty,> and give me the median.
+Can you check if [Emre] is still an admin? {Not Emre, he left ages ago,} <Ebru?>
+Set the page title to [Dashboard,] {wait, in the design it says} <Overview,> with the workspace name behind it.
+This endpoint should be a [GET,] {it changes data, so a} <POST,> with the id in the body.
+Compare Postgres and MySQL for this use case, and don't just tell me it depends.
+I took the numbers from [Grafana,] {hmm, from} <the billing export,> that's why they don't match yours.
+Please review the pull request from Dalisay, but be gentle, it's the very first one.
+Put the timeout in the [client,] {what was I going to say, in the} <gateway,> so all the clients get it for free.
+On save, validate the form, and scroll to the first error. If there's no error, [close the dialog,] {don't close it, they might edit more, just} <show a green check for a second,> and save in the background.
+Instead of a boolean, use an enum with three values, open, closed and archived.
+git says the branch is [ahead] by three commits {behind sorry} <behind> {by three commits} so pull first
+For the training data drop everything [under three] seconds, {those are the good ones, drop everything} <over thirty> {seconds,} and everything without a transcript.
+The tests are not flaky, the code is flaky.
+We need to renew the certificate before the [twelfth,] {let me check the calendar, the} <ninth,> otherwise the app stops working for everyone.
+Use the [accent color] for the links, {the accent is for buttons only, use the} <text color with an underline> {for the links,} it's calmer.
+Do not fix the warnings by turning them off.
+Give me five names for this feature, short, no puns, and nothing with AI in it.
+Tell QA that build [418] is the one to test, {tell them it's} <421,> 418 has the login bug.
+The parser breaks on empty lines. Skip them, [and log a warning for each,] {logging that would fill the disk,} and carry on.
+Your summary says that you ran the tests, but I see no test run in the log.
+Limit the upload to images, so JPEG, PNG and [GIF,] {we don't want GIFs, so JPEG, PNG and} <WebP,> and max five megabytes.
+I'm sorry, but this pull request is too big to review, can you split it?
+Rewrite this in a [functional] style, {I don't care about functional, a} <simpler> {style,} with early returns and no nested ifs.
+Replace the placeholder with a real label above the field, and link the two with [a class,] {uh, not a class, with} <an id.>
+Everything that comes from the user has to be escaped, no exceptions.
+We pay [three hundred dollars] a month for logs, {I looked it up,} <three hundred and eighty dollars,> and nobody ever reads them.
+Remember to say no to cookies in the test browser, otherwise the banner covers the button.
+The arrow keys should move the selection. Enter opens the item, [and escape clears the search,] {escape closes the whole thing, scrap that part,} and typing a letter jumps to the first match.
+Add a script to package.json called [check types,] {we use colons, so} <types colon check,> that runs tsc without emitting anything.
+Let's run the sync every [night,] {make it every} <hour,> the sales people complain about old data.
+If the key is missing, throw. Do not return undefined, do not log and continue, throw.
+We save the audio as [MP3,] {hmm, what's the thing without loss,} <FLAC,> and we delete it after thirty days.
+Show the diff in a [split view] by default, {this doesn't fit on my laptop,} <unified view,> and remember what the user picked.
+Rename master to main in all the repos, and check the CI files for the old name.
+Hide the price for [logged out users,] {how was it, hide it for} <users without a plan,> and show a contact button there.
+Assign the bug to [Hamza,] {sorry, Hamza is on parental leave,} <Leilani,> and set the priority to high.
+Use [curl] to download the model, {curl isn't on the slim image,} <Python> {to download it,} and check the hash after.
+Our error budget for this month is gone, so please no risky deploys until the [end of the week,] {until the} <first of next month.>
+add a test that opens the menu with the keyboard and one that closes it with escape
+The function takes the width and the height, in [inches,] {in pixels, you idiot, in} <pixels,> and gives back the ratio.
+Could you take the [morning] shift on Saturday? {Gosh, no, the} <evening> {shift?} Morning is Pavel.
+Cancel the deployment if the smoke test fails, and tell the channel why.
+I want the changelog as a [table,] {a table is hard to read on the phone,} <list,> newest version on top.
+The camera permission should be asked when the person taps scan, not when the app starts.
+Fine-tune on the [English] part of the data first, {what am I saying, it's a} <Spanish> {model,} and keep ten percent for validation.
+You are using the wrong Node version, nvm use fixes that.
+On the profile page there's too much space between the [avatar and the name,] {let me look again, the} <name and the bio,> cut it in half.
+The model gets worse after we [pruned] it, {pruning was the other experiment, after we} <quantized> {it,} mainly on the short clips.
+Add a comment there why we need the timeout, nobody will understand it in a year.
+Please prepare the slides for [Monday,] {gotta be earlier,} <Friday noon,> so that Olena can read them before the weekend.
+So basically what I need is a table with three columns, name, role, last seen. The last seen should be relative like two hours ago. When I click on a row a [modal opens] with the details, {uh, we have too many modals already, so when I click a} <panel slides in from the right> {with the details,} and in there I can change the role or remove the person. And the table should have a search on top.
+We could add Kafka here, or we could not and sleep well.
+Take out the console logs [and the comments,] {oh the comments can stay,} and then format the file.
+Let the build fail when the bundle is bigger than one [megabyte,] {we're at 1.3 now, so let's say one} <and a half megabytes,> and print the five biggest modules.
+The first argument is the source, the second one is the target, please don't mix them up like I did.
+Keep the previous version of the prompt in the repo, we might need to go back.
+Store the dates as [strings,] {please don't listen to me,} <timestamps in UTC,> and format them in the UI.
+The scroll position should stay when I go back from the detail page. At the moment it jumps to the top.
+in the dockerfile copy the [source] first {i mean the} <lock file> then install and then copy the rest
+The customer in Osaka sees [prices in dollars,] {that's normal, what they see is} <dates in the American format,> and they find it confusing.
+For the empty search result, write something like [no results found,] {that's so cold, write} <nothing here yet, try another word,> and show the last three searches.
+Can we have the numbers per week and not per day?
+Give the endpoint a [limit] parameter, {limit and offset, ugh, cursor,} <cursor> {parameter,} and return fifty rows by default.
+The sticky header covers the anchor targets, so add a scroll margin of [the header height,] {plus a bit, let's just say} <ninety pixels.>
+Add a keyboard shortcut for search, control [F,] {no, control} <K,> like in every other app.
+Wait, I see it now, the variable is shadowed inside the loop.
+The new table needs [five] columns, {sorry,} <six,> I forgot the tenant id.
+Use [useEffect] for this, {actually no,} <useMemo,> there's no side effect at all.
+Reviewer notes. The naming is good, the tests are good, but the function is two hundred lines long, please cut it.
+I'll be back at [two,] {I mean} <three,> can you keep an eye on the deploy?
+change the port in the env file to [8080] {sorry} <8081> the other one is used by the proxy
+Move the login form to the center of the page [and make it blue,] {scratch the blue,} and give it a bit of shadow.
+The regression started between [v1.8 and v1.9,] {wait, I mean between} <v1.9 and v1.10,> somewhere in the renderer.
+Please undo the change in the config file, I only wanted the change in the component.
+Our main table is around [forty] gigabytes, {wait,} <four hundred,> so a full scan is out of the question.
+The PM wants a [weekly] email, {not weekly, sorry,} <monthly,> with the top five projects.
+Should we use tabs or a sidebar here? I'd say tabs, there are only three sections.
+Let's give the contractor [admin] rights, {oh no no no,} <read only> {rights,} for the first two weeks.
+Don't use any, use unknown and narrow it down.
+Take the [last] element of the array, {I meant the} <first,> and pass it to the reducer.
+When the user is offline, we show a [popup,] {actually, a popup is too much,} <small bar at the top,> and we queue the changes.
+You can cancel the old run, the new one has the same settings.
+Hey Wei, could you restart the runner? It's stuck since [this morning,] {well,} <last night,> and the queue is getting long.
+Rename the button to [Create,] {or, hmm, wait,} <Add project,> create sounds like we make it from nothing.
+The tests should be next to the source files, not in a separate folder.
+Change the SELECT star to only the columns we need, [id, name and email,] {scratch that,} <id and name,> we shouldn't touch the emails.
+The model was trained on data until [March,] {actually} <May,> so it knows the new API.
+If something is not clear, ask me, don't guess.
+okay the plan for the sprint is search then billing then [notifications] {no notifications can wait} <exports> and that's it
+Send the crash report to [Sentry,] {we don't use Sentry anymore, I mean} <our own collector,> without the user's file paths.
+Actually, the way it is now is fine, just fix the padding.
+The cat walked over my keyboard, sorry, please ignore the last message.
+I'd like to see the [mean] latency per region, {what I want is the} <median> {latency per region,} the mean hides everything.
+Put the feature flag in LaunchDarkly, [on] for everybody, {wait, no,} <off> {for everybody,} and we turn it on for our own team first.
+Use a border of [two pixels,] {sorry,} <one pixel,> and the grey from the design tokens.
+Wrong. The bug is not in the driver, the bug is in how we call the driver.
+Run the seed script [before] the migration, {I mean} <after,> obviously, the tables have to exist first.
+Set up a new repo with TypeScript, Vite, [Jest,] {make that} <Vitest,> and a basic GitHub action that runs the tests.
+On second thought, your first version was better, please bring it back.
+Alright so the pipeline. We read the events from the queue, we clean them, we join them with the users table, and then we write them to [Snowflake.] {Sorry, BigQuery,} {we write them to} <BigQuery.> The join is the slow part, it takes about two hours, and I think it's because the users table isn't partitioned.
+Oops, that was meant for the other channel.
+The icon for the archive should be a [folder,] {folder is taken, a} <box,> with a small arrow down.
+Could you [explain how the scheduler works,] {actually don't explain it,} <draw me a diagram of the scheduler,> with the states and the arrows.
+We call the API with a page size of [100,] {the limit is, wait,} <50,> so for the whole list it makes forty requests.
+The PR needs one more approval, from Tunde or from someone in security.
+Set the opacity of the overlay to [0.8,] {hmm, too dark,} <0.5,> and close it when I click outside.
+We never agreed to delete the old accounts, we agreed to deactivate them.
+Give me the [commit] that added this line, {or the} <pull request,> {better,} I want to read the discussion.
+Actually write the code, don't only describe it.
+The script fails on Windows because of the [slashes in the paths,] {I looked again, it's the} <line endings,> git converts them on checkout.
+Hello, the staging login gives me a [403,] {ah no, a} <503,> since about ten minutes. Is somebody deploying?
+Put this query behind the cache, and when the cache is empty, wait for the first result instead of sending ten queries.
+Bump [react] to the latest version, {I mean} <react-query,> and check the breaking changes, the hooks have new names.
+[Write the docs first.] {Forget the docs.} Make a video of the feature, two minutes, no voice.
+I like the second mockup. The colors are calm, the text is big, and nothing blinks.
+Let me say it in another way, the user should never see a spinner for something that is already on the device.
+In the terraform file, change the instance type to t3 [medium,] {t3 what, sorry, t3} <large,> and apply it only to staging.
+We lost [two hours] of data, {let me not exaggerate,} <twenty minutes> {of data,} between the crash and the restart.
+Ask [legal] if we can keep the recordings, {I mean ask} <the privacy team,> and for how long.
+Stop using the word simply in the docs, nothing there is simple.
+Make the search case insensitive, [and ignore accents,] {hmm, actually keep the accents,} and let it match in the middle of a word too.
+the image is too big can you make it [half] the size {or better} <a third of> {the size} and center it
+In the retro, Fatou said we should do [fewer meetings,] {wait, that was Lars, she said we should do} <smaller releases,> and I agree with that.
+Then the function [returns] the sum, {sorry,} <prints> {the sum,} which is why the result is None.
+Nothing is wrong with the query, the index is just not used because of the cast.
+We should measure [CPU time] here, {CPU time's no good on a laptop, I mean} <wall time,> with the charger plugged in.
+Keep the sidebar open on desktop and closed on mobile. If the user changes it, remember it [forever,] {well, forever,} <for the session,> and that's all I need.
+The delete icon is [red] in the light theme {what am I saying, it's} <grey,> and in the dark theme it's red, please make both the same.
+Set the environment to [production,] {God, no, to} <staging,> and run the import again with the small file.
+We have a problem with the [emails,] {sorry not all emails, only the} <password emails,> they land in spam for Outlook users.
+In your refactor you removed the null check, that check was there for a reason.
+Pull the latest image, restart [all the] pods, {not all of them, sorry, restart} <only the API> {pods,} and watch the memory for ten minutes.
+Tell Nkechi thanks for the catch, it was indeed the wrong bucket.
+Make the first letter of every heading a capital, [and every word in the buttons,] {the buttons can stay like they are,} and check the footer too.
+We take the [average] of the last three runs, {actually the} <best> {of the last three runs,} because the machine is noisy.
+The library is called [zod,] {wait, zod is the other one,} <valibot,> it's much smaller, and the API is almost the same.
+The label says optional but the field is required, one of them is wrong.
+Quick correction to the docs, the default port is 4000 and not 3000, please update the page.
+You can rebase the feature branch on [main] {rather on} <develop> before you open the pull request, that's how we do it here.
+In the game loop, call update before [draw,] {hmm, it's called} <render,> and pass the delta time to both.
+Make the enemy spawn every [three] seconds, {make it} <five> {seconds,} level one is already too hard for my kid.
+The player falls through the floor when the frame rate drops, so please use a fixed time step for the physics.
+Connect the sensor to pin [seven,] {wait, seven is the LED,} <nine,> and read it every hundred milliseconds.
+No worries, take your time, the release is not before Thursday anyway.
+The battery lasts [two days] now, {two days, haha, I wish, it's more like} <fourteen hours,> because the radio never sleeps.
+Our iOS app crashes on launch, but only on iPhone [12,] {let me see, on the iPhone} <SE,> and only when the phone was offline before.
+Flash the firmware again with the [old] bootloader, {sorry sorry,} <new> {bootloader,} and keep the serial monitor open.
+In the notebook, drop the rows where the price is [zero,] {I should have said} <negative,> zero is allowed, those are the free samples.
+Actually the notebook is a mess, let's turn it into a proper script with functions and a main.
+Plot the loss for train and validation in one figure, log scale on the [x] axis, {y, y axis, sorry,} <y> {axis,} and save it as SVG.
+Which of the two is right, the README or the code?
+Train a [random forest] as a baseline, {or simpler,} <logistic regression> {as a baseline,} and only then we talk about transformers.
+I don't want a perfect solution, I want one that works on Monday.
+split the data eighty [twenty] {no make it eighty} <ten ten> so we have a real test set
+Make sure the test split has no users from the training split, otherwise the score is a lie.
+The confusion matrix shows that we mix up [cats] and dogs, {those are fine,} <foxes> {and dogs,} mostly in the night pictures.
+[Use the median to fill the] missing ages, {hmm, wait, better} <drop the rows with> {missing ages,} it's only forty rows.
+Your query counts every order twice, because of the join on the items. Count distinct order ids instead.
+The report for [Q2] {pardon} <Q3> is wrong by about four percent, because the refunds are missing.
+In dbt, make this model a [view,] {it takes a minute every time, so a} <table,> and run it once per hour.
+Rename the column amt to [amount,] {we already have an amount, so} <total amount,> and cast it to a decimal.
+Hold on, before you run anything, make a backup of the database.
+Partition the events table by [month,] {let's see, thirty million rows a month, so} <day,> and cluster it by user id.
+The ETL job died at step [two,] {one two three, step} <three,> the one that calls the geocoder.
+I'm not saying it is bad code, I'm saying I can't read it.
+Set the resource request of the pod to [half] a CPU, {what did we measure, right,} <a quarter of> {a CPU,} and don't set a limit.
+Upgrade the cluster to [1.31,] {we can't skip versions, so} <1.30,> first dev, then prod a week later.
+The ingress sends everything to the old service. Please change the selector, not the port.
+Scale the workers down to zero at night, [and on weekends,] {weekends we have the big imports, so not then,} and up again at six.
+Give the service account access to [all the buckets,] {definitely not all,} <the uploads bucket,> and nothing else.
+The Helm chart has a default for the [memory,] {uh, the} <memory limit,> it's 128 megabytes, that's why the pod gets killed.
+Terraform wants to destroy the database. Do not apply. I repeat, do not apply.
+Hey, who has the [password] for the domain registrar? {It's not a password, sorry, the} <recovery code?> We need it to turn on two factor.
+Put the bastion host in the [private] subnet, {duh,} <public> {subnet,} and only allow our office IP.
+Reading the postmortem, I think the real mistake was that nobody got the alert, not the bug.
+Cloudflare caches the HTML for [ten minutes,] {where did I see that, um,} <four hours,> so after each deploy please purge the cache.
+write a bash script that deletes the logs older than [seven] days {hmm thirty} <thirty> {days} and run it with cron every sunday
+The secrets are mounted as [environment variables,] {let me look at the pod, they're mounted as} <files,> under slash run slash secrets.
+We could move to a single region, sure, but then the people in Sydney wait three hundred milliseconds for every click.
+The healthcheck is too strict. If one of the replicas is slow we restart [everything,] {okay, not everything, we restart} <the whole deployment,> and then for two minutes nothing works.
+When you say done, does it mean merged or deployed?
+Change the [subject] of the invite email, {the subject is okay, change the} <preview text,> it shows some random CSS right now.
+Hey Goran, the button in the newsletter goes to a 404, it should go to slash [sign up,] {they renamed it, so slash} <register,> but only for new users.
+For accessibility, each icon button needs a label. The close button is read as [X,] {hmm, I just tried it,} <multiplication sign,> it should say close.
+Set the focus on the [first field] when the dialog opens, {screen readers should hear the heading first, so} <title> {of the dialog,} and give it back to the button on close.
+Increase the contrast of the placeholder, right now it's 2.1 to 1, that is not enough.
+Please don't use color alone for the status, add [an icon,] {icons are hard to tell apart at that size, add} <a word,> like paid or late.
+Actually, screen reader users told us they like it, so we keep it.
+The skip link should jump to the main content, and not be visible before it has the focus.
+Put a max width of [80 characters] on the articles, {that's for code, for text} <65 characters,> and a bit more space between the lines.
+Use a serif for the headings and a sans serif for the text, not the other way round.
+Move the call to action above the [video,] {the video is on top already, I'm looking at the old one, above the} <testimonials,> and make it a bit wider.
+I'm fine with purple, but this purple hurts my eyes.
+On hover the card goes up by [ten] pixels, {ten, are you crazy,} <two> {pixels,} with a slightly bigger shadow.
+The spacing in the form is off. Between label and field it's [four,] {sorry I have to zoom in, it's} <eight,> and between the groups it's also eight, so nothing belongs together. Make the groups twenty-four apart.
+Design feedback for Mariam. I love the empty states. The charts are a bit too colorful, maybe use one color with different shades. And the icons in the sidebar, some are outlined, some are filled, please choose one style.
+Let's do the toolbar at the [bottom,] {on mobile at the bottom, at the} <bottom on mobile,> {sorry,} and on desktop on top like now.
+The empty avatar should show the [first letter] of the name, {or let's do the} <initials> {of the name,} on a soft background.
+Turn the three buttons into one menu, and call it [More,] {More says nothing,} <Actions,> with the delete at the bottom in red.
+The illustration is cute but it takes [a full megabyte,] {hold on, that's before compression, it takes} <three hundred kilobytes,> still too much for a 404 page.
+Where did the back button go? People use it, please put it back.
+I want an animation when a task is done, something small like the checkbox [bouncing,] {bouncing is so 2015,} <drawing itself,> and please no confetti.
+The screenshot for the store has to be in portrait, not in landscape.
+Wait for the fonts before you measure the text, otherwise the width is wrong.
+Limit the title to two lines, [and the description to three,] {the description can be as long as it wants,} and cut it with three dots.
+The price in the header doesn't update when I change the [quantity,] {the quantity works, when I change the} <currency,> only after a reload.
+Give the input a red border when it's invalid, but only after the user left the field, not while typing.
+Make a component for the [price] {this one's called} <money> thing, because we format it in like nine places.
+The page is fast on my machine, and slow for [Alejandro,] {it was, um,} <Valentina,> on a five year old Android.
+We have the word workspace, the word project and the word team, and they all mean the same. Pick one.
+Put the logout at the very bottom of the menu, [with a confirm step,] {nah, skip the confirm,} and separate it with a line.
+Next sprint I'd like to clean up the [permissions,] {let me say it right, the} <roles page,> it still talks about guests, and we have no guests.
+The system prompt is too long. Cut it to [five hundred] tokens, {let's not be too strict,} <eight hundred,> and keep the examples.
+Give the agent [three] tools, {actually} <four,> read, write, search and run.
+The judge model should return a score from one to [ten,] {people say that's unreliable, so one to} <five,> and one sentence that explains it.
+Actually test it with a real document, not with lorem ipsum.
+we chunk the documents into [500] tokens {wait we changed that} <800> with an overlap of 100
+The retriever finds the right page, but the model ignores it. So the problem is not the search, it's the prompt.
+Log every prompt and every answer, [with the user's email,] {oh, not the emails, privacy,} so that we can replay them later.
+Use the [large] model for the classification, {total overkill, the} <small> {one,} and only send the unclear cases to the big one.
+Set max tokens to [4,000,] {hang on, the summaries are long, make it} <8,000,> and stop when it writes the closing tag.
+Don't tell the model what not to do, tell it what to do.
+In the eval, count an answer as correct when it [matches exactly,] {exactly is too hard, when it} <contains the right number,> and ignore the case.
+Our agent loops when a tool returns an error. After [two] failed calls {I'd say} <three> {failed calls} it should stop and ask the person.
+Which model wrote this? It says I apologize in every second line.
+The few-shot examples are all from the [medical] data, {my bad, it's all} <legal> {data,} that's why it does so badly on emails.
+Wait for the stream to finish before you parse the JSON, half a JSON is no JSON.
+[Fine-tune a small model on our tickets.] {Scratch that, let's not train anything yet.} Try it with ten examples in the prompt and measure.
+I ran the eval with temperature [zero,] {hmm, I forgot to set it, so with temperature} <one,> that explains why the numbers jump around.
+Anneke says the labels are noisy. About [one in ten] is wrong, {she said} <one in twelve,> {actually,} mostly in the long documents.
+Do the preprocessing in [pandas,] {eleven gigs, forget it, in} <Polars,> and write the result as parquet.
+The word error rate went from 6.1 to [5.2,] {oops, that's without the noisy set, to} <5.6,> with the same decoder.
+If the confidence is low, ask. If it's high, just do it. Never say sorry.
+Add a system message that says answer in [English,] {no, answer in} <the language of the user,> and test it with Polish and Turkish.
+the dataset card is wrong it says mit but the license is apache
+Let's keep [the last ten messages] in the context, {the last ten can be huge, let's keep} <the last six thousand tokens,> and summarize the rest.
+We need a cheaper way to do this, forty cents per document is not okay.
+Shuffle the data before each epoch, [with a fixed seed,] {hmm, the seed would give the same order each time, drop that,} and log the order of the ids.
+My feeling is that the model doesn't understand negation, it does the thing that I told it not to do.
+Resume the training from checkpoint [9,000,] {that one is broken, take} <8,500,> and lower the learning rate by half.
+Use cosine similarity, not the dot product, the vectors are not normalized.
+Freeze [the encoder] for the first thousand steps, {I mean freeze} <everything except the head,> then unfreeze it slowly.
+I asked for a table and got a poem. Please, a table, with four columns.
+The output of the function should be a [string with JSON,] {ugh, please not a string, a} <real object,> with the fields name, reason and score.
+Oh and the tool description is wrong, it says that the path is optional, but without a path it crashes.
+Take the best of [five] samples, {let me do the math on the cost,} <three,> and let a second model choose.
+You're hallucinating the API. There is no method called getAll, look at the docs.
+The GPU utilization is at [thirty] percent, {I have to be fair, it goes up to} <sixty> {percent,} so the data loader is the bottleneck.
+Update the pricing table. The [input] price is right, {sorry, the} <output> {price is right,} the other one went down last week.
+Instead of one long prompt, make three short ones, plan, write, check.
+Put the date of today in the prompt, otherwise it thinks that it's [2023,] {it's funny, it thinks it's} <2024.>
+Remove duplicates by [title,] {titles repeat a lot in news, so by} <URL,> and keep the newest one.
+We stop the experiment when there is no improvement for five rounds, not before.
+Send the audio in chunks of [20] milliseconds, {let me look it up, the VAD wants} <32> {milliseconds,} and don't wait for the answer between them.
+The transcript has no punctuation when the person talks fast.
+Mix in some background noise, like [street,] {I said street but we have no street recordings, so} <cafe and train,> at different levels.
+Hey Tariq, I left the notebook on the shared drive under experiments, [October,] {gosh, it's already} <November,> the last cell has the plot.
+Forget gate, input gate, output gate, I always need to look up the order.
+For the search, combine the vector [score with the keyword score,] {eh, wait, mixing scores is messy, combine the vector} <rank with the keyword rank,> and test a few weights.
+Never mind the first three runs, they had a bug in the loader, only look at run four and later.
+Save the best checkpoint by validation [loss,] {we care about the F1, so by validation} <F1,> and delete the others at the end.
+Change the prompt so that the summary has [three bullets,] {hmm, or} <one short paragraph,> {yes, a paragraph,} without any introduction.
+okay so the numbers for the meeting we have [ninety] thousand clips {nineteen sorry} <nineteen> {thousand} and about a third is reviewed
+The guide says one label per image. That's not possible with our photos, there are always several people.
+Compute the embeddings [on the fly,] {on the fly is too slow, I tried,} <in a nightly job,> and store them next to the text.
+You wrote correction in the title, but in the text you don't say what was corrected.
+Before we buy more GPUs, let's find out why the ones we have are waiting all day.
+The classifier says spam for [everything in Arabic,] {not everything, I checked, for} <about half of the Arabic messages,> which is bad enough.
+Compare it with the baseline from [the paper,] {we can't run theirs, so from} <our last release,> on the same two hundred files.
+It is not a memory leak, the cache is just big. Put a limit on it.
+Use a warmup of a [hundred] steps, {what did they use, right, a} <thousand> {steps,} then a linear decay to zero.
+Please don't write code yet, first I want to talk about the shape of the data.
+The labeling tool shows the clips in a random order, [and it hides the prediction,] {it doesn't hide it, sadly,} and you can use the number keys to pick a label.
+I want to see the ten worst examples, not the average.
+drop the last [layer] {i mean the last} <two layers> and put a linear one on top
+Wrap the call in a retry, and when we hit the rate limit, wait as long as the header says.
+Bigger batches didn't help. Longer context didn't help. What helped was [more] data, {no, honestly,} <cleaner> {data,} we removed about a fifth.
+Split the long file into chapters, then [translate each one,] {first the glossary, so then} <build a glossary, then translate each chapter,> and check the names at the end.
+The model does fine on short inputs, and forgets the middle on long ones.
+Set top k to [forty,] {um, let's turn it off, set it to} <zero,> and only play with the temperature.
+The answer has to be grounded, so if it's not in the documents, say that you don't know.
+Name the experiment [final,] {we both know it's not final, name it} <run twelve,> and write the config in the notes.
+fix the bug where the menu stays open when you click [inside] {sorry outside} <outside> of it
+The endpoint is slash users slash [me,] {um, rather} <current,> and it needs the bearer token.
+Commit message, colon, remove the unused [helper] {helpers, plural} <helpers> from the date module.
+Hey, small thing, in your PR you called it colour in one place and color in the other. Pick the American one.
+In the constructor, set the retries to [zero,] {wait, zero means forever here, so} <one,> and document that.
+Wait with the merge, I found something in the last commit.
+The script should ask for the [name] of the user, {I mean the} <email,> and check that it exists.
+Let's rename this file to [index] dot ts, {please no more index files,} <router> {dot ts,} and fix the imports.
+Look at the function called handle [submit,] {hmm, not that one, handle} <change,> it sets the state three times in a row.
+Do we have a budget for this? If not, let's stop here.
+Cut the video to [thirty] seconds, {can we do it in twenty, yes,} <twenty> {seconds,} and put it above the fold.
+The test expects [three items but it gets four,] {it's reversed, it expects} <four items but it gets three,> because the seed data changed.
+I tried it with and without the flag, no difference.
+Put the new keys in [the English file,] {sorry, in} <all the language files,> with the English text as a placeholder.
+Our mobile build number is [204,] {let me open the store, it's} <207,> so the next one has to be higher.
+Remove the lodash import, we only use one function from it, write that one by hand.
+Open a ticket for the broken [PDF export] and link it to the epic, {the PDF export has one already, I mean the} <Excel export.>
+When you close the last tab, the app should [quit,] {quit is too much,} <show the start page,> like the browser does.
+Actually I'm not even sure we need this page anymore, who uses it?
+Add [an optional] field for the VAT number, {wait, it's} <a required> {one,} and validate the format.
+The search field should get the focus when you press [slash,] {scratch slash, German keyboards need shift for it,} <control F,> anywhere on the page.
+Why would you store that in local storage? Anybody can read it there.
+Please write the tests in the same style as the others, no describe blocks, no nesting.
+Run the formatter only on [staged] files, {forgive me,} <changed> {files,} staged or not.
+Shorten the poll interval to [ten] seconds, {ten seconds times four thousand clients, okay, that's silly,} <thirty> {seconds,} until we have the websocket.
+Let me be clear, nobody touches the production database by hand.
+The API returns the dates in [ISO format,] {it should, but it returns them in} <Unix seconds,> so parse them first.
+The upload works with small files. With anything over [five] megabytes {five was the old limit} <fifty> {megabytes} it dies without an error.
+Try to reproduce it with the network tab open, and send me the request that fails.
+Move [the entire config] to the database, {hmm, the entire config is a lot, move} <the limits and the prices> {to the database,} and leave the rest in the file.
+Farida, for the [frontend] position we have eleven candidates, {frontend is filled, for the} <data engineer> {position,} can you read the CVs until Thursday?
+The user has to be able to undo this. Not only the last step, all of them.
+Set the title of the window to the file name, and [add a star] when there are unsaved changes, {stars are a Windows thing, so} <add a dot.>
+Block the merge when the coverage goes down by more than [one] percent, {one percent is nothing, let's be nice,} <three> {percent,} but let admins skip it.
+My previous comment is wrong, please ignore it, the null check is already in the caller.
+Bump the major version, because we [removed] the old auth header, {removed is not true yet,} <renamed> {the header,} and that breaks people.
+Please group the settings into [four] sections, {I count, general, account, billing, team, notifications, so} <five,> and save each one on its own.
+The toast says saved successfully, just say saved.
+Use the browser's own date picker, on [mobile and desktop,] {on desktop it's ugly, so only on} <mobile,> and ours for the rest.
+If the file is missing, create it. If the folder is missing, create that too.
+This loop is quadratic. With [a thousand] items it takes a second, {it's better than that, with} <ten thousand> {items it takes a second,} and with a hundred thousand you can go for lunch.
+Hey Siobhan, can we talk [today] about the audit? {Today is packed, sorry, I mean} <tomorrow?> Ten minutes is enough.
+I deleted my node modules and installed again, still the same.
+Take the wording from the [old] version of the page, {um, strike that, from the} <German> {version of the page,} it's friendlier.
+Print the version, the platform and the [user name,] {user names are private,} <architecture,> when somebody runs it with dash dash version.
+Only show the banner to people who signed up [before] the first of May, {God, no,} <after> {the first of May,} the others have the old terms.
+In this file there are two functions with the same name, the second one wins, that's the whole bug.
+Return early when the list is [empty,] {empty or null, let's cover both,} <empty or null,> and drop the else.
+We should ask ourselves if it is worth it. Three weeks of work for a feature that nine customers asked for.
+Set up [ESLint] in the new package, {we switched to} <Biome,> {right,} with the same rules as in the web app.
+The regex is wrong, a plus sign in the email is allowed.
+The modal needs a title, a text, and [three] buttons, {three's too many,} <two> {buttons,} and it should close with escape.
+Hi all, the office wifi will be down on [Monday] from noon to one, {correction, on} <Tuesday,> so download your dependencies before.
+Not now. First the crash, then the colors.
+mount the folder read [write] {better read} <only> so that the container can't change my files
+Add [the creation date] to the card, {creation date is boring, I'd rather see} <the last activity,> and format it like two days ago.
+The class has eleven private methods and one public one, I would rather split it into two or three small classes.
+For the release I need [Kofi] to sign the build, {hmm, does Kofi have the certificate, no,} <Bianca,> and then I upload it.
+Replace all the callbacks in this module by promises, [the timers too,] {leave the timers,} and check that nothing is called twice.
+Delete is a dangerous word there, users think it deletes the whole project. Use remove.
+The response time in Singapore is two [seconds,] {milliseconds, ha, two hundred milliseconds, I mean two} <hundred milliseconds,> that's okay for now.
+Don't scale the image up when it's smaller than the box, just center it.
+Could you write a [Python] script that renames these files by the date in the name? {This is a Windows machine without Python, so a} <PowerShell> {script?}
+In step four you need the client [ID,] {the secret, sorry, not the ID, the client} <secret,> and you can only copy it once.
+We merge on green, we deploy on green, and we never wait for a meeting.
+Align the numbers with the [baseline] of the label, {the baseline's off with the big font, so align them with the} <center,> and make the unit smaller.
+Let the first run create the config with the defaults, [and open it in the editor,] {opening the editor is rude,} and print the path.
+Sorry, no, I can't join today, I'm still fixing the pipeline.
+Show the errors at the field and not in a box at the top.
+Your branch is called fix login but it has [forty] files, {let me not make it worse than it is,} <twenty-six> {files,} half of them have nothing to do with the login.
+Rename the function to [get] active users, {actually} <list> {active users,} we use list everywhere else.
+Wait for my review before you merge, please.
+The bug is in the [reducer,] {wait, no, it's in the} <selector,> it returns a new array each time.
+I actually think that the first design was the best one.
+Please deploy the [web app] first, {I mean the} <API,> the web app needs the new endpoint.
+We don't need Redis here, a simple map is enough.
+Set the cookie to expire in [seven] days, {actually, make it} <thirty,> people complain that they have to log in all the time.
+Can you add me to the [ops] channel? {Wait, I'm in that one, I mean the} <security> {channel?}
+Undo the rename, everybody knows it under the old name.
+The build needs Java [17,] {or wait, was it, Java} <21,> yes, look at the Gradle file.
+The error says permission denied, which is wrong, the file just doesn't exist.
+Move the tests for the parser to test slash [parser,] {actually our files end in underscore test, so to test slash} <parser underscore test,> next to the lexer one.
+Don't sleep in the main thread, you will freeze the window.
+I pushed two commits, one for the [icons,] {I mean the} <fonts,> and one for the colors.
+use the [staging] key for the demo {wait no} <sandbox> {key} the staging one has a limit
+Replace the word invalid with something friendlier, but keep the word required.
+On the login page, move forgot password [under the button,] {actually no, people miss it there, put it} <next to the password label,> and make it a normal link.
+It's not that I don't trust the tests, I just want to see it with my own eyes.
+Hey Imani, the client meeting is at [four,] {wait, let me check the time zone,} <three> your time, and please bring the architecture picture.
+The array starts at zero, the page numbers start at one, that's why the first page is empty.
+We have [ninety] open bugs, {I mean} <nineteen,> and most of them are cosmetic.
+Add a test for the case when the list has [one element,] {actually I think that one works, for the case when it has} <duplicates,> and one for when it's empty.
+I say this in every review, but please, no abbreviations in the public API.
+The export takes the filter from the [URL,] {hmm wait, it takes it from the} <last request,> so if you reload, it exports everything.
+Drop the old column in the next release, not in this one, somebody could still roll back.
+We need the approval of [Sanjay] for the budget, {wait, he moved to sales, so now it's} <Marisol,> and then we can order the servers.
+That's a feature, not a bug, but I understand why it looks like one.
+Increase the padding on the [buttons,] {I actually mean the} <chips,> the buttons are perfect.
+Search for every place where we compare floats with a double equals and give me the list.
+Please set up the database with [two read replicas,] {actually one is plenty for now,} <one read replica,> and a backup every night.
+Either we fix the parser or we write a new one, and I'd say we fix it.
+Let's ask the community on [Discord,] {or hmm, on} <GitHub,> it's easier to find later.
+[Convert the whole project to TypeScript.] {Actually, wait, that's too big for one PR.} Convert the utils folder to TypeScript.
+Actually, can you make it a bit bigger? And a bit more to the left.
+Subject, server costs. Hello Ms. Lindqvist, attached you find the costs for [September,] {I mean,} <October,> the backup is not included. Please tell me if you need it per project.
+The word wait appears twice in that log line, that's a typo.
+After the login we go to the [dashboard,] {wait, new users don't have a dashboard, so} <onboarding for new users and the dashboard for the others,> and we keep the original URL if there was one.
+Correct, the token goes in the header, not in the query string.
+In the diagram, the arrow should go from the [worker to the queue,] {the worker reads, duh, so from the} <queue to the worker,> and please add the dead letter queue.
+We use semantic versioning, so a bug fix only changes the last number.
+The CLI prints everything in [green,] {actually it doesn't print green, it prints in} <the default color,> but errors should be red.
+I changed my mind about the sidebar, keep it, but make it narrower.
+For the storage, take [S3,] {well actually we're on Azure there, so} <Blob Storage,> and turn on versioning.
+Two things are missing, the dark mode and the settings. The rest can wait.
+Write a function that takes a date and gives me the [first day of the] week, {I mean the} <Monday of that> {week,} as a string, year first.
+If you find more of these, don't fix them, only write them down.
+[Put a TODO there,] {actually} <open a ticket,> nobody reads the to-dos.
+The loop runs one time too many, change less or equal to less than.
+We pinned the version because [2.0] has a memory leak, {wait,} <2.1> {has it,} and there's no fix yet.
+She meant the old server, not the new one.
+Can you make the graph start at [zero?] {Actually, then you can't see anything, so} <the lowest value?> And write it on the axis.
+No more changes today, please, I want to sleep.
+The user model has a field called [name,] {I mean} <display name,> which can be empty, so use the email when it is.
+Allow the login with Google, [with GitHub] and with a password, {actually, GitHub isn't needed for our people, so drop it,} and hide the password option for company accounts.
+The deploy script assumes that you're in the root folder, otherwise nothing works.
+the log level is set by [the config file] {wait i lie} <an env variable> so you can change it without a new build
+Actually, scratch the idea with the plugin system, we talked about it yesterday and nobody needs it.
+Swap the [first and the second] step, {I mean the} <second and the third,> because you need the key before you can test the connection.
+Our API returns 200 for everything, even for errors, and no, I'm not proud of it.
+Tell the designer that the new icons are too [thin,] {hmm, the thin ones look fine, they're too} <small,> at least on a normal screen.
+Rather than a new page, put it into the existing settings.
+The migration adds [one index and two columns,] {let me read it again, it adds} <two indexes and one column,> and it should take less than a minute.
+A user wrote to us that he can't delete the account. He's right, the button is there but it doesn't do anything.
+Please send me the logs from web [one,] {wait, I have those, from web} <two,> between noon and one.
+Use the word sorry once, at the start of the message, and then say what happened and what we do now.
+In the invoice, the tax should be [nineteen] percent, {that's Germany, for Austria it's} <twenty> {percent,} and it must stand on its own line.
+What if we don't store the file at all, we just stream it through?
+Make this section [collapsible,] {actually, no,} <always open,> there's enough space.
+Instead of the red dot, show the number of new messages.
+It takes the [first] match, {I mean the} <longest> {match,} like a normal lexer does.
+Make the header [transparent,] {hmm, I take that back,} <white,> the text gets lost on the photo.
+The endpoint for the avatars is slash [images,] {I misspoke, it's slash} <media,> and it only takes a multipart form.
+Call the new package [core,] {everybody has a core, boring, call it} <engine,> and move the scheduler into it.
+Tell Baptiste that the logs are in [CloudWatch,] {I'm mixing up the projects, for this one they're in} <Loki,> with the label app equals gateway.
+Take a screenshot of the [settings] page, {cancel that, of the} <billing> {page,} in light and in dark.
+You can close the issue, the fix is in [main.] {Hmm, let me double check. Not in main yet, the fix is in} <the release branch.>
+For the hover state use [ten] percent black, {too muddy,} <five,> on top of the normal color.
+The websocket sends a ping every [thirty] seconds, {apologies,} <fifteen,> and closes when two are missed.
+Ignore everything in the vendor folder when you search.
+I need the total per customer, per [month,] {per quarter, excuse me, per} <quarter,> for the last two years.
+Import the styles in the [layout,] {oh, that would load them twice, so in the} <root file,> and only there.
+Add the missing await in the [login] handler, {argh, the} <logout> {handler,} it returns before the session is gone.
+we go live on [the 15th] {the 15th is a sunday lol} <monday the 16th> so everything has to be merged on friday
+Hey Zanele, please cancel the [large] instance, {the other way round, keep the large one and cancel the} <small> {instance,} nobody is using it.
+Fix the grammar in the readme but leave the examples alone.
+Send the invoice [by email,] {the customer portal, I should have said} <through the customer portal,> and only send a notification by mail.
+The report must have a cover page, [a table of contents,] {hmm, it's four pages, no table of contents,} and page numbers.
+The rule should apply to [admins,] {to be more exact, to} <workspace admins,> not to the people who only manage billing.
+Put a lock around the [read,] {the read is safe, it's the} <write> {that needs the lock,} and keep it as short as possible.
+The disk usage is at [70] percent, {it was 70 yesterday, now it's} <91> {percent,} can somebody look into it before the night jobs start?
+Don't rewrite the history on a shared branch.
+Set the encoding to [Latin 1,] {what year is it,} <UTF-8,> and fix the two broken names in the file.
+The dialog says are you sure, that says nothing, write delete [this] file, {better with the name of the file, so write delete} <and then the name of the> {file,} and make the button red.
+Compress the backups with [gzip,] {or let's use the modern one,} <zstd,> level three is fine.
+The new endpoint needs docs, a test, an entry in the changelog, and a line in the migration guide.
+In the mobile menu show [only the icons,] {on second thoughts people never know what they mean, show} <the icons with labels,> and make the rows a bit higher.
+Change the [foreground] color of the badge, {ahh, the} <background> {color,} the text is okay.
+We have three people on it full time, Marcus, Yuki and [Preeti,] {Preeti's on another project now, so Marcus, Yuki and} <Oskar,> and Dana helps with the tests.
+The refund goes back to the [card,] {let me rephrase that, it goes back to the} <balance,> and from there people can pay it out.
+If the user has no permission, hide the button. Don't show it in grey, hide it.
+start the counter at [zero] {nope} <one> because people read it as a rank
+Roll the new version out to [ten] percent, {hmm, ten is a lot of people for us,} <one> {percent,} wait a day, and then to everyone.
+The CSS for the print version is broken, the menu is on every page.
+Give each environment its own color in the header, green for dev, yellow for staging, and [orange] for production, {people have to notice it,} <red.>
+It crashed when I opened a file of [two] gigabytes, {I'm lying, it was} <twelve,> with a hundred tabs open. So maybe not our fault.
+Load the comments when the [page opens,] {that's wasteful, when the} <user scrolls down to them,> twenty at a time.
+In the seed data, use normal names and addresses from different countries, not test test one.
+Generate the PDF [in the browser,] {the fonts will be a nightmare there, so} <on the server,> and send it back as a download.
+Can you extract the colors from this screenshot and make [CSS variables] out of them? {We're on Tailwind now, so} <a Tailwind theme?>
+The callback gets the error first and the [data] second, {it's not the data, it's the} <response,> you have to call dot json on it yourself.
+Log in as the demo user, create a project, invite a person, and check that the invite email arrives.
+We should drop [Windows 10] from the list, {people still use 10, I meant} <Windows 8,> nobody has opened a ticket for it in two years.
+Increase the [heap] size, {the heap is fine, look, it's the} <stack> {size,} the recursion goes really deep with these files.
+Ask Mbali for the [Figma] link, {no, she only has the} <Miro> {link,} the final designs come next week.
+Replace [the spinner] with a progress bar, {or, let's be consistent,} <all the spinners,> and use the real percentage.
+The background sync eats the battery. Do it only when the phone is charging and on wifi.
+Write a [unit test] for the whole flow, {that's not a unit test anymore, a} <browser test,> from the sign-up to the first payment.
+Paginate the [users] endpoint, {users is done, sorry, the} <orders> {endpoint,} with a cursor.
+The team page needs photos, [ages,] {oh wow, no ages,} <roles,> and a link to the profile.
+Make the comparison case sensitive for passwords, of course, and case insensitive for emails.
+Hide the [toolbar] in full screen, {I'd miss the toolbar, hide the} <sidebar,> and show it when the mouse is at the edge.
+Point the webhook to [my laptop,] {haha, no, to} <the staging server,> and send three test events.
+The function has [four] parameters, {counting is hard,} <five,> and two of them are booleans, nobody can read these calls.
+Our free plan has a limit of [three] projects, {we raised that,} <five> {projects,} and unlimited viewers.
+Give the table a zebra pattern, [and borders,] {one of the two is enough, so leave the borders,} and keep the header on top when I scroll.
+the font on android looks different it's [roboto] {not roboto the other one} <noto> can you load ours instead
+Hi Olga, please book a room for [six] people, {plus the two from Kraków, so} <eight> {people,} Thursday from ten to twelve, with a screen.
+We tried the event-driven version, and it was elegant, and nobody could debug it.
+Round the corners of the [image,] {the image is already round, I mean the} <whole card,> twelve pixels.
+Catch the error in [the component,] {in every component, that's silly, in} <one place at the top,> and show a page with a reload button.
+Use the ID from the [URL,] {never trust that, from the} <session,> to find out which company it is.
+Mark it as done when [all checkboxes are checked,] {automatic is confusing, when} <the user clicks finish,> and fire the event only once.
+I'll take the parser, you take the printer, and Jamal takes the docs.
+The benchmark says we're [three times faster,] {in all fairness, it's} <twice as fast,> so let's write that on the website.
+The test server has [the same data] as production, {the same shape, I should say, not the same data,} <the same schema> {as production,} with fake names in it.
+Write [directly to the file,] {if we crash we lose everything, so} <to a temp file first and then rename it,> and sync before the rename.
+On the pricing page put [the yearly] price first, {sales wants} <the monthly> {price first,} and the yearly one behind a switch.
+I would put the validation in the [model,] {let me think out loud, the model is shared, so in the} <form,> and only the hard limits in the model.
+No, you misread the ticket. The export should skip the archived rows, not delete them.
+Build the Docker image for [amd64,] {we have the new ARM machines now, so} <both amd64 and arm64,> and push it with the same tag.
+Sorry, that was a copy and paste mistake in my prompt, the file is in the root folder.
+Give the first column a width of [200 pixels,] {fixed widths, bad habit,} <30 percent,> and let the others share the rest.
+You removed my comment about the lock. Put it back, it explains something important.
+The query for the dashboard takes [nine] seconds, {on a second look} <nineteen> {seconds,} and it runs each time somebody opens the page.
+Hold the release until Monday, there is a problem with the translations.
+We can reach the printer over [Bluetooth,] {Bluetooth is only for the setup, over} <wifi,> and it speaks plain HTTP.
+Make that button bigger please, my mother can't find it.
+On error, roll back the [transaction] and tell the user, {there's no transaction here, roll back the} <upload,> with a normal sentence.
+Better error messages would help more than better docs.
+Ask Reza to look at the [CSS] of the editor, {not the CSS, the} <key handling> {of the editor,} the tab key jumps out of it.
+Correct me if I'm wrong, but this branch can never be reached.
+The chart has too many colors, take [five.] {Even five is a lot, take} <three,> and make the rest grey.
+Forget the performance for now, first it has to be right.
+The library is under the [GPL,] {let me open the file, phew, it's the} <LGPL,> so we can link to it.
+Never mind, I found it, it was in the other config file.
+Let the script print the progress every [hundred] files, {that's still too much text, every} <thousand,> and a total at the end.
+Rather than asking for the password again, extend the session when the person is active.
+The old site had [forty] pages, {we counted them with Paolo,} <sixty-three,> and we need redirects for each of them.
+Delete that whole block, it's dead code since the last refactor.
+Bring the coffee machine up in the all-hands, [as a joke,] {not as a joke, actually,} <seriously,> half the team can't work without it.
+Scratch files belong in the temp folder, please don't leave them in the repo.
+Our SLA is [99.9,] {marketing says 99.99 but the contract says} <99.5,> so we have about three and a half hours per month.
+Wait time in the queue is the metric that I care about, not the run time.
+Set the [margin] of the paragraph to 1, {the margin does nothing here, the} <line height,> and look if the gap is gone.
+Strike through the old price and show the new one next to it in green.
+The task is to move the avatars from the [database to the disk,] {gosh, reversed, from the} <disk to the database,> so that the backup has everything.
+Cancel means cancel, don't save a draft in secret.
+Add [a select] for the time zone, {there are four hundred of them, so better} <a search field> {for the time zone,} and guess the default from the browser.
+Oops isn't a good title for an error page, say what happened.
+Run a load test with [five hundred] users, {let's dream bigger,} <five thousand,> for ten minutes, against staging.
+Instead is spelled wrong in the second paragraph of the docs.
+In the release script, build the [Windows] installer first, {Mac takes longer, so begin with the} <Mac> {one,} and sign them at the end.
+Hang on to the old laptop until the new one has all your keys.
+The password needs at least [eight] characters, {security wants} <twelve,> and no other silly rules.
+Not everything that is slow is a problem, this job runs once per month.
+I want to see [the full path] in the title bar, {the full path never fits, so} <only the folder and the file name,> and the full path on hover.
+It's no longer possible to log in with a username, only with the email.
+[Make the text in the footer smaller.] {Hmm, it's twelve already. Leave the size.} Make the text in the footer a lighter grey.
+The agent said it fixed the bug, and no, it did not, it only changed the test.
+Kerstin needs the CSV with a [comma,] {German Excel, right, so with a} <semicolon,> and with the decimals written with a comma.
+Drop the ball animation, it's distracting, but keep the sound.
+The backup runs at [two] in the morning, {we moved it because of the cleanup,} <four,> so don't restart the server around that time.
+I meant what I said in the meeting, we should kill this feature.
+Use the [blocking] version of the call, {um, we're in an async function, so the} <async> {version of the call,} and await it.
+Wrong password and unknown user should give the same message, for security.
+Show the notifications in a [dropdown,] {there's never enough room, so in a} <full page,> with filters for read and unread.
+Let me think about it until tomorrow, I'm not happy with either of the two.
+The new icon set has solid, outline and duotone. Import [all of them,] {we don't need that, so just} <the outline ones,> to keep the bundle small.
+Remove means that the person loses access, delete means that the account is gone. Use the right word on each button.
+Start the server on a [random] port, {then the bookmarks don't work, a} <fixed> {port,} and if it's busy, take the next one.
+I don't think we need a meeting for that, an email is enough.
+Please check [on each start] whether the licence is valid, {each start is too often for people on trains,} <once a day,> and allow two weeks offline.
+Either Tuesday or, if QA needs more time, Thursday.
+on the map the pins are [red] by default {eh} <blue> and the selected one is bigger
+The unit tests ran in four [minutes,] {seconds, of course, in four} <seconds,> so there's no excuse to skip them.
+I'm not a fan of the word leverage, just say use.
+Write the summary for the [CEO,] {hmm, the CEO won't read it, for the} <product team,> half a page, with one chart.
+Ignore the first line of the CSV, it's the header.
+Set the type of the column to [varchar 255,] {it's Postgres, nobody does that, to} <text,> and add a check for the length.
+No, no logging of passwords, not even in debug mode.
+The onboarding has [five] screens, {it felt like five, but it's} <three,> and I'd cut one more.
+Should it be one table or two? I'd rather have two, because the write patterns are so different.
+Move the [export] button into the menu, {export people use every day, keep it. Move the} <import> {button,} and sort the menu by how often things are used.
+My bad on the merge conflict, I'll fix it after lunch.
+Take the [average] color of the image as the background, {average is always brown, the} <main> {color,} and make it a bit lighter.
+It would be better to fail loudly than to continue with half of the data.
+rename the hook to [useAuth] {no we have that already} <useSession> and update the imports
+add a loading state to the [save] button {i mean the} <delete> {button} it takes like two seconds and nobody knows if it works
+okay next thing the avatar upload is broken since the last deploy i think it's the size limit in nginx can you check
+the padding on the card is [12] {sorry} <16> and the gap between the cards is 24
+make a new component called [user] card {wait we said member not user} <member> {card} and use it in both lists
+do not touch the migrations folder i will do that by hand
+can you please change that the sidebar is [open] by default {closed i mean} <closed> and only opens when i click on the icon
+the api key goes in the [body] {actually the} <header> with the name x api key
+run prettier on the whole repo and commit it as one commit so the blame stays clean
+we have to pay [stripe] every month {not stripe what's the name} <twilio> for the sms and it's getting expensive
+the button says [log] in {scratch that} <sign> {in} everywhere so please use the same in the menu
+wait for the redirect before you check the url in the test
+switch the model to [gpt] {i said gpt i meant} <claude> and keep the same prompt and see if the format is better
+in the env example file there is a real [password] {it's a token sorry a real} <token> please remove it and rotate it
+move the function to [string utils] {hmm it has nothing to do with strings} <the date module> and export it
+when i scroll down fast the images flicker i think they are loaded again every time
+the job should run at [five] {pardon me} <six> in the morning utc
+use the [filled] icon for the active tab {filled is for the inactive one the} <outline> {one} and make it blue
+put the [password field above the email] {the opposite the} <email above the password> like everybody
+it works on my machine but not in the container and i have no idea why
+please review [my] pr {let me say it better} <the second commit of my> {pr} the first one is only formatting
+the cursor jumps to the end when i type in the middle of the text please fix it that's super annoying
+give [ahmed] access to the repo {ahmed has it already} <salma> {needs it} and to the board too
+the test is called should work what does that even mean rename it
+the endpoint takes an [array] {hmm an} <object with an array in it> because we want to add paging later
+so i want a script that goes through all the markdown files and checks if the links are still alive and it should print the dead ones with the line number and not stop at the first one
+set the tab size to [four] {two we use two in this project} <two> and remove the trailing spaces
+the [second] query is slow {i mean the} <third> {one} it has no index on created at
+the video player needs a button for the speed with 1 1.5 [2 and 3] {nobody listens at 3 so with 1 1.5} <and 2> and it should remember it
+i don't like the blue make it like the one on the old page
+import the csv with [pandas] {ugh the types} <duckdb> and tell me how many rows have no email
+call the branch fix [header] {correction fix} <sticky header> and open a draft pr
+the webhook fires twice when the customer pays with [paypal] {let me see the log with} <klarna> so we send two emails
+tell me why you removed the cache here i did not ask for that
+please write to [igor] that the build is ready {igor is off today write to} <maryam> {that the build is ready} and send the link too
+the price is per [month] {uh per} <seat and month> and the text on the page should say that
+we have two kinds of users the ones who pay and the ones who write to support
+kill the old worker [and the new one too] {no leave the new one} and look at the memory
+i need the last [five] errors from the log {give me} <twenty> {errors} with the time and the user id
+you can see the bug when you make the window small and then big again the grid stays in one column
+replace all the px values with rem in the [whole project] {let's go slow in the} <button component> and check that nothing moves
+the search should also find the [tags] {i wanted to say the} <descriptions> tags work already
+the tooltip is behind the modal the z index is wrong again
+load the config [once at the start] {hold on people edit it while it runs so} <on every request> and cache it for a second
+take the code from the stack overflow answer but not the first one the one from 2021
+my idea is that we store the drafts [on the server] {scrap that} <in the browser> until the user hits publish
+the login button is under the fold on small phones please move it up
+we call the function with the [id] {no sorry with the} <whole user> and it needs only the name so change that
+first install the deps then build then run it's all in the readme
+change the date format to [month day] year {oh man no} <day month> {year} we are in europe
+the empty column at the end comes from the comma in the last line of the csv
+the graph is wrong it adds the [refunds] {the} <discounts> {i mean} to the revenue and that makes us look rich
+sort by date and then by name not the other way around
+we need a [captcha] on the contact form {god i hate captchas} <honeypot field> {on the contact form} we get like fifty spam mails a day
+the deploy takes twenty [minutes] {i timed it twenty} <six minutes> and most of it is the docker build
+so in the settings there's a tab for the team and a tab for billing and i want a third one for integrations with a list of what's connected and a button to disconnect
+ask the database team if the replica can take the [reports] {i wanted to say the} <exports> because they lock the main one
+don't log the token please
+the error is in line [forty] {hmm forty is a comment} <forty two> you forgot to close the file
+let the user choose the color [with a color picker] {too many options} <from eight fixed colors> and save it with the project
+use the same spacing as in the other dialogs i don't want to say it every time
+the video is [too loud] at the beginning {no it's} <too quiet> then it's okay
+the zip has the source and the binaries and the licence
+write the tests with [mocha] {we moved everything to} <vitest> and put them next to the file
+it shows zero results but there are three i can see them in the database
+change the text from try for free to [start now] {hmm that's what everyone has} <try it for two weeks> and make the button wider
+the config is read from the [home folder] {wait it's read from the} <working directory> first and then from the etc folder
+is it okay if we drop support for node 18 the types are a pain
+deploy [backend and frontend together] {no backend first} <the backend first and then the frontend> because of the new field
+the linter complains about the unused [import] {not the import the unused} <variable> in line six just delete it
+i renamed the table in my branch so please don't merge yours before we talk
+show the last login in the user list [and the ip] {better not the ip} and sort by it
+Move the config to [YAML.] {No. We hate YAML, to} <TOML,> and update the loader.
+Can you open the pull request against [main?] {Sorry. Against} <release two?> We need it in the patch.
+The job is stuck in [Jenkins.] {I mean. In} <GitHub Actions,> since the runner update yesterday.
+Set the line length to [80] {Wait, the team wants} <100,> and reformat the project.
+Add a health check to the [web] container {Oh, and actually that one has it. The} <worker> {container} so that it restarts by itself.
+The docs say that the limit is ten requests per [second.] {My mistake. It's per} <minute.> Please make the client slower.
+We need to talk to [Nadia.] {Hang on, she's the old lead. To} <Benedikt,> about the budget for the GPUs.
+Use the staging bucket [for the uploads and the exports.] {Correction. It's} <only for the uploads.> The exports go somewhere else.
+Take the third example from the docs, the one with the [map.] {Hmm. I'd rather take the one with the} <chart.>
+The sidebar should be [280] {let me check Figma} <264> pixels wide and it should not jump when it opens.
+I'm going to rewrite the [auth] part first {no wait the} <billing> {part first} because that's what blocks us.
+Let's ask the user [once.] {Or no. Never.} {Let's ask} <only when it fails.> Nobody likes questions.
+Please remove the [second] paragraph {Um. The} <third> {paragraph} from the about page, it's outdated.
+Every request has a trace id. [You find it in the body.] {Sorry. Not in the body.} <You find it in the response headers.>
+In the changelog I wrote that we fixed the [login.] {Nope. The} <logout,> can you change that before the release goes out?
+The parser should accept [single] quotes {actually} <both kinds of> {quotes} and give a warning when they are mixed.
+Our tests run on Ubuntu [22.] {Let me look. Oh, Ubuntu} <24,> that's why the library is missing.
+Make the timeline [horizontal.] {Hmm. On second thought, make it} <vertical.> It has to work on a phone.
+Wait. Read the error first. It says exactly which file is missing.
+Hello Mr. Achebe, the invoice for the hosting is [attached.] {Correction, not attached, it is} <in the portal,> under documents.
+Give the new endpoint the version [two] {two's taken} <three> and mark the first one as old.
+The keyboard covers the input on [Android.] {I'm confusing it. On} <iOS.> On the other one it scrolls up like it should.
+We got it down from forty megabytes to [eleven] {sorry nine} <nine> by dropping the debug symbols.
+No. Please don't add another config option for that.
+Show the total with tax [and without tax.] {Actually no. Only with tax.} The accountants can calculate the rest.
+Ping me when the [migration] is done {I mean the} <backfill,> because then I can switch the reads over.
+So the user opens the app for the first time, there is nothing in it, and we show this giant form with fourteen fields. Nobody fills that. I want only two fields, the name and the [email.] {Hmm, wait. We have the email already from the login. So the name and the} <company.> Everything else we ask later, when we really need it.
+The word for it in the interface is [folder] {we decided on} <collection> so please don't mix them.
+For the logs we keep [thirty days.] {Thirty days is what I'd like. We keep} <seven days,> because of the cost.
+Undo works. Redo doesn't. After an undo, control Y does nothing at all.
+Rename the [test] {ah sorry} <task> table to jobs, and leave a view with the old name for a month.
+Put the feature in the [free] plan. {Oh boy. No. In the} <paid> {plan.} And write two lines about it for the newsletter.
+Could you make the [input] a bit higher? {The input is fine. The} <button?> They should have the same height.
+The cache key is made of the user [id.] {Plus the locale, right. user} <id and the locale.> If one of them changes, we load it new.
+We use this service only for sending [emails.] {And for the SMS, I forgot. sending} <emails and SMS.> It can be down for an hour and nobody would notice.
+Actually no is a valid answer in this dialog, so handle it like a normal choice.
+The test needs to run in [Berlin time.] {I don't know why I said Berlin. In} <UTC,> otherwise it breaks twice a year.
+I have two questions about the invoice service. Who owns it, and who is allowed to restart it?
+Print the table with the [five] worst functions {better ten} <ten> and the time they take.
+Replace the phone number in the footer with [the new one.] {Or you know what. with} <a link to the contact page.> We get too many calls.
+We have to delete the data after [a year.] {According to the contract. It's} <ninety days.> So please write a job for that.
+The dropdown closes when I scroll. Not when I click, when I scroll.
+Say in the ticket that it happens on every [page.] {That's too much. On every} <page with a table.>
+The CI has [twenty] minutes of free time left {that's wrong it's} <two hundred> {minutes} for this month.
+Start the animation from the [center.] {Rather. From the} <button that was clicked,> so you see where it comes from.
+Sorry, I was not clear. I want the filter to stay when I go to another page and come back.
+We should cache the [images.] {Whoops. The images are cached. We should cache the} <thumbnails,> they get made on every request.
+Let the [admin] approve the request {hold on the} <project owner> and send an email to the person who asked.
+Use a normal checkbox. Not a toggle, not a custom thing, a normal checkbox.
+There are [nine] places where we parse dates {I found two more so} <eleven,> and each of them does it in its own way.
+The number in the badge is the number of [all] messages. {Excuse me. Of} <unread> {messages.} And above ninety-nine show ninety-nine plus.
+In the first step you pick the template, in the second the colors, [in the third the fonts.] {Forget the fonts.} And at the end there's a preview.
+The model card says it supports [ninety] languages. {Hmm, let me read that again.} <nineteen> {languages.} Ours are all in there.
+Ship the fix today, please. Don't wait for the big release.
+Write that we are sorry for the outage, that it took two hours, and that no data was lost.
+In the logs I see a [timeout.] {It's not a timeout, my eyes. a} <refused connection.> So the service is not even running.
+Please set the reminder for the [first of March.] {The first is a Saturday. For the} <third of March,> at ten.
+The image model gives me six fingers again. Can we add a check, or just crop the hands?
+Upload the build to [TestFlight.] {Wait. It's Android. To} <the Play Console,> internal testing.
+Add Hyun-woo as a reviewer [and Camille.] {No, Camille has enough on the table.} And set the milestone to 3.2.
+For the title, take the file name without the ending [and with a capital letter.] {Never mind the capital letter.} People choose their names on purpose.
+Sort the results by [relevance.] {Relevance is broken right now. So by} <date.> And put a note that we work on it.
+Actually, wait. Before the refactor, can you write tests for the current behavior?
+I want you to look at the whole checkout flow and tell me where people can get stuck. Go through it as a new customer, then as a customer with a saved card, then as someone with an expired card. Don't change any code. Write what you find [in a file called checkout notes,] {actually no file, just answer} <here in the chat,> and sort it by how bad it is.
+So here's the situation. We have an old service in PHP that makes the invoices, and a new one in Node that makes everything else. The old one breaks when the customer has an umlaut in the name. I don't want to fix the old one, I want to move that part into the new service, with the same layout, and the same numbers, and then we turn the old one off.
+Build me a page where I can compare two versions of a prompt side by side. On the left the old one, on the right the new one, the differences marked in [red and green,] {I'm colorblind, ha, not red and green,} <blue and orange,> and under each one the output for the same three test inputs. The inputs come from a JSON file in the data folder.
+Okay the bug is really strange. It happens only when the app was in the background for more than ten minutes, and only on mobile data. You open it again, the list is there, but when you tap an item [nothing happens.] {Well, not nothing, sorry,} <you get the item from before.> I guess we use an old index somewhere.
+We had a long discussion about the pricing page yesterday. The result is, three plans, not four. The one in the middle is highlighted. The yearly discount is [ten percent,] {let me check my notes, no,} <two months for free,> which sounds better. And the button on the free plan says start, not buy, because there's nothing to buy.
+Hi Leticia, I tried your branch on my machine. The import works, the preview works, and the speed is really good, about [three] seconds for the big file. {Wait, I had the small file open. It's} <eleven> {seconds for the big file.} That's still much better than before. The only thing I don't like is that the window can't be moved while it runs.
+Please write a function that cleans up phone numbers. It should remove spaces, dashes and brackets, keep the plus at the start, and if there's no plus, add the country code of the [company,] {hmm, the customer can be in another country, so the country code of the} <customer,> and when the number is too short, return null and don't throw.
+For the talk next month I need about twelve slides. Start with the problem, then what we tried, then what worked. Take the charts from the blog post, but make the text bigger, people sit far away. No code on the slides, maybe one short example at the end [and a slide with links.] {Nobody ever opens those links, so no.} Thanks.
+Set up monitoring for the queue. I want to know how many jobs are waiting, how old the oldest one is, and how many failed in the last hour. When the oldest job is older than [five] minutes, {we have some slow ones, so let's say} <fifteen> {minutes,} send a message to the ops channel, but not more than once per hour.
+I'm looking at the memory graph and it goes up like stairs, every step is about two hundred megabytes, and it never goes down. Each step is at the full hour. What runs at the full hour? [The backup, I think.] {No, the backup is at night.} <The report job.> So please check what that one keeps in memory.
+When someone deletes a project, we should not delete the files at once. Mark the project as deleted, hide it everywhere, and after [seven] days {hmm, that's short when somebody is on holiday, I'd say} <thirty> {days} a job cleans it up for real. And in the settings there should be a list of deleted projects with a restore button.
+Here is what I want for the release notes. One line for each change, no more than fifteen words, and written for people, not for developers. So not refactored the sync engine, but sync is twice as fast now. Leave out everything that nobody can see. If you're not sure whether something is visible, ask me.
+Let me describe the drag and drop. You grab a card, it lifts up a little, and the others make room for it. When you let go it [jumps] into the slot, {jump is the wrong word, it} <glides> {into the slot,} in like a hundred and fifty milliseconds. If you press escape while you drag, it goes back to where it was.
+Team, a short update. The migration is done for eight of eleven customers. The other three have [custom fields that we can't map yet,] {it's not the custom fields, those are fine, they have} <attachments bigger than our limit,> so Björn is writing a small tool for that. I think we're finished by Wednesday, and I'll write again when it's over.
+I need a small server in Go that takes a webhook from GitHub, checks the signature, and starts a build for the branch. Only for pushes to main and for tags. The secret comes from the environment. Log the name of the branch and the commit. No database, no framework, one file, and please a Dockerfile for it that ends up under twenty megabytes.
+Please make the table sortable. A click on the header sorts up, a second click sorts down, a third click [does nothing,] {what did I want to say, a third click} <removes the sorting.> Show a small arrow for the direction. And keep the sorting in the URL, so that I can send the link to somebody.
+The accuracy on the new test set is only 71 percent, and on the old one we had 89. Before we panic, I looked at fifty of the mistakes, and about half of them are errors [of the model,] {the other way, I'm sorry, half of them are errors} <in the labels,> so the real number is probably somewhere around 85.
+This is a code review for the pull request with the new cache. In general I like it. But the cache has no limit, so on a big customer it eats all the memory. Also the name is confusing, it's called store but we already have a store. And in the test you wait two hundred milliseconds, please use a fake clock instead.
+We want to log how long people wait for the first word. So take the time when they [press the key,] {hmm, some hold the key long before they start, so when they} <stop talking,> and the time when the first text shows up, and write the difference to the local stats. Do not send it anywhere.
+okay so for the landing page i want a big headline then one sentence then the download button and below that a short video that plays without sound [and then the logos of the customers] {we don't have permission for the logos so no} and then three boxes with the features and at the very bottom the questions
+You're going to help me name things. We have a tool that listens to what you say and types it. It runs on your own computer, nothing goes to the cloud, and it's fast. The name should be short, easy to say in German and in English, and the domain should be free. Give me twenty ideas, and don't explain them.
+I think I found why the search is slow. For each result we ask the database again for the author, so with fifty results we have [fifty] queries, {fifty-one, to be fair,} <fifty-one> {queries,} and each of them takes three milliseconds. Get all the authors with one query, and put them together in memory.
+Can you go through my last ten pull requests and see what the reviewers complained about the most? I have the feeling it's always the [naming,] {or no, come to think of it, the} <missing tests,> but I want to see it in numbers. Make a small table with the topic and how often it came up.
+The new laptop is here, so I have to set up everything again. Write me a script that installs git, node, [docker,] {we've got podman now,} <podman,> the editor with my extensions, and clones the five repos I use the most. It should not stop when one thing is already there, and at the end print what failed.
+My problem with the current design is that there are five things on the screen that all want my attention. The banner, the badge, the blue button, the chat bubble and the video. Please pick one. For me it would be the [video,] {um, wait, no, honestly the} <blue button,> and everything else has to calm down.
+It should work like this, the person starts to talk, and the text comes in while they talk. Not at the end, while they talk. When they correct themselves, the text has to change too. I know it's hard, but please don't tell me it's impossible, I've seen it in another app.
+I wanted to use the cheap instance, but it has only [two cores,] {it has two cores, that's not the problem, it has only} <one gigabyte of memory,> and the build needs at least three. So for now we build in the CI and only copy the result to the server. That also means the server needs no compiler, which is nice.
+The feedback from the first ten users was very clear. They like the speed, they don't understand the word workspace, and seven of them looked for the settings in the [menu at the top left.] {Wait, that was on the Mac. On Windows they looked in the} <tray icon.> So let's put a link to the settings there, that's half an hour of work.
+Write a test for the discount code. A valid code gives ten percent, an expired one gives an error, and a code that was used already gives [the same] error, {actually I want} <a different> {error,} because support has to see the difference. And a test with a lowercase code, people type them by hand.
+Look, I don't care which framework we use, I really don't. I care that a new person can start the project with one command, that the tests run in under a minute, and that we don't have to rewrite everything again in two years.
+Set the version to [one point four,] {actually, with the breaking change it's} <two point zero,> and write a short migration guide.
+Export the chart as [PNG,] {wait, can we do} <SVG,> it has to look sharp in print.
+The compiler complains about a missing [semicolon,] {I mean a missing} <bracket,> at the end of the struct.
+Post the update in [general,] {general is too loud, in} <engineering,> and pin it for the week.
+Make the link open in [a new] tab, {scratch that,} <the same> {tab,} people have a middle mouse button.
+The new intern, Emeka, gets a ticket from the [backend] list, {sorry, the} <documentation> {list,} to learn how our process works.
+Hash the passwords with [bcrypt,] {the new guideline says} <argon2,> and rehash the old ones at the next login.
+Read the error message to me again, but slowly.
+Draw the grid lines [on both axes,] {actually} <only horizontally,> and very light.
+We ship the desktop app for Windows and [Linux,] {Linux is dead, I mean} <Mac,> and the web app for everybody else.
+Wait until I say go, and then start the import.
+Use the id of the [order] as the idempotency key, {hmm, one order can have two payments, so use the id of the} <payment,> and keep it for a day.
+In the crash dump, look at thread [zero,] {zero is the main one, look at thread} <seven,> it holds the lock.
+Fix the [margin] on the top, {or is it the} <padding> {on the top, whatever, the padding,} and leave the sides like they are.
+You wrote no new dependencies in the plan, and then you added three.
+Hey Clara, is it okay if we move our one on one to [two] o'clock? {Ah, I have the dentist. To} <four> {o'clock?} Otherwise tomorrow.
+The method should be called [save,] {save sounds like it's instant,} <request save,> because it only puts it in the queue.
+Actually, you know better than me how the parser works, so I trust you on this one.
+We compile the shaders [on start,] {oops, we changed that, we compile them} <at build time,> that's why the app opens so fast now.
+Our app is in [the top ten] in Norway, {let me not lie, it's} <the top fifty,> which is still crazy.
+Send me the coordinates as latitude and longitude, not the other way around.
+When somebody has reduced motion on, [remove the animation,] {not remove, my bad,} <replace the animation with a simple fade,> and test it on the phone.
+The config is valid when it has a name [and a version.] {Version is optional. Just the name then.} Everything else has a default.
+[Scale the video to 1080p.] {Hmm, wait, most of them are vertical.} <Scale the longer side of the video to 1920 pixels,> and keep the ratio.
+Don't be sorry, just fix the code.
+Tell the people from [support] that the export works again, {I mean the people from} <accounting,> they were the ones who asked.
+Keep the first five rows fixed, [and the first column,] {actually forget the column,} and let the rest scroll.
+The app sends the [email address] to the analytics, {God, I hope not, it sends the} <hashed user id,> but please check that in the code.
+My editor shows the file as [UTF-16,] {I looked at the wrong tab,} <Windows 1252,> so that's where the strange characters come from.
+There are two ways to do it, the right way and the way that is done by Friday.
+remind me to renew the [domain] in may {sorry the} <certificate> the domain is on auto renew
+The tour has [seven] steps, {ouch,} {let's cut it to} <three,> nobody clicks through seven.
+Before each release somebody clicks through the list by hand, it takes an hour, and it finds a bug every single time.
+Add an option to [disable the sound,] {or rather a volume slider, so to} <change the volume,> with zero as mute.
+Pack the assets into one [big file,] {wait, then every small change invalidates everything, one} <file per level,> and load the next one in the background.
+Correct the total by hand if you need to, but leave a note why.
+Give the bot a [name,] {no name, it's not a person, give it a} <label,> like assistant.
+Go to the [network] tab in the dev tools, {eh, the} <performance> {tab,} and record while you scroll.
+On the invoice, sort the items by [price,] {accounting just told me they want them by} <date,> and put the shipping last.
+the refactor touches [thirty] files {i just counted} <thirty four> but most of them are just the import line
+We use the same key for signing and encrypting. That's wrong, we need two.
+Set the ulimit on the server to [4,096,] {that's what it is now, to} <65,536,> or we run out of file descriptors.
+Make the export [faster.] {Fast is fine, honestly, make it} <more reliable.> It died three times this week.
+No rush, but could you look at the flaky login test some time this week?
+In the summary mail, say [good morning,] {people get it at all times of the day, say} <hello,> and then the first name.
+I pulled the numbers for [last week,] {um, for} <the last seven days, not counting today,> and the sign-ups are down by a fifth.
+The ticket is about the import, not about the export, I read it three times.
+Put the avatars on the left [of the message,] {my own on the right, so on the left} <for others and on the right for me,> like in any chat.
+[We should write our own date library.] {Listen to me, no we shouldn't.} Let's use the date functions that are built in now.
+Write the mapping as a table with the old name, the new name, [the type and] an example, {the type is always string, so} <and> {an example,} and put it in the wiki.
+Hold the button for two seconds to delete, a short press does nothing.
+Allow [spaces] in the user name, {definitely no spaces, allow} <dots and dashes> {in the user name,} but not at the start.
+The fourth argument is a callback, or it was one, now it returns a promise.
+Use [red, yellow and green] for the priority, {we have that for the status already, use} <one, two and three arrows> {for the priority,} so that it can't be confused.
+Hi Tatiana, the contract for the data center ends in [August,] {I checked with finance, in} <July,> do we want to extend it for a year?
+Reset the counter at midnight, in the time zone of the [server,] {that's midnight for nobody, so in the time zone of the} <user,> and keep the old value in the history.
+If you don't know the answer, say so, that's better than something wrong.
+The heading of the page is [Reports and Statistics] {too long} <Reports> and the tab has the same name.
+Turn the cron job into a [queue worker,] {a worker for one job a day is a bit much, into a} <scheduled function,> and delete the server.
+Put the search bar in the [sidebar,] {wait, that one's collapsed most of the time, in the} <top bar,> and make it wide enough for a whole sentence.
+Can you take the [ninth] floor camera feed offline? {Sorry, the} <tenth> {floor?} It's flooding the storage.
+Move everything that has to do with money into its own module, and give that module an owner.
+Actually, no, that's a good question, I'd have to look at the code to answer it.
+The index file has [eight hundred] lines, {I mean} <eighteen hundred,> we really have to split it.
+For the empty cart, draw [a sad face,] {oh please no, draw} <an open box,> and write what they can do next.
+Cap the number of threads at [sixteen,] {actually half of that is enough, at} <eight,> the rest just fight for the cache.
+Assign the epic to [me,] {ha, no, I'm out next week, to} <Sagal,> and I'll take it back on the tenth.
+the tooltip should come up [above] the button {no} <below> {it} because above is the toolbar
+In the header write the [name of the user,] {what if it's a long one, write the} <first name,> and put the rest in the menu.
+If the test needs more than a second, it's not a unit test.
+The certificates are in the [vault,] {scratch that, those are the old ones, they're in the} <new secrets project,> ask Hanneke for access.
+Use the [current] date for the file name, {or hmm, use the} <export> {date,} so that two exports of the same month have the same name.
+Please squash the commits, there are nine that say fix and four that say fix again.
+The app is [free,] {well, it's not free, it's} <free for one user,> and that should be clear on the first page.
+Copy the styles from the [login] page, {I mean the} <sign-up> {page,} the login still has the old look.
+I never said that we need this by Friday, I said it would be nice.
+Set the shutter on the test camera to one over [fifty,] {the lights flicker here, so one over} <sixty,> and record ten seconds.
+Our biggest table is [events,] {mhm, let me check, it's} <audit log,> with two billion rows.
+Remove the [border,] {sorry, not the border,} <outline,> and please put something else there for the focus.
+The function is called is valid, but it also saves the thing. That's two jobs.
+Limit the free uploads to [ten] per day, {marketing will cry, okay,} <twenty,> and reset at midnight.
+Wait for all the promises, not only for the first one.
+Give the graph a [linear] scale, {with these numbers it has to be a} <log> {scale,} and write that under the title.
+[Ship the fonts with the app,] {hmm, they're two megabytes, so} <load the fonts from our CDN,> with a system font until they're there.
+On second thought is what the button should say, it's a joke for the undo page.
+The order is wrong, first you validate, then you save, then you send the mail.
+Let the timer start at the first [key press,] {hold on, at the first} <correct key,> otherwise people feel cheated.
+Use the [European] region for the new project, {the client is in Canada, sorry, so the} <Canadian> {region,} and turn off the replication.
+I'd call it a [warning,] {actually, more like a} <hint,> and show it in grey under the field.
+The device reports the temperature in [Fahrenheit,] {it says F but it's} <Celsius,> so don't convert it.
+Put the [license key] in the about window, {um, the license key is secret, put the} <version number> {there,} with a copy button.
+The backend returns [an empty list] when the project doesn't exist, {I tested it again, it returns} <a 404,> and the UI shows the same thing for both.
+Write a little script to warm up the cache after the deploy, and run it [by hand,] {by hand we'll forget it, and run it} <in the pipeline.>
+Not every button needs an icon. The important ones, yes. The others, just text.
+Set the volume of the click sound to [fifty] percent {that's still loud} <thirty> and don't play it when the phone is on silent.
+We've got two weeks for this. [One for building and one for testing.] {Who am I kidding.} <Nine days for building and one for testing.>
+Undo the thing with the colors, keep the thing with the spacing.
+In the query, group by [day,] {the client wants it by} <week,> starting on Monday, and fill the gaps with zero.
+Change the owner of the folder to [root,] {ooh, no, dangerous, to} <the app user,> and run it again.
+[Use the camera to scan the serial number.] {Forget it, the light in the warehouse is terrible.} Let people type the last six digits of the serial number.
+The script reads from standard input, so you can pipe the output of the other one into it.
+My last pull request got [four] comments, {I just reloaded,} <fourteen,> so I guess it's a long evening.
+You have to restart the app after changing the language, that's a known problem.
+Return [the first error,] {come on, people hate fixing them one by one, return} <all the errors,> with the name of the field for each.
+The page should remember which tab was open. If the tab no longer exists, open the first one.
+Send the push notification at [eight] in the evening, {pardon me,} <nine,> when most of them are at home.
+Paint the selected region on [the canvas itself,] {better on} <a layer on top of the canvas,> so that we don't draw everything new.
+I meant to write a short comment, and it became an essay, sorry about that.
+The old customers keep the old [price,] {it's more complicated, they keep the old} <price for a year,> and then they get an email.
+turn on the [verbose] logs for the import {i don't need verbose} <debug> {is enough} and send me the file
+The rounding is wrong in the third row, 2.675 becomes 2.67 and not 2.68, classic floating point.
+Block the [IP address] after ten failed logins, {the whole office has one IP, so block the} <account,> for fifteen minutes.
+It would be nice if the preview would update while I type and not when I leave the field.
+Compare the [mean,] {let's compare the} <ninety-fifth percentile,> {the mean's useless,} before and after the change.
+Delete my last sentence from the readme, it promises too much.
+Let's record the demo on [Thomas's] machine, {his fan is so loud, on} <Ayaka's> {machine,} tomorrow after lunch.
+Every endpoint has a version in the path, v1 or v2, only the health check has none.
+In the message to the customer, don't say [bug,] {or rather, you can say bug, but don't say} <crash,> and tell them when the fix comes.
+Use [Kubernetes] for this, {I can't believe I said Kubernetes for a static page, use} <a bucket with a CDN,> and we're done in ten minutes.
+Open the door for contributors, a good first issue label, a short guide, and quick answers.
+The parameter is called [timeout,] {in the new version it's} <deadline,> and it takes a point in time and not a duration.
+Check the numbers in table [two,] {sorry, I have an old version of the PDF, in table} <three,> they don't add up to a hundred.
+Make the [whole page] printable, {the whole page is overkill, just the} <invoice part,> without the menu and the footer.
+The unit is wrong again. Kilobytes, not kibibytes, that's what the customer sees in the finder.
+Add a cat picture to the 404 page, a [real] one. {Hmm, the rights are easier with a drawn one. So a} <drawn> {one.} And a link to the start page.
+Pull the config out of the code, into [the database,] {no, not the database, that needs a UI, into} <a file,> and read it at the start.
+Commit message. Add retry to the mail sender, [three times with a pause of one second.] {Delete that last part.} And close issue 512.
+Create a table called [customers,] {backspace, we call them} <accounts,> with an id, a name and the date they signed up.
+Remove the old [images] from the CDN {disregard that, the images are in use, remove the old} <scripts> and purge it after.
+Tell the bot to answer in [two sentences,] {strike that, in} <one sentence,> and to skip the greeting.
+Take the average of all the runs. [Leave out the first one.] {Ignore that, the first one is fine.} And draw a line at the target.
+The hotfix goes to [version 4.1,] {start again, the hotfix goes to} <versions 4.1 and 4.2,> the older ones are out of support.
+When the upload fails we should [apologize,] {apologizing helps nobody, we should} <say what went wrong,> and offer a retry.
+Undo is on control Z and redo is on control shift Z, the same as everywhere.
+Set the replica count to [two,] {I stand corrected, the minimum is} <three,> so that we survive the loss of one zone.
+Write a guide for the [installation,] {take two, for the} <first five minutes with the app,> with a picture for every step.
+Hello Sipho, sorry for the late answer. The test account works again, the password is in the vault, and you don't need the VPN anymore.
+I want to add a field called [notes,] {or call it} <description,> {yes, description,} with up to five hundred characters.
+The memory jumps when I [open] a second document, {it's not the opening, it's when I} <close> {it,} so I guess something isn't freed.
+The green dot means online, the grey dot means offline, and nobody knows what the orange dot means.
+Could we name the release after a [mountain?] {We did mountains last year, so after a} <river?>
+In the third paragraph, change can to [must,] {must is so strict,} <should,> it's only a recommendation.
+Take the smaller of the two values, not the first one.
+The status page says all is fine, [and that's wrong.] {Wait, no, it's right, it was me, I was offline.} The deploy can go on.
+Build a small form with a name, an email [and a phone number,] {nobody gives you that for a newsletter, so no phone,} and after sending, show a thank you.
+What I actually want is a button that does both, save and close.
+Let the header shrink when I scroll down, to about [half] the height, {hmm, let's say} <two thirds of> {the height,} and grow back when I scroll up.
+Our customer in Nairobi has a slow line, so the first page must be under [a megabyte,] {under a megabyte is still ten seconds there, under} <three hundred kilobytes,> with everything.
+Don't undo my changes when you fix yours.
+The [left] arrow should close the group, {in Arabic it's the opposite, so let's say the} <start> {arrow,} and the end arrow should open it.
+Use the last commit [of the day] for the nightly build, {there's a green check, use that, so the last} <with a green check> and skip it when nothing changed.
+I'm getting a type error on line 63, it says string is not assignable to number, but the value is a number, I checked it in the debugger.
+Mirror the repo to [GitLab,] {cough,} <Codeberg,> once per hour, read only.
+Make the text of the banner [shorter,] {it's short enough, I mean} <friendlier,> and let people close it.
+The parser is written by hand, on purpose, so please don't replace it with a library.
+Record the [screen] during the test {the screen is too big to store, record the} <network traffic> and attach it to the report when it fails.
+From the three options, I like the [first] one. {Hmm, I look at it again, and now I like the} <second> {one.} The third one is too loud.
+Ask yourself if a new person would understand this name. If not, change it.
+Turn the list into a grid with [three] columns, {on a normal laptop it fits} <four,> and two on a tablet.
+Install the updates on [Friday night,] {famous last words,} <Tuesday morning,> when everybody is there to help.
+Not a big thing, but the loading text says loading with four dots.
+We measure the time from the click to the [end of the request,] {the user doesn't care about the request, so to the} <first change on the screen,> with the performance API.
+Let me see the plan first. No code before I said yes to the plan.
+There's a rule in the linter against [default] exports, {uh, it was the other thing,} <star> {exports,} so list every name in the index.
+The filter for the date starts [today] {you know, by default it should be} <a month ago> and ends now.
+A soft shadow, a thin border or a different background, one of them is enough, not all three.
+show me where the [title] gets set {i mean the} <title of the window> not the one of the page
+Order the new keyboards for the [whole team,] {budget, right, for the} <two new people,> and ask the others if they need something.
+switch the flag on for [canada] {wait i forgot one} <canada and australia> and watch the errors for a day
+The API key was in the first commit, so deleting it now is not enough. We have to make a new one.
+Resize the photos to [one thousand pixels] on the long side, {on the big screens that's blurry,} <two thousand pixels,> and strip the location.
+He told me to scratch the whole module and start over, and I think that's a mistake.
+[Fail the build on every warning.] {Hmm, that would be all day red.} <Fail the build on new warnings,> and leave the old ones for the cleanup week.
+The slowest part is the [network,] {I take it back, the slowest part is the} <JSON parsing,> it takes sixty percent of the time.
+When the form has errors, keep what the person typed. Nothing is worse than an empty form after a mistake.
+For the summary email, use the [first name] of the person, {some only gave us a last name, so use the} <display name,> and never write dear user.
+Our crawler should wait [a second] between two requests to the same site, {let's be polite,} <five seconds,> and respect the robots file.
+Print a warning when the disk has less than [ten percent] free, {ten percent of eight terabytes is a lot, so less than} <fifty gigabytes> {free,} and stop at five.
+Better safe than sorry, so make a dump before you touch the schema.
+Let Nkem handle the [release,] {no hang on, the release needs the keys, so only the} <release notes,> and I do the rest.
+You could also use a set there, then you don't need the check for duplicates at all.
+Call me when the import is [at fifty percent,] {no, call me when it's} <done,> I'm around all evening.
+Change the wording from invite a friend to [bring] your team, {bring sounds like a party,} <invite> {your team,} it's a business tool.
+Sorry, I meant to send this to Ulrike, please ignore it.
+Change the base image to [Alpine,] {actually, Alpine breaks our native module, so} <Debian slim,> and check the size again.
+The payment provider sends the amount in [euros,] {wait, no, in} <cents,> so divide it before you show it.
+Add a test with [an empty] string, {I mean} <a null> {string,} the empty one is already covered.
+Let's move the deadline to the [twentieth,] {actually, let's be honest, the} <end of the month,> and tell the client today.
+Rename [the class] to PriceRule, {sorry, only} <the file,> the class has the right name already.
+Please split the settings into two pages, one for me and one for my [company,] {scratch company, we say my} <workspace,> and link them.
+Every time I save, the editor adds an empty line at the [start] of the file, {sorry, at the} <end,> and git shows it as a change.
+Actually do the math before you tell me that it fits into memory.
+the cta should be [above the fold] {no wait it is above already} <bigger> so that people see it first
+Wait at most five seconds for the answer, and then use the cached one.
+I merged it this morning, [and it's live.] {Actually, it's not live yet, the pipeline is still running.} You can test it on the preview link.
+We store the phone numbers with [spaces,] {no, without, we store them with} <the country code and without spaces,> so compare them like that.
+Set the interval to [100 milliseconds,] {I mean, that's crazy,} <one second,> nobody can read that fast.
+The bug report says macOS 14, but the video shows macOS 15, so ask Francesca which one is right.
+Could you send the [draft] to Aigerim? {Wait, not the draft, the} <final version?> I put it in the shared folder.
+In the loop, skip the row when the price is empty, and stop when the [date] is empty. {Sorry, when the} <id> {is empty.} That's how the file ends.
+This is not urgent at all, but the favicon is still the default one.
+Make the drawer slide in from the [right,] {actually the back gesture is there, so from the} <bottom,> and dim the page behind it.
+Which file did you change? I see no difference in the browser.
+When the sync fails, try it again after [a minute,] {no, better, after} <one, two and four minutes,> and then show a message.
+the meeting with the auditors is on [tuesday] {wednesday sorry} <wednesday> bring the access list please
+Keep the comments in the config file, they are the only documentation we have.
+Use the icon from the [old app,] {wait, that one has the old name in it, from the} <website,> and make a round version for Android.
+For the parser, I want errors that point to the [line,] {I mean the} <line and the column,> like in Rust.
+The first draft can be ugly. I only want to see if the idea works.
+Ask the API for [ten items] more than you show, {actually} <one item> {more than you show,} that's enough to know if there's a next page.
+I have the feeling that we solve the wrong problem here. People don't want a faster form, they want no form.
+Let the installer create a [desktop icon,] {no, please, nobody wants that, a} <start menu entry,> and nothing else.
+I pressed the wrong button and the whole draft was gone, there should be a way to get it back.
+Give the function a second parameter for the [language,] {sorry, for the} <locale,> because the dates depend on the country too.
+Actually, forget the performance part of the ticket, that's a separate one, just do the layout.
+The staging server has [8 gigs] of RAM, {wait, I resized it,} <16 gigs,> so you can run both services there.
+Use Rust for the core and a thin layer in each language on top, that's the plan.
+The label is wrong, it's not the price, it's the price per [month.] {Actually, per} <year,> divided by twelve.
+[Block the UI while it saves.] {No no, don't block anything.} <Save in the background,> and show a small dot when it's done.
+What do you mean the file doesn't exist? I'm looking at it right now.
+We ask for the birthday at the [sign-up,] {I mean, why do we ask at all, we need it at the} <first payment,> and only in two countries.
+Take the numbers from the [first] sheet, {sorry, wrong tab, the} <summary> {sheet,} and round them to thousands.
+The feature works, the tests pass, the docs are written. The only thing missing is somebody who wants it.
+Show the suggestions after [one letter,] {wait, that gives way too many,} <two letters,> and five at most.
+Instead of sending the whole document each time, send only the part that changed.
+Install the certificate on the [load balancer,] {no, sorry, it ends at the} <proxy,> and forward plain HTTP inside the network.
+Point two in your list is wrong, we do test that, look in the folder called end to end.
+Name the column [status,] {status is taken, isn't it, so} <state,> and allow only three values.
+Cut off the text after [three] lines, {actually that's nothing, after} <a hundred> {lines,} so that long answers don't push everything down.
+Wait for the user to stop typing, about three hundred milliseconds, and then search.
+The invoice number has to start with the [year,] {I mean the} <year and the country,> the accountants were very clear about that.
+Hey Mateusz, do you have the [keys] for the old server? {I found the keys, sorry, I need the} <IP address?>
+There's a typo in the word environment, in the file and in the folder, so rename both.
+Let's put the cleanup in the [next sprint,] {the next one is full, so in the} <last sprint before the holidays,> and leave a note in the code.
+Give the review to [Andile,] {actually to} <Birgitta,> she knows the billing code best.
+Add the retry count to the log line, [and the full payload,] {actually the payload has personal data, so leave it out,} and the name of the queue.
+Increase the timeout of the [read] replica, {I mean of the} <primary,> it's the one that runs the long jobs.
+The new menu is good, but the order feels random. Put the things people use every day on top, not the things we're proud of.
+Turn the warning into [an error,] {oh wait, that breaks the build for everybody,} <a hint,> we fix the rest next month.
+Please write the docs for the search in [two] parts, {make it} <three,> the basics, the filters and the syntax.
+The backup is about [ninety] gigs, {I should look before I talk, it's} <sixty,> so it fits on the small disk.
+[Close all the stale pull requests.] {Hmm, that's rude.} <Write a comment on all the stale pull requests,> and close them after two weeks.
+Wait, wait, wait, before you delete that folder, are you sure that nobody links to it?
+Generate the client from the [old] spec, {whoops, the} <new> {spec,} it's in the folder v3.
+Set the focus ring to [the brand color,] {on the blue buttons you can't see it then, so} <white with a dark outline,> and test it in both themes.
+Read the ids from [a text file,] {I'd rather have} <the standard input,> one per line.
+You can remove the old tests, but only the ones that test the old parser.
+Our first release was in [2021,] {how time flies, it was} <2019,> so the anniversary post needs a new title.
+Let the scraper take [every page] of the shop, {let me narrow that down,} <the product pages> {of the shop,} and save the price and the date.
+Show a [red] line on the chart where the deploy happened {red looks like an error} <grey> with the version next to it.
+We've agreed on a feature freeze from Monday, so instead of new things, please pick something from the bug list.
+[Send a text message when the alert fires.] {Changed my mind,} <call the person on duty when the alert fires,> nobody wakes up from a text.
+For the audio, use a sample rate of [44,100,] {this is for speech, so} <16,000,> mono.
+I scrolled through the whole list and [didn't find] the new region, {I'm blind,} <found> {it,} it's under Asia and not under Oceania.
+Sorry to bother you again, but the link in the invite still goes to localhost.
+Give the menu entry the name [Import,] {hmm, it does both, so} <Import and export,> with the arrows icon.
+Our Chilean customers have a different [tax] number, {a different format of the tax number, to be exact,} <format for the tax> {number,} so make the check depend on the country.
+the function returns before the file is closed so the last lines are missing
+Put the version into the [file name] of the installer, {the file name should stay the same for the link, so into the} <properties> {of the installer,} and show it in the first screen.
+Merge the two reports into one, [and drop the summary,] {keep the summary, sorry, it's the only page people read,} and send it on the first of the month.
+The mistake was mine, I tested with an empty database, please reopen the ticket.
+In the game, a knight costs [four coins and a wizard costs seven,] {I keep mixing these up, a knight costs} <seven coins and a wizard costs four,> please check the balance sheet.
+Start with [microservices,] {everybody will laugh, but I mean} <a monolith,> and split it when it hurts.
+For the slow query, add an index on [status,] {status has like three values, that won't help, so on} <status and created at,> and run the explain again.
+add [a copy button] to each code block {two actually} <a copy button and a wrap button> and show them only on hover
+The text in the tooltip is cut off in German, because Geschwindigkeitsbegrenzung is a very long word.
+Let the robot turn [ninety] degrees to the left, {I'm holding the map upside down,} <a hundred and eighty,> and then drive back to the dock.
+The rate limit is per [key,] {per key would be nice, it's per} <account,> so a second key doesn't help.
+You said the endpoint is idempotent, it isn't. I called it twice and got two orders.
+Open the CSV in [Excel] and look at the third column, {Excel will destroy the dates, so open it in} <a text editor> {and look at it there.}
+If the video has no sound, hide the volume button instead of making it grey.
+Label the axis [time,] {time in what,} <time in seconds,> and start it at the first event.
+take [lerato] off the rotation for december {i mean} <lwazi> and put me in for the two weeks around new year
+Name the two groups [A and B,] {that says nothing in three months, better} <old onboarding and new onboarding,> and split them half and half.
+For the graph, use the data of the last [hour,] {actually the last} <day,> an hour is too jumpy.
+Actually run the script this time, don't just tell me what it would print.
+Give the webhook handler [ten] retries, {wait,} <three,> after that a person has to look at it.
+Undo the formatting changes in that file, I can't see the real change in the diff.
+Our plugin works with version [seven] of the editor, {I mean} <eight,> seven has a different API.
+Name the constant max [size,] {max size of what, right, max} <upload size,> and put the unit in the name too.
+The issue has the label wontfix, and I think that is a mistake, please open it again.
+Let the worker pick up the jobs [in the order they came in,] {actually, by priority,} <by priority,> and old jobs go up slowly.
+Mark the text as selected when you double click, [and open the menu,] {the menu is too much, scratch it,} and copy it with control C.
+Sorry is the most used word in our error messages, let's change that.
+The sales deck needs the number of [companies,] {of people, I mean, so the number of} <active people,> as of yesterday.
+Put the switch for the beta features [on the profile page,] {actually, people share those screenshots,} <at the end of the settings,> and call it labs.
+Wait, the test passes even when I delete the function, so it tests nothing.
+Upgrade [Django] to the last long-term version, {sorry, not Django, first} <Python,> and then the rest.
+In the first line of the file there's an invisible character, remove it, and don't save it like this again.
+The invoices are created on the [last day of the] month, {let me correct myself, the} <first day of the next> {month,} and sent two days later.
+Fine, but instead of a new table, add two columns to the one we have.
+check the [spelling] of the city {sorry i mean the} <zip code> before you send the form
+I actually measured it, the old version is faster by eleven percent.
+[Put the tests in a second workflow.] {On second thought, the runners are slow to start.} <Put the tests in the same workflow,> and run them in parallel.
+Send the log to [Anjali,] {oh, Anjali is on the other team now, to} <Tevita,> with the time when it happened.
+Hold the merge, the numbers in the report are wrong since this morning.
+Use [an orange dot] for unsaved changes, {orange is for warnings, make it} <a blue one,> and grey for saved ones.
+What I meant was the button in the dialog, you changed the one in the toolbar.
+A page load does [forty] requests, {I counted the images twice,} <twenty-six> {requests,} and most of them are icons.
+When the disk is full, the app says unknown error. That's not unknown, we know exactly what it is.
+Write the timestamps as [local time,] {wait, that will bite us in spring, as} <UTC,> with a Z at the end.
+Not this branch, please, the other one with the same name and a two at the end.
+Let's make the free trial [seven] days, {hmm, a week is over so fast,} <fourteen,> without a credit card.
+Correction for the meeting notes, the budget is for the whole year and not for the quarter.
+The new hire needs a [Mac,] {she asked for Linux, my mistake, a} <Linux laptop,> two screens and a chair.
+Do not cancel the subscription when the payment fails once, wait three days and try it again.
+Split the page into two columns, the [form on the left and the preview] on the right. {Actually, the other way round, so the} <preview on the left and the form> {on the right.}
+I'd rather explain it to you in a call, it's a long story with an old database.
+The image has to be [round,] {we cut it ourselves, actually, so} <square,> at least five hundred pixels wide.
+There's no scratch disk on these machines, so write the temp files to memory.
+Add a flag dash dash [quiet] {I meant dash dash} <silent> to turn off all output, quiet exists already.
+We say never in the docs, but there are two exceptions, so write almost never.
+Load the [plugins] first, {I had it backwards, the} <settings,> because the plugins read them.
+The date is wrong in Brazil, not everywhere, only there, it's one day behind.
+The survey says that [eighty] percent use the dark mode, {let me find the slide,} <sixty-eight,> so design that one first.
+My first answer in the thread was wrong. The limit is per project, not per person.
+Turn the CSV export into [an] Excel export, {we need both, actually, so} <a CSV and an> {Excel export,} with the same columns.
+Ignore the failing check on the docs, it's red for everybody today.
+Give every log line [the name] of the service, {let's add the version, so} <the name and the version> {of the service,} at the start.
+The migration tool asks are you sure three times, and no, I was not sure.
+In dark mode the shadows don't work, so use a [border,] {hmm, or better a} <lighter background,> for things that float.
+If I say stop, stop. Don't finish the step, don't clean up, just stop.
+hey kaveh i'll finish the [slides] tonight {i mean the} <handout> the slides are done since monday
+You need to scratch below the surface there, the query is fine but the data is odd.
+The new parser is [slower on small files and faster] on big ones, {I read the chart upside down, it is} <faster on small files and slower> {on big ones,} so let's keep both for now.
+A quick no is better than a slow maybe, so please answer the partner today.
+Take the domain dot [io,] {actually dot io is so expensive now, dot} <dev,> for two years.
+Instead of polling, let the server tell us when something is new.
+let the cli ask for the [region] {i mean the} <project> first because the region depends on it
+The password reset mail comes after ten minutes, sorry, but nobody waits that long.
+Make the border [dashed,] {dashed looks unfinished, let's have it} <solid,> one pixel, light grey.
+He asked for a rewrite, I told him no, and now we do small steps.
+The job title is [developer,] {she's a lead now, so} <lead developer,> please fix it on the team page.
+Actually is not a word I want to see in the user interface.
+Use [the same database] for the tests and for development, {bad idea, tests delete everything, use} <two databases,> and create them in the setup script.
+Never mind the design for now, I only want to know if the data arrives.
+Put the tooltip text into the [component,] {I'd say the} <language file,> so that Marta can translate it.
+use the [blue] button for the primary action and the grey one for the rest {actually the} <black> {one fits the new brand better}
+Let's freeze the versions in the lock file, [and update them every month,] {every month is a lot of work, skip that,} and only take the security fixes.
+The import needs [an hour] for a million rows, {hmm, I had the debugger on, so} <ten minutes> {for a million rows,} which is okay for a job at night.
+Tell the user which field is [wrong,] {and why, that's the important part, which field is} <wrong and why,> next to the field.
+Mock the clock in the tests, not the function that uses the clock.
+take the picture from the [first] frame of the video {the first one is often black} <tenth> and save it as a small jpeg
+The label on the axis should say requests per [minute,] {let me look at the query, it's requests per} <second,> with one decimal.
+Start with the smallest thing that works, [then add the cache,] {the cache can come next month,} then add the tests.
+I meant exactly what I wrote, one file, no classes.
+Reserve [two] seats at the conference for our team, {Dilnoza wants to come too, so} <three,> and the hotel until Sunday.
+Wait for the green light from Esperanza, then flip the switch.
+We could show the price in the list, [and the discount next to it,] {I'm not sure we're allowed to do that, forget the discount,} and the rest on the detail page.
+Save the settings [when the user clicks save,] {who clicks save these days,} <on every change,> and show a small check mark.
+The report for the board is due on [Wednesday] {uh} <Thursday> so please send me your part before that.
+Actually, the client called it a feature, so I guess we leave it.
+Copy [the folder] to the new server, {sorry, just} <the database file,> the pictures are on the CDN anyway.
+Cancel the job if it runs longer than an hour, something is wrong then.
+Our logo on the partner page is the [old one,] {it isn't old, it's the} <one for dark backgrounds,> so on white you don't see it.
+Count the words in the [whole text,] {I mean in the} <selection,> and when nothing is selected, in the whole text.
+set the seed to [42] {everybody takes 42 lol} <7> and write it to the results file
+Rather than fixing each page, fix the layout that all the pages use.
+Make the third card [wider,] {oh, that breaks the grid, make it} <a bit darker,> so that it stands out.
+The robot arm stops [five centimeters] before the box, {millimeters, not centimeters,} <five millimeters> {before the box,} so the gripper can't reach it.
+Remove the word please from the button, it sounds like begging.
+Write the endpoint in [Express,] {hmm, the rest of that service is} <Fastify,> and keep the handler thin.
+I had to undo the last migration on staging, so your column is gone there, sorry.
+The filter should be a [list of checkboxes,] {with thirty brands, are you serious, a} <search field with suggestions,> and show how many items each brand has.
+Use the camera at [thirty] frames per second, {motion looks bad, so} <sixty,> but only when there's enough light.
+Never merge on a Friday is a good rule, but this one is a typo in the footer.
+Put my name [on the slide with the title,] {on second thought, put the names of the whole team,} <and the names of the whole team on the last slide,> in a small font.
+Check for updates [every time the app starts,] {some people start it ten times a day,} <once a day,> and never during a recording.
+Hang on, is that the same bug that Kenji fixed in spring? It looks the same.
+Let the assistant read the calendar, [and write to it,] {writing scares me, so only read,} and ask before each new permission.
+The bundle got bigger by [two hundred] kilobytes, {the tool shows it without gzip, so really it's} <sixty> {kilobytes,} because of the new editor.
+ask yevgenia for the [logo] {i mean the} <font> we have the logo already
+You can't fix a wrong model with a better chart.
+In the text for the store, write that it works [offline,] {offline, except for the updates,} <offline after the first start,> and in two languages.
+Rephrase the second question in the survey, half of the people said no because they didn't get it.
+Add [a dropdown] for the role, {there are only two roles, so} <two radio buttons,> and preselect member.
+move the [tests] for the api into the package {i mean the} <types> so that both sides use the same
+If the answer is no, say no, and offer something else instead.
+[Color the rows by status,] {I tried it, it looks like a circus, so} <keep the rows white,> and put a small dot in front of the name.
+The first beta had [thirty] testers, {let me see the list,} <twenty-four,> and eleven of them wrote feedback.
+Don't call it a mistake in the message, say that the code has expired and offer a new one.
+Limit the preview to the first [page,] {one page says nothing about a book, the first} <ten pages,> and put a watermark on it.
+Hey Rosalind, I put the audit on the calendar for the [sixth,] {excuse me, for the} <seventh,> at nine, it takes the whole morning.
+Never mind the typos in my message, I'm on the train.
+Turn left at the traffic light is one of our test sentences, please keep it in the set.
+For the backups, use [the same] account, {if that gets hacked everything is gone, so use} <a separate> {account,} with write only access.
+The key repeats too fast on Linux. Wait two hundred milliseconds before the first repeat, then fifty between the others.
+give the page a [print] button {i mean} <share> {button} next to the title and open the normal share menu of the phone
+Correct answers get a green check, wrong answers get a hint, not a red cross.
+The changelog should list the [commits,] {nobody reads commits, it should list the} <changes for the user,> with a picture for the big ones.
+Hold the line, we don't add a third way to do the same thing.
+Deploy the function to [Ireland,] {that's where the old one was,} <Stockholm,> it's cheaper and closer to the database.
+Wrap long lines in the terminal view, [and add line numbers,] {actually skip the numbers, they get copied with the text,} and let me copy without the colors.
+I think instead of a rewrite we need two weeks without new features.
+the old export has [one user] left {that was last year now it's} <zero users> so we can delete it
+The sign on the server room says scratch pad, please, somebody take it down.
+Ship [both themes] in the first version, {actually, one good theme is better than two half ones, so} <the light theme,> and the other one in spring.
+The parser takes the [longest] match, {hmm, I just stepped through it, it takes the} <first> {match,} that's why equals equals becomes two tokens.
+You were right about the index, I was wrong about the join, both are fixed now.
+Set up the mailing list for [customers,] {customers get too much mail from us already, for} <developers,> with one mail per release.
+show [the seconds] in the clock {who needs seconds} <only hours and minutes> and use the format of the system
+When the battery is under [ten] percent, {make that} <twenty,> stop the background scan.
+Scratch, sniff and tell, that's what my kid called our new demo.
+Name the two buttons [Yes and No,] {people don't read the question, so name them} <Delete and Keep,> and make Keep the default.
+let me take the on-call [this] week {wait i'm at my sister's wedding} <next> {week} and you take the one after
+The log says [connected] {scratch that} <connecting> forever, so it never gets to the handshake.
+Take the smaller font for the [table,] {I mean for the} <table header,> the numbers have to stay big.
+Our docs are written for [experts,] {to be honest, for} <ourselves,> and a new person needs a day to find the start.
+Set the cache size to [100,] {no,} [200,] {wait, what's the unit, megabytes, okay,} <500 megabytes,> and evict the oldest first.
+Put it into [Redis,] {or} [Postgres,] {hmm, let me think,} <SQLite,> one file is all we need.
+Deploy to [dev] first, {I mean} <staging,> then run the smoke test, and then tell [Kwabena,] {sorry,} <Kwabena and Ilse,> that they can start.
+The heading should be [24] pixels, {actually} <28,> and the text under it [14,] {hmm, that's small,} <16,> both in the same font.
+We need the [name,] {wait,} <first and last name,> and the email of everyone who signed up in May.
+move the meeting from [tuesday] {sorry it was on} <wednesday> to friday at three
+The retry should wait [one second,] {no,} [two,] {hmm, let's go with} <three seconds,> and then double each time.
+Ask [Mei-Ling] for the API docs, {sorry, I mean} <Shu-fen,> and ask for the version from [March,] {actually there's a newer one from} <April,> if they have it.
+Call the column [total,] {no,} [sum,] {sum is a function, okay,} <amount,> and never null.
+Delete the [first] test, {I mean the} <second,> it does the same as the third one. Then rename the file to parser [test,] {wait, we use the dot, so parser} <dot test,> like the rest.
+Use port [80,] {the container isn't root, so port} <8000,> and set the memory to [one gig,] {actually} <two gigs,> like on the other service.
+the icon is too [big] {i mean too} <small> on the phone and too [dark] {no too} <light> on the white background
+In the first query take the [users,] {sorry,} <accounts,> in the second one the orders, and join them on the [email,] {God, no, on the} <account id,> please.
+Our release is on [the fourth,] {wait,} [the fifth,] {let me open the calendar, right,} <the sixth of May,> that's a Wednesday.
+I want the button on the [left,] {actually on the} <right,> with a small arrow, [and a shadow,] {forget the shadow,} and the text in white.
+the script needs python [3.9] {hmm} [3.10] {no it uses match and the new types so} <3.12> and nothing else
+Give it to [Yaw] for the code review {i mean} <Beatriz> and to the design team for the colors.
+Set the top margin to [ten,] {no wait,} <twenty,> the bottom margin to [fifteen,] {sorry,} <thirty,> and leave the sides.
+For the video call we use [Zoom,] {sorry, since this month it's} <Meet,> and the notes go to the [wiki,] {actually I share a doc, so to the} <shared doc.>
+The model has [seven] layers, {I mean} <twelve,> and [eight] heads per layer, {wait, that's also} <twelve,> and it's still tiny.
+sort the list by [name] {no by} [date] {ah no by} <last login> and hide the people who never logged in
+First check the [disk,] {I mean the} <memory,> then the logs, and if both look fine, restart the [server,] {not the server, sorry, only the} <worker.>
+We could do it with [a trigger,] {or wait,} [a cron job,] {or, you know what,} <a small queue,> then it also survives a restart.
+Write to the customer that the bug is fixed in [2.8.1,] {sorry,} <2.8.2,> and that they get the update [today,] {actually the store needs time, so} <by the end of the week,> without doing anything.
+The banner stays until [Sunday,] {no,} <Monday morning,> because the sale is one day longer.
+Scale the image to [half,] {hmm, no,} <a third,> and sharpen it a bit after that.
+Can we call it [Notes?] {Or, wait,} <Journal?> Notes is what every other app has.
+The bot should post every [commit,] {oh no, that's spam, every} <release,> in the channel for the customers.
+Let me have the [raw] numbers, {I mean the} <cleaned> {numbers,} in a file that I can open in Excel.
+use [three] dots for the loading state {actually} <two> it looks calmer

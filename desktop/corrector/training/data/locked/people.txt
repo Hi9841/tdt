@@ -1,0 +1,600 @@
+Can you tell our Karen I'll be round about half [ten,] {I tell a lie, it'll be half} <eleven,> the bus only runs hourly on a Sunday.
+Sorry love, I didn't hear the phone, I was out in the greenhouse.
+No, leave the bins, I'll do them when I'm back from the doctor's.
+We used to run the number [forty-two] out to Seacroft, {hang on, that was the} <fifty-six,> and you never got a seat after four o'clock.
+Put me down for two tickets for the brass band, the [matinee.] {Ooh, not the matinee, the} <evening one.>
+Dear Sir or Madam, I have lived on this street for forty-four years and I have never once seen the council sweep it. Kindly tell me who is responsible, and please don't send me another leaflet about recycling.
+The pothole is on Harehills [Lane,] {beg your pardon, Harehills} <Road,> just past the chemist, and it's been there since February.
+Wait while the kettle's boiled and then ring me back.
+Need compost, tomato feed, [slug pellets,] {oh, I've got slug pellets, forget them,} and some of that green twine.
+It was the 1978 one, not the 1987, the one with the split windscreen.
+Happy birthday to our little [Alfie] {I mean} <Archie> love from Grandad and Nana Pat.
+Oops, I've only gone and sat on my glasses.
+The match kicks off at three, so get here for [two,] {well, make it} <half one> if you want to park.
+Tell Barry I've found his spirit level, it only took me three weeks and a good clear-out. It was in the [shed.] {What am I on about, it was in the} <garage.> He can come and get it any time.
+remind me to ring the surgery at eight on the dot tomorrow
+Endorsing bed four, sixty-year-old male, came in with chest pain, BP is 150 over [19,] {correction,} <90,> on two liters of oxygen.
+I cannot swap my Friday shift, sorry, my sister is arriving that night.
+No known allergies, no previous surgery, no medications at home.
+Please give the paracetamol at [1400,] {ay, sorry, at} <1600,> because the last dose was at ten.
+Ma, I already sent the money, [fifteen] thousand pesos, {ay wrong,} <eighteen,> so you can also pay the electric bill.
+He said he took two tablets, then he said three, so I wrote both in the chart.
+Can you please remind the relatives that visiting hours are until eight only, and only two visitors per patient, and no flowers in the ICU.
+Let's order pancit for the potluck, good for [ten] people, {or better make it} <fifteen,> the night shift is also joining.
+I mean, twelve hours is already long, and then they ask you to stay.
+Dr. Haddad is asking for the patient in [room six.] {I mean} <triage two,> the one with the broken wrist.
+Not the blue form, the yellow one, the blue is for discharge only.
+i have to renew my license on the [third] {oh wait} <second> of march because on the third they are closed
+Happy birthday to the best sister, I miss you so much, eat plenty of cake for me.
+Tomorrow [I will cook.] {Ah, never mind,} <let's just order from the Lebanese place,> I will be too tired.
+The pharmacy made a mistake with the dosage, so I called them to correct it before giving anything.
+bro can you send me the notes from [chem] {wait no} <bio> i was literally asleep the whole period
+wait thats actually so funny
+No because why did she assign homework over break.
+Mom can you pick me up at [5:30] {oh shoot} <5:45,> practice is running late again.
+For my essay I'm comparing Gatsby and [Nick,] {not Nick, what,} <Tom,> and how they both think money fixes everything.
+my bad i thought you were in my group
+we're meeting at [jaydens] {never mind} <kaylas house> around 8 so tell your brother
+He was like no way and I was like yes way and then Mr. Dunn walked in.
+The mitochondria [makes,] {well, not makes,} <converts> energy from food into ATP, which the cell can actually use.
+can you venmo me for the movie it was fourteen fifty with the popcorn
+Can I get the spicy chicken sandwich with no [pickles,] {hold up, I love pickles, I meant no} <mayo,> and a large lemonade?
+Okay so for the group project I'll do the slides, Maddie does the intro, Aiden does the part about the economy, and if anyone sees Trevor please tell him he's in our group and he has literally done nothing.
+I got a B [plus,] {my bad, B} <minus> on the test, but she said she'd round it.
+tell dad the game is [friday] {just kidding its} <thursday> and he has to bring the cooler
+I said I would clean my room and I will, just not right this second.
+Raise a PR against [main,] {sorry, against} <develop,> and add Suresh as the reviewer.
+So the, the thing is, the VPN drops every time I, uh, open the lid of the laptop.
+No need to revert, I have already pushed the fix.
+While testing the login flow I noticed two things. First, the API returns a [404] when the token is expired, {that is wrong, it returns a} <401,> so please handle that case in the client. Second, the error message is not translated.
+Let's do the deployment on [Wednesday evening,] {on second thought,} <Thursday morning,> because Priya is on leave and nobody else knows the rollback steps.
+Change the timeout from thirty seconds to sixty and delete the old retry logic.
+wait for the pipeline to go green before you merge
+Create a function called get user by [ID,] {oops, get user by} <email,> that takes a string and returns an optional user.
+Hi team, please find below the status for this week. The login service has been migrated, the payment service is in progress, and the reporting dashboard is blocked because we are still waiting for database access from the infra team.
+Kindly share the logs of the last [two] hours, {let me correct that,} <four,> since the first failure happened at 3 AM.
+Did you mean the staging cluster or the one we use for load testing?
+Add a column called created by, [also one called updated by,] {no, leave that one out,} and run the migration on staging.
+The build failed again, and I mean the exact same error as yesterday.
+We should use the queue instead of calling the service directly.
+Amma, I will reach by [nine] {aiyo what am I saying by} <ten> don't wait for dinner.
+Hi Mrs. Delgado, it was so nice to meet you and your husband on Sunday. I talked to the seller and they're open to leaving the washer, the dryer, and the patio furniture. I have the keys for the condo on Brickell until Friday, so if you want your sister to see it too, we can meet there tomorrow at [eleven,] {let me check, no, at} <noon.>
+No pets, no smoking, and the association needs to approve the tenant.
+Three bedrooms and two [baths,] {excuse me, two} <and a half baths,> with a newly renovated kitchen and ocean views.
+They're asking [685,] {no,} [675,] {hold on, it says} <679,> but between us they'll take less.
+Good morning everyone, the closing is confirmed for Friday at ten at the title office on Coral Way. Please bring a photo ID, the cashier's check, and the proof of insurance, and if you're running late call me, not the office.
+Listen, I'm not the listing agent, I'm the buyer's agent, so call Raul.
+Okay so next week is crazy, I have the inspection on Monday, the appraisal on Wednesday, and two closings on Friday, so put the open house on [Saturday] from one to four, {you know what, do} <Sunday,> there's a game on Saturday.
+Send the contract to Yolanda at the title company [and copy the lender.] {Actually forget the lender, just her.}
+I told him the inspection was Tuesday and he showed up Monday, so now he's mad at me.
+Mami, I'm bringing the [pastelitos.] {Ay, no, the} <croquetas,> don't make anything.
+They accepted your offer! Call me as soon as you get this.
+Great location, five minutes from the beach, [ten] from the airport, {let's say} <fifteen,> and the HOA covers water and cable.
+Wait until you see the view from the balcony.
+The first offer was six hundred, the second was six forty, and the third one, six thirty, was all cash.
+The lockbox code is [4471,] {let me look, sorry, it's} <4417.> Press the star first.
+We got about [forty] millimetres last night, {oh heck, what am I saying,} <fourteen,> so the canola's happy but the low spots aren't flooded.
+No rain in the forecast, so we'll start swathing Monday.
+You gotta hold on to the rail there, the step's rotten.
+Order the hydraulic hose, three quarter inch, [six] feet long, {actually better do} <eight,> and a couple of those quick couplers.
+Told the elevator we'd haul [barley] on the tenth. {Not barley,} <durum.> Truck's coming at seven.
+I never said he could borrow the auger, I said he could look at it.
+The seed drill's in the [east quarter,] {no it's not, it's in the} <yard,> and the key's in the coffee can.
+reception's terrible out here so text me instead
+The north field's wet, but the south one's not half bad.
+Write a cheque to the vet for two hundred and [ten,] {strike that, two hundred and} <sixty,> he did the second calf too.
+I mean to get that fence fixed before the snow flies.
+Remind Lorna the church supper's at [five,] {or rather} <five thirty,> and we're on pies.
+Calved three last night, all on their feet, and one of them's got a white heart right on her forehead.
+Need two bags of mineral and a [salt block.] {Shoot. We've got salt, make that a} <jug of fly spray.>
+That scratch on the side of the truck isn't mine, ask your brother.
+Dear Professor Albrecht, can we move our meeting from Tuesday to [Wednesday,] {pardon, to} <Thursday,> at [one,] {or rather} <two,> because the microscope is booked in the morning?
+I still do not understand why the control group also changed.
+In figure three the x axis shows the [temperature] and the y axis shows the yield. {Let me correct, the x axis shows the} <pressure.>
+No, the samples are not contaminated, I checked them twice.
+We used a concentration of 0.5 [milligrams] per liter, {I said it wrong,} <micrograms> for all experiments.
+[First I add the salt.] {Start again.} First I heat the solution to eighty degrees, then I add the salt.
+I mean the second paragraph on page four, not the abstract.
+Hi mom, I arrive in Shanghai on the [18th] of January, {oh, I looked at the wrong line, the} <19th,> in the evening, so you do not need to cook.
+Please correct the spelling of my name in the program, it is Xiaoyu, with a Y.
+my german is not so good can we speak english please
+I [cannot come] to the group meeting today, {this is wrong, I can come, but I} <will be twenty minutes late,> because of the train strike.
+Dear Anna, thank you for the protocol. I repeated the experiment with your buffer and the bands are much clearer now. I will bring cake on Monday for the whole lab.
+I add two references to the introduction, Zhang 2019 and Mueller 2020, [also Costa 2021.] {That one is not relevant, delete it.}
+Wait two hours until the gel is solid, then remove the comb.
+can you buy [rice] {not rice} <noodles> and the small green cabbage
+Dear Ms. Okonkwo, further to our call of [14 March,] {correction,} <2 April,> please find enclosed the draft settlement agreement.
+The claimant says no agreement was reached, and the defendant says otherwise.
+The correction to paragraph twelve was filed on Monday and nobody objected.
+The term of the lease shall be five years, [with a break clause at year two,] {strike the break clause,} commencing on 1 June.
+Send the bundle to [chambers,] {sorry, to} <the court,> and a copy to [the client,] {not the client,} <the insurers.>
+For the avoidance of doubt, the deposit is payable by the tenant, not the guarantor.
+On reflection, I'm content with clause nine as drafted.
+I have now been through both sets of terms with the client, who is tired, cross, and keen to be done with this before Easter. On balance she would rather pay a little more and have no further contact with the other side. Please therefore tell counsel that we accept the [first] proposal, {forgive me, the} <second,> subject to costs.
+I was so very sorry to hear about your father, please take all the time you need.
+[We consider your client's position to be absurd.] {Let me put that more politely.} We do not consider your client's position to be sustainable.
+If I'm wrong about the limitation date, we have a serious problem.
+Book me on the 7:42 to [Birmingham,] {Birmingham, good grief,} <Bristol,> first class if there's any left.
+The parties shall attempt to resolve any dispute by negotiation in good faith, and failing that by mediation, before either party commences proceedings in any court.
+The witness stated that she saw the [defendant] leave the building, {rather, the} <defendant's brother> at approximately eleven o'clock.
+please don't reply to them until you've heard from me
+Hello, I am at the gate, I have delivery for Schenker, reference four four [seven,] {no sorry, four four} <nine,> where do I park?
+I cannot come today, the truck is broken, maybe tomorrow morning.
+No papers, no unloading, this is what the man said me.
+I will be in Rotterdam at [sixteen.] {Wrong. Wrong. At} <seventeen hours.>
+Boss, I need money for the [diesel,] {how you say, not diesel,} <AdBlue,> the tank is empty.
+Please open the ramp, I am waiting here already two hours and my driving time is finishing.
+Kasia, buy please bread, ham, and [beer,] {okay, skip the beer,} <juice> for the kids.
+Not my fault, the ramp was closed when I came.
+The trailer number is [WGM,] {mistake,} <WGR> 5 8 2 1 K.
+I don't speak good English, sorry, please write slowly.
+I sleep today near [Hanover] and tomorrow I go to Lyon. {I mean near} <Hamburg.>
+They change me the address three times today, first Essen, then Dortmund, now Essen again.
+Left mirror is broken, [also the left light,] {the light is okay, forget the light,} and one tire is low.
+on the A2 is accident big traffic i call you when it moves
+i drive from poznan at [four] {ah no} <five> in the morning so i will be there before lunch
+Can you grab nappies on the way home, size [three,] {nah, that's the old size,} <four,> and some bananas.
+Oh no, we're out of milk again.
+Swimming's been moved to [Tuesday] arvo, {hang on, lemme look, yeah nah, it's} <Wednesday,> so can you do pickup?
+Yeah nah, I don't reckon we need a second car.
+She said she wanted the blue cup, then the red cup, then no cup at all.
+Shopping list, Weet-Bix, milk, [Tim Tams,] {bugger it, leave the Tim Tams, we're being good,} and a bag of carrots.
+Hi Miss Papadakis, [Theo] won't be at kinder today, {sorry, force of habit,} <Leo,> he's got a temperature.
+Slept right through the night for once, can you believe it.
+Can't talk, there's yoghurt on the ceiling.
+i'll do the [roast] {oh stuff it} <spag bol> tonight and we can have leftovers for lunch
+It's not a rash, it's texta.
+Wait till you hear what he told his teacher.
+Meet us at the playground near the [library,] {d'oh, the} <pool,> the one with the big rope climbing thing.
+Should we do his party at home or hire the scout hall?
+Tell Nan we'd love to come for lunch on Sunday, the kids ask about the chooks every single day. We'll bring a [pav.] {Scratch that, I can't make a pav to save my life, we'll bring a} <salad.>
+For tonight we change the special, it is the [halibut] with the leeks, {actually the} <monkfish,> and we sell it at thirty-eight.
+No, no, no, you never salt the mushrooms before they are brown.
+Cancel table nine, they called, somebody is sick.
+eric for the staff meal you make the [chicken] {euh no the chicken is for tomorrow} <pasta> with what is left of the tomatoes
+Everybody must be here at [two,] {attention, I change this, at} <one,> because we have the private party upstairs.
+It's not burnt, it's caramelized.
+The sauce is too [thick.] {Pardon, I say the opposite, it is too} <thin,> you reduce it ten minutes more.
+The customer said medium, the waiter wrote rare, and me I look like an idiot.
+we are fully booked until the twenty second but i put you on the waiting list
+Write on the menu, duck breast, cherry sauce, [polenta,] {take out the polenta,} and roasted turnips.
+You can replace the cream with coconut milk, but then it is another dish, it is not my dish.
+Maman, I come for [Christmas,] {oh la la, impossible, for} <New Year,> the restaurant is open on the twenty-fifth.
+We need six liters of cream. [And four of milk.] {The milk we have, cancel the milk.} And ten kilos of butter.
+I hate truffle oil, I really hate it, so please don't put it in the recipe.
+Put the tart in the small oven at [one eighty,] {ah, that's Celsius, for you it's} <three fifty,> for twenty-five minutes.
+Dear parents, the school trip to the national park is on Friday the [21st,] {apologies, the} <22nd,> and each child should carry a packed lunch, a jumper, and a bottle of water.
+Kindly rub out the wrong answer and write the correct one beside it.
+Learners who come late must wait at the gate until the deputy signs them in.
+Class four has [thirty-six] learners, {let me count again,} <thirty-eight,> and only twenty desks.
+Wanjiku did not fail the test, she was absent.
+Kindly bring the [mathematics] books to the staff room, {I meant the} <science,> we are starting the revision today.
+The chalk is finished, the chart paper is finished, and me I am almost finished.
+Report for Kamau. English, [sixty,] {wait, no,} <sixteen,> Kiswahili, seventy. He needs help with his reading at home.
+Question three. What is the capital of [Tanzania?] {Hmm, too easy, change it to} <Burundi?>
+Is the staff meeting before break or after break?
+please excuse the short notice the rain has damaged the road and the bus cannot pass
+The fee balance is [4,500] shillings, {I read the wrong row,} <5,400,> payable by the end of the month.
+I said sit down, not lie down, Brian!
+[Please come and see me in my office.] {Let me say it in a softer way.} Kindly pass by my office when you have a moment, there is nothing to worry about.
+Mercy asked if she could go home early and I said no.
+Need a [twenty] amp breaker for the kitchen, {scratch that,} <thirty,> she's got one of them double ovens.
+Not a problem, ma'am, I can be there in forty-five minutes.
+It ain't the breaker, it's the outlet.
+Invoice for Mr. Trevino, two hours labor at [85.] {Dang it.} <95,> plus parts.
+Run the conduit along the [north] wall, {sorry y'all, the} <south,> and stub it up by the panel.
+Hang on to that old fixture, she might want it back.
+hey cody grab me a roll of 12 gauge [and a box of wire nuts] {never mind i got wire nuts} and a dr pepper
+Hold on tight when you pull that or it'll kick.
+Passed inspection first try, so I'm buying lunch.
+Quote for the Hendersons is [twelve fifty,] {whoa, that's last year's price,} <fourteen hundred,> good through the end of the month.
+I told her I'd fix it Friday and I meant it.
+The black wire's [neutral,] {Lord have mercy, black's} <hot,> the white one's neutral.
+Tell Tammy I'm running [twenty] minutes behind, {more like} <forty,> traffic on 35 is a parking lot.
+yes ma'am the estimate is free i just need pictures of the panel and what year the house was built
+Shut off the main and [open the panel.] {Actually, don't open it,} <wait for me to get there.>
+Would you ever pick up my prescription from [Boots.] {Sure what am I saying, from} <Hickey's,> it closes at six.
+No, I won't have another cup, I'd be up all night.
+Wait now till I find my glasses.
+Happy anniversary to Declan and [Fionnuala,] {Lord forgive me, I mean} <Fidelma,> forty years and never a cross word.
+I'm not deaf, you're mumbling.
+The priest is calling on [Tuesday,] {I should have said} <Wednesday,> so I'll need the good cups down.
+Dear Nuala, thank you for the lovely card and the photograph of the children. The little one is the image of your mother, God rest her. I'm keeping well, the new hip is a great success, and I walk to Mass every morning if it's dry.
+I'll have the [salmon,] {ah, the bones, I couldn't, I'll have the} <chicken,> and a small glass of white wine.
+It was your grandfather who planted that tree, not your uncle, whatever he tells you.
+Tell [Declan,] {no,} [Dermot,] {no, the other fella,} <Donal> that his good coat is still hanging in my hall.
+I take back everything I said about that man, he fixed the gutter and wouldn't take a penny.
+I mean well, but she takes everything the wrong way.
+[I've a bit of a pain in my knee.] {Don't put that in.} I'm grand, don't be worrying about me.
+Forget about the money, it was only a few bob.
+Is it [Aoife] that's getting married in June? {Ah, what am I saying,} <Grainne?>
+Hey team, quick update, we closed the round, [three] million, {wrong number,} <four,> and we announce on Monday, so please keep it quiet until then.
+churn went down which nobody expected including me
+No meetings on Thursday, please, I need a quiet day.
+Set the board call for [nine] Israel time, {hmm, that kills New York, actually} <four,> and send the deck the night before.
+We're not a chatbot, we're a [platform,] {ugh, I hate that word,} <workspace> for legal teams.
+Yalla, I'm waiting downstairs, come.
+Ask Noa to prepare the contract for the new designer, [start date January first,] {hmm, skip the start date for now,} salary as we agreed.
+It's not about the valuation, it's about who sits on the board.
+Our competitor raised [ten] from Sequoia, {ten was the other guys, they got} <fifteen,> so expect questions.
+I was on a flight, what did I miss?
+Remind me to call Eitan [tonight] {it's Friday what tonight} <Sunday morning> before he flies.
+Let me start with the bad news, we lost the Siemens pilot.
+I told the investor no, and he came back with a better offer.
+send yael the deck [and the financials] {not the financials not yet} and tell her we talk tomorrow
+Okay, so after the user interviews I'm convinced we ask for too much too early. Let's cut the onboarding to three steps, sign up, connect your email, [invite your team.] {You know what, kill the invite, make it} <pick a template.> Ship it by Thursday and we look at the numbers next week.
+The old man set his lantern down on the [table,] {make that the} <windowsill,> and the whole room seemed to lean toward it.
+No, she said, I was never in love with him, I was only ever in love with the house.
+He waited. The rain did not.
+Moira had [green] eyes, {I gave her grey ones in chapter one, so} <grey,> and a habit of looking just past you.
+[The wind howled.] {God, what a cliche, cut that.} The wind had been at the door all night like a creditor.
+I'm sorry, he said, and for once he actually was.
+Wait, she called after him, but the tram had already gone.
+Chapter seven opens in [Leith,] {we did Leith already, put it in} <Portobello,> on the morning after the funeral.
+It was not grief, not exactly, but something that wore grief's coat.
+She had been married for [eleven] years, {let me count, the wedding was in 1962, so} <nine,> and had not once been asked what she wanted.
+Strike a match, said the boy, and we'll see who is lying.
+He put the letter in his pocket, [unopened,] {drop unopened,} and walked down to the harbour.
+Scratch the dog behind the ears and he'll follow you home.
+I'd rather finish the second draft badly than polish the first one forever.
+The dog's name is Angus, a [terrier,] {change of mind, a} <wolfhound,> and he outlives everyone in the book.
+Fifty-two-year-old female with a three-week history of [left] knee pain, {correction, that should read} <right,> worse on stairs.
+No fever, no chills, no weight loss.
+Start [amoxicillin,] {hold on, wrong drug,} <doxycycline,> 100 milligrams twice a day for seven days.
+The patient denies chest pain but admits to occasional palpitations.
+Feeling much better since the last visit, sleeping through the night, and has gone back to work three days a week.
+Follow up in [two] weeks, {actually, let's make it} <six,> with repeat blood work.
+The wrong knee was marked on the consent form, so the form was voided and signed again.
+Chest is clear. [Abdomen is soft and non-tender.] {Delete the last sentence, I didn't examine the abdomen.} Heart sounds are normal.
+BP 128 over [18,] {sorry,} <80,> heart rate [76,] {let me look again,} <67,> regular, afebrile.
+He was told to wait six weeks before driving.
+Dear Dr. [Kowalczyk,] {wrong doctor, Dr.} <Fernandes,> thank you for seeing this pleasant gentleman with new onset atrial fibrillation.
+Is the rash itchy or painful, and has anyone else at home got it?
+MRI shows a small tear of the medial meniscus [and a Baker's cyst.] {Strike the cyst, that was the previous patient.} Refer to orthopedics.
+Patient was switched from lisinopril to losartan because of a dry cough.
+Retired teacher, [smoker,] {excuse me,} <ex-smoker,> quit in 2009, lives alone with two cats.
+Good afternoon ma, I'm at your location, I'm driving a black [Corolla] {sorry ma} <Camry> plate number ends with 72.
+No wahala, take your time, I'm parked by the pharmacy.
+Abeg wait for me, I'm just around the corner.
+Chidi, send me the [twenty] thousand you're owing me, {I've forgotten, it's} <twenty-five,> before Friday.
+Oga, it's not me that cancelled the trip, it's the app.
+I'll get to you in [ten] minutes, {with this traffic, forget ten,} <thirty.> The bridge is blocked.
+the man said he's coming now now that was forty minutes ago
+My brother, help me buy [petrol] for the big generator, {ah ah, that one doesn't take petrol,} <diesel,> I'll pay you when I get back.
+I prefer cash, the network is bad today.
+Excuse me sir, is it you that ordered the ride to Lekki?
+Drop the parcel with [the security man,] {sorry, with} <my wife,> she's at home till four.
+I mean, how can they deduct thirty percent and still say I should smile?
+tomorrow i dey go ikeja by [seven] {chai i mean} <six> because of the go slow
+Happy Sunday my people, may this new week bring good news to every one of us, amen.
+For Sunday, we are wearing the [green] lace, {hmm, green was for Tunde's wedding, it's the} <wine,> tell Mummy.
+The ceremony starts at [half past three.] {Scrap that. It's} <four,> and the harpist needs to be set up an hour before.
+No, the bride's mother is not allowed to see the invoice.
+We'll need 140 chairs, [sixteen] tables, {my maths is off,} <fourteen,> and a dance floor.
+Make that playlist before Thursday or the DJ will choose for you.
+Hi Lindiwe, please confirm the [vegan] meals for table six, {eish, actually the} <halaal,> there are four of them.
+The rain held off until the speeches, and then the whole marquee smelled like wet grass and champagne and nobody cared.
+Order the napkins in dusty [pink,] {she'll kill me, it's dusty} <rose,> and the runners in ivory.
+Walk slowly, and wait at the top of the stairs until the music changes.
+The venue has [confirmed,] {well, not confirmed,} <promised> us the garden for the twelfth, so please don't print anything yet.
+we don't do sundays in december i'm so sorry
+Is it Thandi with an I or with a Y?
+[Dear Mr. and Mrs. Botha.] {Start over, they're divorced.} Dear Mrs. Botha, please find the revised quote attached. It includes the extra hour of photography and the valet parking, and the deposit stays the same.
+For the cake, lemon on the bottom, chocolate in the middle, [red velvet on top,] {ditch the red velvet,} and fresh figs all around.
+She doesn't want a big wedding, she wants an expensive one.
+The DJ gets paid [before] the event, {oh goodness, the other way round,} <after,> and only when he's packed up.
+hi dan can i start at [eight] {sorry i mean} <nine> tomorrow i have the dentist
+No overtime this week, they said maybe next week.
+I'm not late, the bus is late.
+The manager [fired,] {not fired, how to say,} <moved> Andrei to the night shift.
+Can you lend me [twenty] quid till payday, {make it} <thirty,> I pay you Friday.
+Wait, how much is the rent with the bills?
+My cousin can do it cheaper, and better.
+I want to sell the bike, black, size medium, used one year, price is [150,] {hmm, too cheap, actually} <180,> pick up from Luton.
+She told me it was no problem, then she gave me a warning.
+I've finished picking the [Tesco] order, {stupid me, the} <Asda,> only the frozen is missing.
+my phone was in the locker boss i didn't see the message
+Mama is coming on the [seventh,] {no,} [eighth,] {I check now, it's the} <ninth,> with Wizz Air.
+Is this for export or for the shops here?
+If the label is wrong, don't send it, put it on the side and call me.
+Lift with the [back,] {oh my God, with the} <knees,> not with the back.
+The minister said the scheme would cover [six] districts, {check that, the release says} <nine> over three years.
+The paper has published a correction on page two, in very small letters.
+Headline, monsoon arrives early in [Kerala,] {arre, that was last week, in} <Goa.>
+The spokesperson did not deny the report, nor did she confirm it.
+Don't tweet anything until we have the official figures, please, last time was a disaster.
+Byline, Ritu Malhotra and [Arjun Sethi,] {wait, Arjun's on leave,} <Farhan Qureshi.>
+The protest began peacefully [around noon] {cut the time, we can't confirm it} and swelled to several thousand by evening.
+The editor liked it, which worries me.
+Note to self. Interview with Dr. Iyer is on [Monday] at eleven, {oh ho, Monday's Holi,} <Tuesday,> at his clinic. Carry the recorder, charge the recorder, and this time check that the recorder is actually recording. Ask about the beds, the oxygen contract, and why three nurses resigned in the same week, and don't let him turn it into a lecture about his book.
+Is the quote on record or off record?
+They called it a setback, not a defeat.
+Question one, how did you get into politics. Question two, who [funds you.] {Too blunt, make it who} <are your main donors?>
+One last question, sir, did you sign the file or not?
+File the story by [six,] {no, by} <five,> and send the photos separately.
+draft for insta the queue outside the [bank] {sorry} <post office> this morning was three kilometres long
+Mass on Ash Wednesday will be at seven in the morning, at noon, and at [six] in the evening, {forgive me, at} <seven,> with distribution of ashes at all three.
+Do not be afraid, for I am with you.
+I was wrong, and I said so, and the roof did not fall in.
+Our second reading is from Saint Paul's letter to the [Galatians.] {I'm looking at last week's. To the} <Ephesians,> chapter four.
+Please pray for the repose of the soul of [Ernesto] Villanueva, {I mean} <Ernestina,> beloved mother of six.
+He did not say wait until you are worthy, he said come.
+I mean this with all my heart, this parish has carried me.
+The youth group is selling empanadas after the [ten] o'clock Mass, {that should be the} <twelve,> so come hungry.
+The boiler repair was cheaper than we feared, thanks be to God and to Mr. Kowalski's nephew.
+Tell the Knights the pancake breakfast is moved to the [15th,] {let me look at the bulletin, the} <16th,> same time, same hall.
+confessions are finished for today but come and see me anyway
+dear sister agnes thank you for the tamales they were gone before the rosary was
+[We need money for the roof.] {Let me phrase that better.} Many of you have noticed the buckets in the side aisle. They are not there for decoration, and the men's group has a plan I would like you to hear after Mass.
+Not every silence is an empty one.
+We thank the choir, the ushers, the altar servers, [the Santos family,] {they asked not to be named, leave them out,} and everyone who stayed to clean up.
+Okay so leg day, four sets of squats, [twelve] reps, {nah let's bump it to} <fifteen,> then lunges.
+No excuses tomorrow, six AM, bring water.
+Hold it, hold it, hold it, and relax.
+Hey Marisol, your session's at [five.] {Wait. Hold on. You're at} <six,> Dylan's at five.
+Grab the [forty] pound kettlebell, {whoa whoa whoa,} <thirty,> we're not trying to die today.
+Being sore doesn't mean you had a good workout, it means you did something new.
+don't wait till monday to start start now
+Protein shake, one banana, two scoops of whey, almond milk, [peanut butter,] {skip the peanut butter, she's allergic,} and ice.
+Caption, in three [weeks] Kevin dropped eighteen pounds, {yikes, not weeks,} <months,> and he ate carbs the whole time.
+The noon class is full, guys, but there's still room at five thirty and at seven.
+Keep your elbows [out,] {wait what, keep them} <in,> chest up, and push the floor away.
+Should I bulk first or cut first, that's the question I get every single day.
+My knee said no so I listened.
+yo can we move my haircut to [friday] {my bad} <saturday> i got back to back clients all day friday
+Set a timer for [sixty,] {actually} <ninety seconds.>
+Hi Mr. Tan, the GST filing is due on the [30th] of April, {wait ah, this one is the} <29th,> please send me the receipts by next week.
+No need to come down, I can do it online.
+Can or cannot, just tell me early.
+Invoice number [1032,] {oops,} <1023,> the amount is [$850,] {aiyah, I added the wrong column,} <$805,> please pay by the end of the month.
+Rather than pay the penalty, you can apply for an extension.
+Kindly credit the refund to the [DBS] account, {apologies, the} <OCBC,> the DBS one is closed already.
+Not say I don't want to help, but year end is really crazy.
+Lunch at [Maxwell] {cannot lah so crowded go} <Amoy Street,> twelve sharp.
+The invoice is dated March, but it's actually for February.
+wait for auntie at the void deck she's coming down with the durian
+Dear Ms. Rahman, we have claimed relief for [two] children, {sorry, I counted wrongly,} <three> in your latest return.
+Is this claimable or personal expense?
+Girl, bring home the [mangosteen] that I left in the office, {not mangosteen, the} <rambutan,> later got ants.
+Please note that our office will be closed from the 28th to the 30th for Chinese New Year. For urgent matters, please email me directly and I will reply when I am back.
+The depreciation should be over [five] years, {actually} <three,> straight line.
+Concrete truck's coming at [seven.] {Lemme look. It's} <six thirty,> so I need everybody there by six.
+No hard hat, no site, I don't care whose nephew you are.
+We need forty sheets of [half inch,] {Jesus, not half inch,} <five eighths,> it's a fire wall.
+Hold the door for Sully, he's got the ladder.
+Scrap metal goes in the blue bin, wood goes in the green one.
+Tell the inspector the [second] floor's ready, {what am I talkin' about, the} <first,> second floor don't even have stairs.
+Daily report, eleven guys on site, [no injuries,] {well, that's not true,} <one minor injury,> weather clear, concrete poured on the east side, waiting on the rebar for the garage.
+Who told you to pour today?
+I wrote Thursday on the board but I meant Friday, so somebody go fix it.
+The change order's for [eighty-two] hundred, {I take that back, that's the old one, it's} <ninety-six,> get it signed before you lift a hammer.
+[The architect is a moron.] {Take that out, take that out.} The architect's drawings do not match the field conditions.
+Not for nothing, but that beam looks short.
+swing by dunks and get me a large [hot] regular {its ninety degrees out what's wrong with me} <iced> and whatever you want
+sorry about the mud we'll hose down the street tonight
+Put the dumpster on the [left] side of the driveway, {no, no, the} <right,> the neighbors are gonna complain either way.
+Hey, are you going to the party on [Friday] {ai not Friday} <Saturday> at Camila's place?
+No, I never saw snow before, it's so beautiful.
+Oops, I pressed the wrong button and now the washing machine speaks French.
+My flight lands at [eleven] in the night, {wait, this is the departure, it lands at} <seven,> so I can still take the train.
+I need to write an essay about the [causes] of the French Revolution, {no wait, the} <consequences,> two thousand words until Monday.
+My roommate said wait five minutes and that was one hour ago.
+The winter here is not so bad if you have good boots and somebody to complain with.
+Can I have a medium [coffee,] {ah, no, sorry, a medium} <cappuccino,> with oat milk, please?
+Sorry, what does this word mean, eavestrough?
+Professor, I will miss the class on [Tuesday] because I have an appointment at the immigration office. {Ah, I confused the days, it's on} <Wednesday.> Can I get the slides from somebody?
+do i take the green line or the yellow line to go to campus
+Mom, I'm eating well, I'm sleeping well, [I'm a little bit sad,] {erase that, she will worry,} and the university is amazing. Yesterday I cooked rice and beans for the whole floor and a guy from Korea asked for the recipe. I will call you on [Saturday] after the gym, {hmm, Saturday is the exam, on} <Sunday.>
+I like him, I mean as a friend, nothing more.
+hey so about tonight luca is bringing his guitar and anna makes the salad and i already have the drinks so we only need food we can split the pizza half [pepperoni] {oh wait youre vegetarian} <mushroom> and half cheese
+Ignore my last message, I sent it to the wrong group.
+Dear Mrs. Hofer, Lukas should practice the [second] movement this week, {pardon me, the} <third,> slowly and with the metronome.
+No vibrato in the first eight bars, please.
+In bar [sixteen,] {excuse me, I have turned two pages, in bar} <forty-eight,> the bow goes up, not down.
+The tempo is allegro, not presto, and certainly not whatever that was.
+Start again from the beginning, please, and this time listen to each other.
+The concert begins at half past [six,] {how can I forget my own concert, half past} <seven,> and there will be wine afterwards.
+I have never liked that recording, but I have always admired it.
+The encore is in [G,] {no,} [D,] {what is wrong with me,} <A major.>
+Please order new strings, a full set of [Evah Pirazzi,] {these are too bright for this violin, better} <Obligato,> medium tension.
+Is the lesson on Thursday or did we move it?
+I apologize for the misunderstanding, the fault is entirely mine.
+The rehearsal is at the [conservatory.] {I am mistaken. At the} <church> because they are painting the big hall.
+Johanna plays the slow movement very [nicely,] {hmm, I want another word,} <honestly,> and you should tell her so.
+You said forte, but what I heard was only loud.
+my train from salzburg comes at ten [past four] {or rather ten} <to five> so please start the tuning without me
+Dear Mr. Lindqvist, thank you for contacting us. Your refund of [49] euros, {correction,} <59> has been processed and will arrive in 3 to 5 business days.
+No, unfortunately we cannot change the address after the order has shipped.
+Please wait while I check your account.
+Your ticket number is [88213,] {no, let me read it again,} <88231.> Please keep it for your records.
+Table for [six,] {sorry,} <seven,> under Mahmoud.
+The customer was right, the coupon had expired on our side.
+I have cancelled the first order and created a new one with the correct size.
+To reset the device, hold the [power] button for ten seconds, {I apologize, the} <volume down> until the light turns green.
+It's not a defect, it's a setting.
+Escalating this to tier two, the customer is angry, [the customer is rude,] {remove that, they read these notes,} and the parcel has been lost since the 3rd.
+He asked for a replacement, then a refund, then a replacement again.
+You can return the item within [14] days, {that's the old policy, actually it's} <30,> in the original packaging.
+did you order the black or the navy
+mama i finish at [eleven] tonight {wait sorry} <midnight> leave the key with the doorman
+What I mean is that the warranty covers the screen but not the battery.
+Low tide's at [4:10.] {Nope. I'm on yesterday's chart.} <5:02,> so we leave the dock at three.
+No wind, no chop, couldn't ask for better.
+We hauled two hundred traps and got [three hundred] pounds, {three hundred, listen to me,} <one eighty,> and that's before fuel.
+Hang on when we come around the point, she'll roll.
+Forget what the app says, look at the sky.
+Trip for six on Saturday, name of [Abernathy,] {sorry, that's the week after,} <Castellano,> half day, stripers.
+Bring a jacket, sunscreen, something to eat, [a rod,] {scratch the rod, we got plenty,} and cash for the mate.
+Fog's burning off early, so if you can be here by seven we'll beat everybody out to the ledge and have it to ourselves for an hour or so.
+The old girl's [leaking] oil again, {I don't mean leaking,} <burning,> so I'm taking her out of the water Monday.
+Wait'll you see the size of the one my grandson caught.
+we don't go out if it's blowing over twenty five sorry folks
+Tell Ray the bait order's [herring,] {herring, what am I thinking, it's} <pogies,> ten bushels.
+You want the morning trip or the sunset one?
+We're tied up at the [town] dock, {that was last season, now it's the} <co-op,> look for the green hull.
+Left my good knife [on the boat,] {hold the phone, it's} <in the truck,> so don't go looking for it.
+Hey boo, I got you down for [Thursday] at two, {girl, what am I saying,} <Friday,> bring your own hair.
+No ma'am, I don't do walk-ins on Saturdays.
+Honey, that's not a trim, that's a haircut.
+Knotless braids start at [180,] {shoot, that's the old price, they start at} <200,> and that does not include the wash.
+Order me six bottles of the purple shampoo and the deep conditioner, [and the edge control.] {Cancel the edge control, I found a whole box.}
+Hold up, who moved my good scissors?
+I was actually on time today, put that on the calendar.
+Call [Keisha,] {I mean} <Dre.>
+baby the card machine is down do you have cash app
+Caption this one, fresh silk press for a rainy [Monday,] {today is not Monday, for a rainy} <Tuesday,> who's next?
+It's giving church, not club.
+Rent on the chair is one fifty a [month.] {Not a month. A} <week,> due every Monday.
+Never mind what the box says, leave it on for twenty minutes.
+[She got on my last nerve today.] {Ooh, don't type that.} It was a long day but we got through it.
+I meant what I said, no refunds on color.
+The protocol was signed in [1827,] {permit me to correct myself, in} <1830,> under the pressure of the three great powers.
+He corrected himself in the preface, which few authors do.
+It was not a revolution in the French sense, but a war of independence.
+Dear colleagues, the seminar of [Tuesday] is cancelled, {what do I write, not Tuesday,} <Wednesday,> because of the strike. We will meet one week later at the same hour, and I ask you to read the two inscriptions beforehand, because I will not translate them for you and I will be in a bad mood if I must.
+Thucydides blames the [Spartans,] {I have said the opposite, he blames the} <Athenians,> at least in the famous passage on the truest cause.
+The archive is open in August, to everyone's surprise, including the archivist's.
+Wait until the footnotes are finished before you send it to the press.
+I examined three doctoral candidates this week, two of them excellent, one of them [hopeless.] {This is unkind, write} <not yet ready.>
+Did Herodotus mean this as a joke or as a fact?
+Chapter two, the Ottoman [administration] of the islands, {I prefer the word} <taxation,> 1600 to 1750.
+My dear, Wikipedia is not a source, it is a rumor with footnotes.
+Eleni, buy me [the newspaper,] {ah, I have it already, buy me} <some figs> and a little cheese.
+The monk [translated,] {let me choose a better word,} <paraphrased> the whole passage, and he did it badly.
+He writes that the city fell on a Tuesday, and on this, at least, everyone agrees.
+please tell the students the exam is in room [204] {oh i confuse it with last year} <112> at nine
+Stream starts at [eight] tonight, {oh wait, I have laundry,} <nine,> and we're finishing the boss no matter what.
+No way, that actually worked.
+Wait wait wait, go back, what was that?
+Title for the video, I beat Elden Ring in [four] hours, {wait, let me check the recording,} <six,> no armor.
+Never mind the chat, focus on the timer.
+Shoutout to [DragonSlayer99,] {uh, I can't read,} <DragonPlayer99> for the gifted subs.
+sorry chat my mom called
+My rig has a 4070 [Ti] {nah just the plain one} and 32 gigs of RAM.
+I thought it was the left door but it was the right one, so we lost ten minutes.
+Pizza order, one large [Hawaiian,] {chat is bullying me, fine, change it to} <pepperoni,> and a Coke.
+Would you rather have no sound or no HUD?
+Guys, I finished my thesis, so more streams now, and thanks to everyone who sat through me reading about concrete for three months.
+we can play on [tuesday] {eh tuesday sucks lets say} <thursday> if olle gets his internet fixed
+She said GG and left, no rematch, nothing.
+The settings are in the top [left] corner, {I'm mirrored, I always forget,} <right,> click the little gear.
+Hi, it's Mereana's mum, she'll be late today, she's got the [dentist] first thing, {oh gosh, the} <optometrist,> so she should be in by ten.
+No, you can't have a biscuit, it's ten to six.
+Can you put the washing out, [get the mince out of the freezer,] {ignore the mince, I've done that,} and pick up Tama from rugby?
+Sorry, that was the two-year-old, what were you saying?
+Ignore the mess, we're in the middle of painting the hallway.
+Tell [Tama,] {I mean} [Mereana,] {oh for goodness sake,} <Nikau> to get his shoes on, I'm out the front.
+Wait your turn, buddy, your sister's talking.
+For book week he's going as a [pirate,] {oh, that was last year, he's going as a} <kiwifruit,> so I need something green and fuzzy by Thursday.
+Meet at the Mission Bay [fountain] {actually the} <cafe> half past nine.
+Dinner at Mum's on Sunday, can you bring a [salad,] {scratch that, a} <dessert,> nothing with nuts.
+loved the movie cried the whole way through
+Whoever left their [scooter] in the driveway, {sorry, their} <skateboard,> I've just driven over it.
+Do you need the permission slip today or by Friday?
+I said five more minutes, not five more episodes.
+one teaspoon of the pink stuff every [four] hours {far out let me read the label} <six> until the fever goes
+Vehicle one was traveling [northbound] on Halsted {correction,} <southbound> at a high rate of speed when it struck vehicle two, a parked [Nissan,] {correction again, a parked} <Mazda,> causing damage to the rear bumper and the left tail light. No injuries were reported at the scene.
+The driver stated he did not see the stop sign.
+The witness first said black, then changed her statement to dark green.
+Suspect is a male, six foot [one,] {strike that, six foot} <four,> wearing a gray hoodie and carrying a red gym bag.
+Arrived on scene at 2152 hours and spoke with the homeowner, who stated that she had heard glass breaking downstairs and had locked herself in the bathroom with her phone. I checked the ground floor and the yard and found the kitchen window broken from the outside, a footprint in the flower bed, and no one on the property. The homeowner's son arrived at [2210,] {checking the body cam, make that} <2220,> and stayed with her for the night.
+Wait for backup before you go in, I mean it.
+The complainant advised that her [brother] had taken the vehicle {I misspoke, her} <ex-husband> without permission.
+Not guilty, according to him, which is what they all say.
+The camera on that corner's been out since June.
+Hey hon, I'm working a double, so [I'll grab dinner on the way.] {Actually, forget I said that,} <you guys eat without me.>
+She said it was a blue Honda, he said it was a green Toyota.
+Recovered from the vehicle, one black backpack, one cell phone, [one laptop,] {the laptop was his, take it off the list,} and a set of bolt cutters.
+was the door locked or unlocked when you got home
+I'm sorry for your loss, ma'am.
+Court's on the [ninth.] {Hold on. The subpoena says the} <tenth,> courtroom 302.
+Hello, my name is Samer, I want to make appointment for my [son,] {no, excuse me, for my} <daughter,> she has pain in the ear.
+No, I don't have a car yet, I take the bus.
+can you say it again more slow please
+I work before in [kitchen,] {is not kitchen, how to say,} <bakery,> nine years.
+Teacher, I can't come to class [today,] {today I can come, I want to say} <tomorrow,> because my wife works.
+The landlord said wait one month, and now he says no.
+I made a mistake in the form, can I have a new one please?
+The bus is number [seven.] {I look again. Number} <eighty-four,> and it stops near the library.
+Is this word for a man or for a woman?
+My new address is [16 Cedar Lane,] {this is the old one, the new one is} <40 Almon Street,> apartment 3.
+I like the winter, my children make snowman every day and they are not cold, only me I am cold.
+My birthday is in [May,] {no, how to say, after May,} [July,] {no,} <June.>
+In my country I was engineer, here I am student.
+i need the [blue] paper from the office {i mean the} <green> for the health card
+For the party I will bring hummus, kibbeh, and [baklava,] {forget baklava, I have no time,} <fruit.>
+Patient is Biscuit, a four-year-old [male] beagle, {sorry,} <female,> presenting with vomiting since Sunday.
+No, chocolate is never okay, not even a little.
+Wait ten minutes after the sedative before you shave the area.
+Give half a tablet [twice] a day with food, {that's too much for his size, just} <once,> for ten days.
+Mrs. Yazzie, the X-ray shows the fracture is healing well, so we can take the cast off in two [weeks.] {Did I say weeks? I meant} <days.>
+Cats hide pain very well, that is why you didn't notice, so please don't blame yourself.
+Luna weighs [14] pounds, {let me zero the scale,} <12.6,> which is perfect for her.
+It's not the food, it's the treats.
+Let me know if he scratches that ear again and we'll try the other drops.
+Rabies, distemper, [Lyme,] {we don't do Lyme in Arizona, delete Lyme,} and a nail trim.
+I'm so sorry, she was a wonderful dog.
+Mi amor, get the tamales from [Safeway.] {What Safeway, please, from} <Dona Rosa,> two dozen.
+The owner says he doesn't bite, the tech says otherwise.
+surgery for the husky is moved from ten to [eleven] {eleven is the ferret} <noon> so tell the owner no breakfast
+I mean no offense, but that is the fattest chihuahua I have ever seen.
+Let's push the launch to the [twelfth,] {hmm, that's a Saturday, actually the} <fourteenth,> and give marketing the extra two days.
+We reverted to the old copy because the new one tested worse.
+Action items, Devon updates the spec, Mei talks to legal, [I'll book the offsite,] {I already did that, remove it,} and Carlos pulls the retention numbers.
+no blockers on my side
+Let me rephrase the second question in the survey so it's less leading.
+The goal for Q3 is to grow weekly actives by [thirty] percent, {that's not right, let me scroll,} <thirteen> without increasing support tickets.
+Hi Anjali, great chatting today, I'd love to move you forward to the [final] round, {oh sorry, the} <technical,> which is about ninety minutes.
+It's a nice to have, not a must have.
+Hi all, correction to my last email, the call is at three, not at two.
+[Nobody on the team knows what they're doing.] {Okay, less dramatic.} The team needs clearer priorities, and I think the weekly review is the place to set them.
+Can you order the sushi for twelve, two veggie, [one gluten free,] {Hannah's out, skip the gluten free,} and extra ginger?
+Do we ship it dark or behind a flag?
+I'm on the [9:15] ferry {ugh I mean the} <9:50,> start without me.
+Sorry, I was on mute.
+call the doc [roadmap] {eh too boring call it} <where we're going> and share it with the whole org
+Dear Council, the audible signal at the crossing on Byres Road has been off for [nine] days, {let me get this right,} <ten,> and I have reported it twice.
+Backspace doesn't work in this app, which is a pity, because I make a lot of mistakes.
+Wait for the beep, then press the hash key.
+Shopping for Wednesday, oatcakes, butter, [crowdie,] {och, strike the crowdie, they never have it,} and a tin of lentil soup.
+Undo the last change in the config and restart the service.
+Dear Morag, I'm coming through on the train on [Saturday] with the dog. {That's wrong, it'll be} <Sunday.> There are engineering works and I'm not sitting on a replacement bus.
+I can read Braille faster than you can scroll.
+The function takes a pointer to the [buffer,] {I mean the} <header,> and returns the length.
+Not blind drunk, just blind, I told him.
+is the taxi at the front door or the side
+Open the [mail,] {no, the} <calendar.>
+Sorry, I thought you were the man from the gas board.
+Take the second left, then the first [right] after the chip shop, {I'm turning in my head, aye, it's} <left,> and I'm the red door.
+He told me to delete the file, so I deleted the file.
+Subject, accessibility of your [website,] {I should say} <app.> I can't get past the login screen.
+Good morning everyone, the bus leaves at [nine] from the church, {oh, sorry, that's tomorrow, today it's} <eight thirty,> so have a quick breakfast.
+No, you cannot swim in that one, it is ninety degrees.
+Wait for the geyser, it goes every six to eight minutes.
+This waterfall is [sixty-two] meters high, {I'm mixing it up with the other one,} <sixty,> and you can walk behind it if the path is not icy.
+Dear Mr. and Mrs. Yamamoto, your pickup is at Hotel [Borg,] {I'm in the wrong booking, Hotel} <Odinsve,> at 7:45.
+Correct, the sun does not set tonight.
+Bring waterproof shoes, a towel, [your passport,] {passport, why passport, leave that out,} and a warm hat.
+Nobody here believes in elves, but nobody will move the rock either.
+are you afraid of horses or only of falling off them
+The northern lights forecast is [four] for tonight, {refresh, refresh, okay it's} <two,> so don't get your hopes up.
+The road over the pass is closed until further notice, so tomorrow we drive along the coast instead, which is longer but, if you ask me, much more beautiful.
+There were nineteen people on the tour, [nobody threw up,] {that's a strange thing to write, remove it,} and everyone saw a whale.
+They said the volcano was sleeping, and it was not sleeping.
+ingvar can you take the [golden circle] tour tomorrow {wait im wrong} <south coast> and bring the spare chains
+Dear all, here is the plan. On the first day we meet at the harbour at eight, drive to the glacier, and sleep in the farmhouse. On the second day we visit the black beach and the two waterfalls, and we are back in the city around six. Dinner is not included, but lunch is, on the [first] day, {I have it upside down, on the} <second.>
+Cut the legs to [twenty-eight] inches, {no, measure twice, dummy,} <twenty-nine,> and leave the tenons long.
+No sir, I never did like the cold.
+Strike the tent before the rain comes in.
+I reported aboard the Nimitz in [1974,] {belay that,} <1975,> and stayed four years.
+Glue up the panel with the [yellow glue.] {As you were. That won't hold outside, the} <epoxy,> and let it sit overnight.
+It's walnut, not oak, smell it.
+Wait a day between coats, two if it's humid.
+Tell the grandkids I'll be there [Friday] with the rocking horse, {hold on, the wife says} <Saturday,> Lord willing.
+He's about seventy, seventy-five, still climbs his own ladder.
+Call [Walt,] {nope,} <Walter Junior.>
+sorry i missed your call i had the planer going
+Price on the rocker's [four fifty,] {that's too low, call it} <five hundred,> and I don't ship.
+Is that a number six screw or a number eight?
+My wife said throw it out and I said over my dead body.
+[The bench needs a second coat.] {Disregard.} The bench is done and ready for pickup, so bring a blanket to wrap it in.

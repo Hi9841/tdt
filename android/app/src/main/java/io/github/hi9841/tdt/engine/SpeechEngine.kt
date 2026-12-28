@@ -19,11 +19,25 @@ enum class SpeechModel(
     ),
     Unified(
         title = "Parakeet Unified English",
-        detail = "Fewer mistakes, the model TDT desktop uses. Larger and a little slower. Uses your dictionary.",
+        detail = "English only. Smaller download. Runs in INT8.",
         megabytes = 731,
         credit = "NVIDIA Parakeet Unified English 0.6B (NVIDIA Open Model License), Q8_0 GGUF by handy-computer, " +
             "on the Trit engine (MIT).",
         // About 0.8 GB resident with the model loaded; leave room for the app the user types in.
+        minMemoryBytes = 3L shl 30,
+    ),
+    TdtV3(
+        title = "Parakeet TDT v3 INT8",
+        detail = "Fast transcription with NVIDIA's original model.",
+        megabytes = 2510,
+        credit = "NVIDIA Parakeet TDT 0.6B v3 on the Trit engine (MIT).",
+        minMemoryBytes = 3L shl 30,
+    ),
+    TdtV3Q8(
+        title = "Parakeet TDT v3 Q8_0",
+        detail = "Compact GGUF download. Uses your dictionary.",
+        megabytes = 740,
+        credit = "NVIDIA Parakeet TDT 0.6B v3, Q8_0 GGUF by handy-computer, on the Trit engine (MIT).",
         minMemoryBytes = 3L shl 30,
     ),
     Voz(
@@ -36,7 +50,15 @@ enum class SpeechModel(
         // Measured 2026-10-29: 3.9 GB peak resident memory on a 6 GB emulator; killed for low memory on 4 GB.
         // A 6 GB phone reports about 5.5 GB of total memory.
         minMemoryBytes = 5L shl 30,
-    ),
+    );
+
+    companion object {
+        // Keep older enum names readable in saved preferences.
+        val choices = listOf(TdtV3, Unified)
+
+        fun resolve(saved: String?, hasRedux: Boolean): SpeechModel =
+            entries.firstOrNull { it.name == saved } ?: if (saved == null && hasRedux) Redux else Unified
+    }
 }
 
 /** Turns takes of 16 kHz mono speech into text with one [SpeechModel]. */
