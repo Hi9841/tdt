@@ -35,5 +35,7 @@ pub fn local_hms() -> String {
 
 #[cfg(target_os = "linux")]
 pub fn local_hms() -> String {
-    jiff::Zoned::now().strftime("%Y-%m-%d %H:%M:%S").to_string()
+    jiff::ZonedDateTime::now()
+        .strftime("%Y-%m-%d %H:%M:%S")
+        .to_string()
 }
