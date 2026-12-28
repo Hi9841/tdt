@@ -499,7 +499,7 @@ fn download_file_once(
     }
     drop(file);
 
-    let actual = format!("{:X}", hasher.finalize());
+    let actual = crate::sha256_hex(hasher);
     if !actual.eq_ignore_ascii_case(expected_sha) {
         let _ = fs::remove_file(partial);
         return Err(format!(
@@ -533,7 +533,7 @@ fn hash_file_into(path: &Path, hasher: &mut Sha256) -> Result<(), String> {
 fn file_sha256(path: &Path) -> Result<String, String> {
     let mut hasher = Sha256::new();
     hash_file_into(path, &mut hasher)?;
-    Ok(format!("{:X}", hasher.finalize()))
+    Ok(crate::sha256_hex(hasher))
 }
 
 fn file_len(path: &Path) -> u64 {
