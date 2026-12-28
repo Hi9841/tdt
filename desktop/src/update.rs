@@ -137,7 +137,6 @@ struct GitHubAsset {
     browser_download_url: String,
     size: u64,
     /// `sha256:<hex>`, which GitHub computes for each uploaded asset.
-    #[cfg(any(not(target_os = "macos"), test))]
     digest: Option<String>,
     #[cfg(any(target_os = "linux", target_os = "macos", test))]
     #[serde(default)]
@@ -156,6 +155,8 @@ pub fn updates_disabled() -> bool {
         Ok("1" | "true" | "yes" | "on")
     )
 }
+
+pub mod engine;
 
 const FIRST_CHECK_AFTER: Duration = Duration::from_secs(8);
 const CHECK_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -345,7 +346,6 @@ fn fetch_releases(endpoint: &str) -> Result<Option<ureq::http::Response<ureq::Bo
     }
 }
 
-#[cfg(any(not(target_os = "macos"), test))]
 fn parse_sha256_digest(digest: Option<&str>) -> Option<String> {
     digest
         .and_then(|d| d.strip_prefix("sha256:"))
@@ -848,6 +848,26 @@ mod tests {
             prerelease: false,
             assets,
         }
+    }
+
+    #[test]
+    fn engine_checks_only_accept_a_matching_verified_library() {
+        use voice_stt_desktop::stt::runtime::asset_name;
+        let name = asset_name();
+        let digest = format!("sha256:{SAMPLE_SHA}");
+        let check = |name: &str, digest: Option<&str>| {
+            engine::select(release("v99.1.2", vec![asset(name, digest)]))
+        };
+        assert!(check("trit.zip", Some(&digest)).is_err());
+        assert!(check(&name, None).is_err());
+        assert!(matches!(
+            check(&name, Some(&digest)),
+            Ok(engine::Phase::Available(_))
+        ));
+        assert_eq!(
+            engine::select(release("v0.0.1", vec![])),
+            Ok(engine::Phase::Current)
+        );
     }
 
     #[cfg(windows)]

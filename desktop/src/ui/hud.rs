@@ -11,6 +11,7 @@ use crate::ui::text::{
     short_time,
 };
 use crate::ui::theme;
+use crate::update::engine::Phase as EnginePhase;
 use crate::update::{self, CheckKind, UpdatePhase};
 use crate::{hotkey, CoordEvent};
 use crossbeam_channel::Sender;
@@ -701,6 +702,8 @@ pub struct PanelState {
     stt_engine: EngineSlot,
     update: Arc<Mutex<UpdatePhase>>,
     last_update: UpdatePhase,
+    engine_update: Arc<Mutex<EnginePhase>>,
+    last_engine: EnginePhase,
     model_phase: Arc<Mutex<DownloadPhase>>,
     model_error: Option<String>,
     dictionary_error: Option<String>,
@@ -781,6 +784,8 @@ impl PanelState {
             stt_engine,
             update,
             last_update: UpdatePhase::Idle,
+            engine_update: Arc::default(),
+            last_engine: EnginePhase::Idle,
             model_phase: Arc::new(Mutex::new(DownloadPhase::Idle)),
             model_error: None,
             dictionary_error: None,
@@ -1597,6 +1602,14 @@ pub fn panel_poll(s: &mut PanelState, _t: f64, tx: &mut Tx) -> bool {
         return false;
     }
     let mut dirty = s.take_ready_model();
+    let engine = s.engine_update.lock().clone();
+    if engine != s.last_engine {
+        s.last_engine = engine;
+        dirty = true;
+    }
+    if s.last_engine == EnginePhase::Busy {
+        tx.wake_after(Duration::from_millis(120));
+    }
     if let Some(load) = s.loading() {
         let now = load.progress.load(Ordering::Relaxed);
         if now != s.model_progress_drawn {
@@ -2526,6 +2539,59 @@ fn render_settings_tab(s: &PanelState) -> El {
             },
         ))
         .row(controls::line_row("Updates", update_sub, update_btn));
+
+    use voice_stt_desktop::stt::runtime;
+    let engine = s.engine_update.lock().clone();
+    let active = runtime::version();
+    let (caption, action) = match &engine {
+        EnginePhase::Idle => (format!("Version {active}"), "Check Trit"),
+        EnginePhase::Busy => ("Updating Trit...".into(), "Working"),
+        EnginePhase::Available(pkg) => (
+            format!("{} available. You have {active}.", pkg.version),
+            "Update Trit",
+        ),
+        EnginePhase::Current => (format!("Version {active} is up to date."), "Check again"),
+        EnginePhase::Restart(v) => (format!("Restart TDT to use {v}."), "Ready"),
+        EnginePhase::Failed(e) => (clip_text(e, 48), "Try again"),
+    };
+    let busy = engine == EnginePhase::Busy;
+    let ready = matches!(engine, EnginePhase::Restart(_));
+    let btn = controls::button(
+        "trit_check",
+        action,
+        ButtonVariant::Secondary,
+        busy || ready || update::updates_disabled(),
+        busy,
+        |s: &mut PanelState, tx: &mut Tx| {
+            if !s.preview {
+                update::engine::start(&s.engine_update, false);
+                tx.wake_after(Duration::from_millis(50));
+            }
+        },
+    );
+    app_section = app_section.row(controls::line_row("Trit engine", caption, btn));
+    if (active != runtime::BUNDLED || ready)
+        && !matches!(&engine,EnginePhase::Restart(v) if v==runtime::BUNDLED)
+    {
+        let btn = controls::button(
+            "trit_restore",
+            "Restore",
+            ButtonVariant::Secondary,
+            busy,
+            false,
+            |s: &mut PanelState, tx: &mut Tx| {
+                if !s.preview {
+                    update::engine::start(&s.engine_update, true);
+                    tx.wake_after(Duration::from_millis(50));
+                }
+            },
+        );
+        app_section = app_section.row(controls::line_row(
+            "Bundled Trit",
+            format!("Version {}", runtime::BUNDLED),
+            btn,
+        ));
+    }
 
     if let UpdatePhase::Downloading { done, total } = phase {
         app_section = app_section.note(controls::inset(controls::progress_bar(

@@ -63,7 +63,7 @@ pub struct Read {
 /// Trit, with the end that its model needs.
 #[derive(Clone)]
 pub struct Reader {
-    pub engine: Arc<Trit>,
+    pub(super) engine: Arc<Trit>,
     /// Digital quiet after audio that ends a take
     /// (`ModelSpec::end_quiet_samples`).
     pub end_quiet: usize,

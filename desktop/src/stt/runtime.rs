@@ -59,9 +59,13 @@ fn numbers(version: &str) -> Option<[u32; 3]> {
     parts.next().is_none().then_some(result)
 }
 
+pub fn is_newer(candidate: &str, current: &str) -> bool {
+    matches!((numbers(candidate), numbers(current)),(Some(a),Some(b)) if a>b)
+}
+
 impl Package {
     pub fn newer_than(&self, current: &str) -> bool {
-        matches!((numbers(&self.version), numbers(current)),(Some(a), Some(b)) if a>b)
+        is_newer(&self.version, current)
             && (1..=MAX_BYTES).contains(&self.size)
             && self.sha256.len() == 64
             && self.sha256.bytes().all(|c| c.is_ascii_hexdigit())
@@ -111,6 +115,25 @@ pub fn restore() -> Result<(), String> {
     }
 }
 
+// Only remove our own hash-named libraries, before any model can load.
+fn prune(dir: &Path, keep: Option<&Path>) {
+    let suffix = format!("-{}", asset_name());
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name
+            .to_str()
+            .and_then(|s| s.strip_suffix(&suffix))
+            .is_some_and(|hash| hash.len() == 64 && hash.bytes().all(|c| c.is_ascii_hexdigit()))
+            && Some(entry.path().as_path()) != keep
+        {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Only the desktop instance calls this, never the CLI, tests or previews.
 /// Move the pointer aside before executing native code. Even a fatal loader
 /// error then falls back to bundled Trit on the following launch.
@@ -120,6 +143,7 @@ pub fn initialize() {
         let path = dir.join("active.json");
         let probe = dir.join("loading.json");
         if !path.is_file() {
+            prune(&dir, None);
             return None;
         }
         let load = || -> Result<Api, String> {
@@ -130,6 +154,7 @@ pub fn initialize() {
             pkg.verify(&file)?;
             let api = Api::open(&file, &pkg.version)?;
             std::fs::rename(&probe, &path).map_err(|e| e.to_string())?;
+            prune(&dir, Some(&file));
             Ok(api)
         };
         match load() {
@@ -151,6 +176,8 @@ struct Api {
     free: unsafe extern "C" fn(Handle),
     text: unsafe extern "C" fn(Handle, *const f32, usize, *const c_char) -> *mut c_char,
     dictionary: unsafe extern "C" fn(Handle, *const c_char) -> c_int,
+    prefetch: unsafe extern "C" fn(Handle) -> c_int,
+    cached: unsafe extern "C" fn(Handle) -> c_int,
     cancel: unsafe extern "C" fn(Handle) -> c_int,
     free_text: unsafe extern "C" fn(*mut c_char),
     gpu: extern "C" fn() -> *mut c_char,
@@ -187,6 +214,8 @@ impl Api {
                 text: symbol!("transcribe"),
                 dictionary: symbol!("set_dictionary"),
                 cancel: symbol!("cancel"),
+                prefetch: symbol!("prefetch_weights"),
+                cached: symbol!("loaded_from_cache"),
                 free_text: symbol!("free_text"),
                 gpu: symbol!("gpu_info"),
                 release: symbol!("release_memory"),
@@ -254,7 +283,12 @@ impl Model {
         if let Some(api) = active() {
             let path = CString::new(path.to_str().ok_or("Invalid model path")?)
                 .map_err(|e| e.to_string())?;
-            let options=CString::new(serde_json::json!({"device":opts.device.name(),"precision":opts.precision.name(),"cache":opts.cache}).to_string()).map_err(|e|e.to_string())?;
+            let json = serde_json::json!({
+                "device":opts.device.name(),
+                "precision":opts.precision.name(),
+                "cache":opts.cache,
+            });
+            let options = CString::new(json.to_string()).map_err(|e| e.to_string())?;
             // SAFETY: both strings remain live for the duration of load_json.
             let handle = unsafe { (api.load)(path.as_ptr(), options.as_ptr()) };
             let handle = NonNull::new(handle).ok_or_else(|| api.error())?;
@@ -333,12 +367,74 @@ impl Model {
     }
 
     pub(super) fn prefetch_weights(&self) {
-        if let Self::BuiltIn(t) = self {
-            t.prefetch_weights()
+        match self {
+            Self::BuiltIn(t) => t.prefetch_weights(),
+            // SAFETY: self keeps the model alive during prefetch.
+            Self::External(e) => unsafe {
+                (e.api.prefetch)(e.handle.as_ptr());
+            },
         }
     }
 
     pub(super) fn loaded_from_cache(&self) -> bool {
-        matches!(self,Self::BuiltIn(t) if t.loaded_from_cache())
+        match self {
+            Self::BuiltIn(t) => t.loaded_from_cache(),
+            // SAFETY: read-only query of a live model.
+            Self::External(e) => unsafe { (e.api.cached)(e.handle.as_ptr()) == 1 },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuse_corrupt_libraries_and_unsafe_versions() {
+        let path = std::env::temp_dir().join(format!("tdt-engine-{}.tmp", std::process::id()));
+        std::fs::write(&path, b"abc").unwrap();
+        let mut pkg = Package {
+            version: "99.0.0".into(),
+            size: 3,
+            sha256: super::super::models::file_sha256(&path).unwrap(),
+        };
+        pkg.verify(&path).unwrap();
+        std::fs::write(&path, b"xyz").unwrap();
+        assert!(pkg.verify(&path).is_err());
+        std::fs::remove_file(path).unwrap();
+        assert!(!pkg.newer_than("99.0.0"));
+        for bad in ["1.1", "1.2.3-rc", "99.9.9/../../bad", "01.2.3"] {
+            assert!(!is_newer(bad, "0.0.1"));
+        }
+        pkg.size = MAX_BYTES + 1;
+        assert!(!pkg.newer_than(BUNDLED));
+    }
+
+    #[test]
+    #[ignore = "requires a locally built Trit library and a speech model"]
+    fn external_model_smoke() {
+        let path = PathBuf::from(std::env::var_os("TDT_TEST_LIBRARY").unwrap())
+            .canonicalize()
+            .unwrap();
+        let dir = PathBuf::from(std::env::var_os("TDT_TEST_MODEL").unwrap());
+        let expected = std::env::var("TDT_TEST_VERSION").unwrap();
+        let api = Api::open(&path, &expected).unwrap();
+        assert!(ACTIVE.set(Some(api)).is_ok());
+        let model = Model::load(&dir, &LoadOptions::default(), None).unwrap();
+        model.prefetch_weights();
+        model.dictionary(&["engine".to_owned()]).unwrap();
+        let audio = std::fs::read(std::env::var_os("TDT_TEST_PCM").unwrap()).unwrap();
+        let samples: Vec<_> = audio
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| f32::from(i16::from_le_bytes([b[0], b[1]])) / 32768.)
+            .collect();
+        let flag = Cancel::new();
+        assert!(!model.transcribe(&samples, &flag).unwrap().trim().is_empty());
+        model.cancel(&flag);
+        assert!(model.transcribe(&samples, &flag).unwrap().is_empty());
+        drop(model);
+        release_memory();
     }
 }
