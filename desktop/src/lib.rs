@@ -2,6 +2,26 @@
 /// bench all give it audio at this rate.
 pub const SAMPLE_RATE: usize = 16_000;
 
+/// Lowercase hex used by GitHub release digests and model checksums.
+pub fn sha256_hex(hasher: sha2::Sha256) -> String {
+    use sha2::Digest;
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in hasher.finalize().iter() {
+        write!(hex, "{byte:02x}").expect("writing to a string");
+    }
+    hex
+}
+
+#[test]
+fn checksum_preserves_leading_zeroes() {
+    use sha2::Digest;
+    assert_eq!(
+        sha256_hex(sha2::Sha256::new_with_prefix(b"abc")),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
 /// `%LOCALAPPDATA%\TDT`: the models, the dictionary, and the test takes.
 /// Setup installs TDT.exe here too, and uninstall keeps `models` and
 /// `dictionary.txt` (`packaging/tdt-setup`, `USER_DATA`).
