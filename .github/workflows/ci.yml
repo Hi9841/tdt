@@ -48,7 +48,7 @@ jobs:
       - name: Build
         run: cargo build --locked --manifest-path desktop/Cargo.toml
       - name: Test
-        run: cargo test --locked --manifest-path desktop/Cargo.toml --bin TDT
+        run: cargo test --locked --manifest-path desktop/Cargo.toml --lib --bin TDT
       - name: Clippy
         run: cargo clippy --locked --manifest-path desktop/Cargo.toml --all-targets --all-features -- -D warnings
       - name: Installer stub

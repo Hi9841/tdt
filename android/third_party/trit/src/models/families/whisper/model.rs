@@ -4,12 +4,37 @@
 //! the Hugging Face `WhisperForConditionalGeneration` files.
 
 use crate::config::Json;
-use crate::cpu::{buf::Buf, gemm::Dense, tensors::Tensors};
+use crate::cpu::kernels::{QuantSpec, Quantized};
+use crate::cpu::pace::Pace;
+use crate::cpu::{buf::Buf, gemm::Dense, team, tensors::Tensors};
 use crate::layers::{
-    add_into, attention, attention_steps, attention_with, stacked, HeadMajor, Norm,
+    add_into, attention, attention_step_kv_group, attention_steps, attention_with,
+    attention_with_head, stacked, HeadMajor, Norm,
 };
-use crate::models::parts::audio_encoder::{Encoder, EncoderShape, GELU};
+use crate::models::files::Files;
+use crate::models::on_cpu::OnCpu;
+use crate::models::parts::audio_encoder::{Encoded, Encoder, EncoderShape, QLayer, GELU};
+use parking_lot::MutexGuard;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
+#[cfg(all(
+    feature = "gpu",
+    target_pointer_width = "64",
+    any(windows, unix),
+    not(target_vendor = "apple")
+))]
+mod gpu;
+#[cfg(not(all(
+    feature = "gpu",
+    target_pointer_width = "64",
+    any(windows, unix),
+    not(target_vendor = "apple")
+)))]
+#[path = "model/no_gpu.rs"]
+mod gpu;
+
+#[derive(Clone)]
 pub struct Config {
     pub d: usize,
     pub encoder_layers: usize,
@@ -22,11 +47,41 @@ pub struct Config {
     pub vocab: usize,
     /// Encoder positions: 1500 for a 30 s window.
     pub positions: usize,
+    /// 1 of this many positions of the silence after the audio runs.
+    pub keep: usize,
     /// Decoder positions: prompt plus text, 448.
     pub max_tokens: usize,
 }
 
+/// The bytes of cross-attention keys and values, as f32, from which a decoder
+/// keeps them as f16. Below it they stay in the L3 cache between two tokens.
+const HALVE_FROM: usize = 48 << 20;
+
 impl Config {
+    /// 1 of this many positions of the silence after the audio runs (`silence`
+    /// has the measurements). The encoder of large-v3 uses that silence more
+    /// than the smaller ones do, and the one of tiny too much for any gap.
+    fn silence_kept(d: usize) -> usize {
+        match d {
+            512 | 768 | 1024 => 4,
+            1280 => 3,
+            _ => 1,
+        }
+    }
+
+    /// Whether the decoder keeps its cross-attention keys and values as f16.
+    fn halves(&self) -> bool {
+        self.decoder_layers * self.positions * 2 * self.d * size_of::<f32>() >= HALVE_FROM
+    }
+
+    /// The keys and values of one decoder layer, in the form that its steps read.
+    fn kept(&self, cross: HeadMajor) -> HeadMajor {
+        match self.halves() {
+            true => cross.halved(),
+            false => cross,
+        }
+    }
+
     pub fn parse(json: &Json) -> Result<Self, String> {
         let num = |key: &str| json.num(key);
         let config = Self {
@@ -40,6 +95,7 @@ impl Config {
             mels: num("num_mel_bins")?,
             vocab: num("vocab_size")?,
             positions: num("max_source_positions")?,
+            keep: Self::silence_kept(num("d_model")?),
             max_tokens: num("max_target_positions")?,
         };
         if config.d == 0
@@ -71,52 +127,85 @@ struct DecoderLayer {
     fc2: Dense,
 }
 
-pub struct Whisper {
-    pub config: Config,
+struct CpuWhisper {
     encoder: Encoder,
     /// Token embeddings; also the output projection (tied).
     embed: Dense,
     decoder_positions: Vec<f32>,
     decoder: Vec<DecoderLayer>,
     decoder_norm: Norm,
-    #[cfg(all(
-        feature = "gpu",
-        target_pointer_width = "64",
-        any(windows, unix),
-        not(target_vendor = "apple")
-    ))]
-    cuda_decoder: Option<crate::gpu::cuda::whisper_decoder::WhisperCudaDecoder>,
+    /// How the threads share a beam step.
+    pace: Pace,
 }
 
-#[cfg(all(
-    feature = "gpu",
-    not(target_vendor = "apple"),
-    target_pointer_width = "64",
-    any(windows, unix)
-))]
-#[derive(Clone)]
-struct CudaSession {
-    slot: u32,
-    gen: u64,
-    mel: std::sync::Arc<[f32]>,
-    tokens: Vec<usize>,
+pub struct Whisper {
+    pub config: Config,
+    cpu: OnCpu<CpuWhisper>,
+    gpu: Option<gpu::Engine>,
+}
+
+thread_local! {
+    /// A normed row, or a tile of the feed-forward, of a beam step.
+    static STEP_ROW: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The turn of a call on the decoder of the GPU.
+pub struct Turn<'a> {
+    now: MutexGuard<'a, ()>,
+    since: Instant,
+    /// One recording at a time has every place for a window but the first.
+    recording: Option<MutexGuard<'a, ()>>,
+}
+
+impl<'a> Turn<'a> {
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    fn new(now: MutexGuard<'a, ()>, recording: Option<MutexGuard<'a, ()>>) -> Self {
+        let since = Instant::now();
+        Self {
+            now,
+            since,
+            recording,
+        }
+    }
+
+    /// Lets the calls that wait go first when a recording has had its slice. Its
+    /// windows stay at their places on the GPU, and the others use the first one.
+    /// Next to 30 minutes, a short call waited for all windows that ran together.
+    pub fn pass(&mut self) {
+        const SLICE: Duration = Duration::from_millis(20);
+        if self.recording.is_some() && self.since.elapsed() >= SLICE {
+            MutexGuard::bump(&mut self.now);
+            self.since = Instant::now();
+        }
+    }
+}
+
+/// One window slot and prompt tokens for `Whisper::feed_batch`.
+pub struct PromptReq<'a> {
+    pub session: &'a mut Session,
+    pub tokens: &'a [usize],
+    pub both: bool,
+}
+
+/// One active window's live beams and next tokens for `Whisper::step_batch`.
+pub struct StepReq<'a> {
+    pub sessions: &'a mut [Session],
+    pub tokens: &'a [usize],
+    /// Pre-scored top-K offers to return per beam, or 0 for full logits.
+    #[cfg_attr(not(feature = "gpu"), allow(dead_code))]
+    pub offered: usize,
 }
 
 /// A clone shares the cross-attention
 /// keys and copies the self-attention caches (a beam that splits).
 pub struct Session {
-    cross: std::sync::Arc<Vec<HeadMajor>>,
+    cross: Arc<Vec<HeadMajor>>,
     /// Per layer: self-attention keys and values so far, `tokens x d` each.
     keys: Vec<Vec<f32>>,
     values: Vec<Vec<f32>>,
     pub position: usize,
-    #[cfg(all(
-        feature = "gpu",
-        not(target_vendor = "apple"),
-        target_pointer_width = "64",
-        any(windows, unix)
-    ))]
-    cuda: Option<CudaSession>,
+    /// Where the GPU has this session. The caches above are empty then.
+    place: Option<gpu::Place>,
 }
 
 impl Clone for Session {
@@ -126,13 +215,7 @@ impl Clone for Session {
             values: self.values.clone(),
             position: self.position,
             cross: self.cross.clone(),
-            #[cfg(all(
-                feature = "gpu",
-                not(target_vendor = "apple"),
-                target_pointer_width = "64",
-                any(windows, unix)
-            ))]
-            cuda: self.cuda.clone(),
+            place: self.place.clone(),
         }
     }
 
@@ -141,13 +224,7 @@ impl Clone for Session {
         self.values.clone_from(&source.values);
         self.position.clone_from(&source.position);
         self.cross.clone_from(&source.cross);
-        #[cfg(all(
-            feature = "gpu",
-            not(target_vendor = "apple"),
-            target_pointer_width = "64",
-            any(windows, unix)
-        ))]
-        self.cuda.clone_from(&source.cuda);
+        self.place.clone_from(&source.place);
     }
 }
 
@@ -157,21 +234,14 @@ impl Session {
             cache.truncate(position * d);
         }
         self.position = position;
-        #[cfg(all(
-            feature = "gpu",
-            not(target_vendor = "apple"),
-            target_pointer_width = "64",
-            any(windows, unix)
-        ))]
-        if let Some(cuda) = &mut self.cuda {
-            cuda.tokens.truncate(position);
+        if let Some(place) = &mut self.place {
+            place.rewind(position);
         }
     }
 }
 
-impl Whisper {
-    pub fn load(t: &Tensors, config: Config) -> Result<Self, String> {
-        let c = &config;
+impl CpuWhisper {
+    fn load(t: &Tensors, c: &Config) -> Result<Self, String> {
         let d = c.d;
         let encoder = Encoder::load(
             t,
@@ -183,6 +253,7 @@ impl Whisper {
                 ffn: c.encoder_ffn,
                 mels: c.mels,
                 positions: c.positions,
+                keep: c.keep,
             },
         )?;
         let decoder = (0..c.decoder_layers)
@@ -230,153 +301,37 @@ impl Whisper {
             }
         }
 
-        #[cfg(all(
-            feature = "gpu",
-            target_pointer_width = "64",
-            any(windows, unix),
-            not(target_vendor = "apple")
-        ))]
-        let cuda_decoder = Self::try_build_cuda_decoder(
-            t,
-            c,
-            &encoder,
-            &decoder,
-            &decoder_positions,
-            &decoder_norm,
-        );
-
         Ok(Self {
             encoder,
             embed: Dense::table(t, "model.decoder.embed_tokens.weight", c.vocab, d)?,
             decoder_positions,
             decoder,
             decoder_norm,
-            #[cfg(all(
-                feature = "gpu",
-                target_pointer_width = "64",
-                any(windows, unix),
-                not(target_vendor = "apple")
-            ))]
-            cuda_decoder,
-            config,
+            pace: Pace::default(),
         })
     }
 
-    #[cfg(all(
-        feature = "gpu",
-        target_pointer_width = "64",
-        any(windows, unix),
-        not(target_vendor = "apple")
-    ))]
-    fn try_build_cuda_decoder(
-        t: &Tensors,
-        c: &Config,
-        encoder: &crate::models::parts::audio_encoder::Encoder,
-        decoder: &[DecoderLayer],
-        decoder_positions: &[f32],
-        decoder_norm: &Norm,
-    ) -> Option<crate::gpu::cuda::whisper_decoder::WhisperCudaDecoder> {
-        use crate::cpu::gemm::Precision;
-        use crate::gpu::cuda::whisper_decoder::{
-            Cfg, EmbedUpload, LayerUpload, WhisperCudaDecoder,
-        };
-        if t.device() != crate::Device::Gpu || !encoder.has_cuda_cross_kv() || decoder.is_empty() {
-            return None;
-        }
-        let cfg = Cfg {
-            d: u32::try_from(c.d).ok()?,
-            heads: u32::try_from(c.decoder_heads).ok()?,
-            ffn: u32::try_from(c.decoder_ffn).ok()?,
-            vocab: u32::try_from(c.vocab).ok()?,
-            positions: u32::try_from(c.positions).ok()?,
-            max_tokens: u32::try_from(c.max_tokens).ok()?,
-        };
-        let embed_elems = match WhisperCudaDecoder::check_budget(cfg, decoder.len()) {
-            Ok(elems) => elems,
-            Err(error) => {
-                crate::gpu::log_fallback(&error);
-                return None;
-            }
-        };
-        let uploads: Option<Vec<LayerUpload<'_>>> = decoder
-            .iter()
-            .map(|l| {
-                Some(LayerUpload {
-                    norm_self: (l.norm_self.weight(), l.norm_self.bias(), l.norm_self.eps()),
-                    self_qkv: l.self_qkv.gpu_mat()?,
-                    self_out: l.self_out.gpu_mat()?,
-                    norm_cross: (
-                        l.norm_cross.weight(),
-                        l.norm_cross.bias(),
-                        l.norm_cross.eps(),
-                    ),
-                    cross_q: l.cross_q.gpu_mat()?,
-                    cross_out: l.cross_out.gpu_mat()?,
-                    norm_ffn: (l.norm_ffn.weight(), l.norm_ffn.bias(), l.norm_ffn.eps()),
-                    fc1: l.fc1.gpu_mat()?,
-                    fc2: l.fc2.gpu_mat()?,
-                })
-            })
-            .collect();
-        let uploads = uploads?;
-        let norm_tuple = (
-            decoder_norm.weight(),
-            decoder_norm.bias(),
-            decoder_norm.eps(),
-        );
-        let built = if t.precision_of("model.decoder.embed_tokens.weight") == Precision::Q8_0
-            && c.d.is_multiple_of(32)
-        {
-            let q8 = match t.q8_0("model.decoder.embed_tokens.weight", embed_elems) {
-                Ok(q) => q,
-                Err(error) => {
-                    crate::gpu::log_fallback(&error);
-                    return None;
-                }
-            };
-            WhisperCudaDecoder::build(
-                cfg,
-                EmbedUpload::Q8_0 {
-                    codes: &q8.codes,
-                    scales: &q8.scales,
-                },
-                decoder_positions,
-                norm_tuple,
-                uploads,
-            )
-        } else {
-            let embed_bits = match t.f16_bits("model.decoder.embed_tokens.weight", embed_elems) {
-                Ok(bits) => bits,
-                Err(error) => {
-                    crate::gpu::log_fallback(&error);
-                    return None;
-                }
-            };
-            WhisperCudaDecoder::build(
-                cfg,
-                EmbedUpload::F16(&embed_bits),
-                decoder_positions,
-                norm_tuple,
-                uploads,
-            )
-        };
-        match built {
-            Ok(dec) => Some(dec),
-            Err(error) => {
-                crate::gpu::log_fallback(&error);
-                None
-            }
-        }
-    }
-
-    /// Encoder output `positions x d` for one window of `2 * positions x mels` features.
-    pub fn encode(&self, mel: &[f32]) -> Buf {
+    fn encode(&self, mel: &[f32]) -> Encoded {
         self.encoder.encode(mel)
     }
 
-    pub fn session(&self, encoded: &[f32]) -> Session {
-        let c = &self.config;
-        let hd = c.d / c.decoder_heads;
+    /// The input of the decoder: the row of each token plus that of its
+    /// position, `at(i)` for token `i`.
+    fn rows(&self, c: &Config, tokens: &[usize], at: impl Fn(usize) -> usize) -> Buf {
+        let d = c.d;
+        let mut x = Buf::scratch(tokens.len() * d);
+        for (i, (row, &token)) in x.chunks_exact_mut(d).zip(tokens).enumerate() {
+            self.embed.row(token, row);
+            let position = &self.decoder_positions[at(i).min(c.max_tokens - 1) * d..][..d];
+            row.iter_mut().zip(position).for_each(|(a, b)| *a += b);
+        }
+        x
+    }
+
+    /// The keys and values of the cross-attention.
+    fn cross(&self, c: &Config, encoded: &Encoded) -> Vec<HeadMajor> {
+        let (encoded, counts) = (&encoded.values[..], encoded.counts);
+        let (hd, positions) = (c.d / c.decoder_heads, encoded.len() / c.d);
         // Quantize `encoded` once when decoder cross_kv layers share an Int8/Q8_0 spec.
         let shared_spec = self
             .decoder
@@ -388,203 +343,394 @@ impl Whisper {
                     .all(|l| l.cross_kv.quant_spec() == Some(*spec))
             });
         let shared_q = shared_spec.map(|spec| {
-            crate::cpu::kernels::Quantized::grouped(
+            Quantized::grouped(
                 spec.isa,
                 encoded,
-                c.positions,
+                positions,
                 c.d,
                 spec.group,
                 spec.half_scales,
             )
         });
-        let cross = self
-            .decoder
+        let tiled = shared_q
+            .as_ref()
+            .and_then(|q| self.cross_in_tiles(c, q, positions));
+        if let Some(cross) = tiled {
+            let counted = |kv: HeadMajor| kv.counted(counts);
+            return cross.into_iter().map(counted).collect();
+        }
+        self.decoder
             .iter()
             .map(|layer| {
                 let kv = match (&shared_q, layer.cross_kv.as_int8()) {
-                    (Some(q), Some((w, bias))) => w.forward_biased_quantized(q, c.positions, bias),
-                    _ => layer.cross_kv.forward(encoded, c.positions),
+                    (Some(q), Some((w, bias))) => w.forward_biased_quantized(q, positions, bias),
+                    _ => layer.cross_kv.forward(encoded, positions),
                 };
-                HeadMajor::new(
+                c.kept(HeadMajor::new(
                     (&kv, 2 * c.d),
                     (&kv[c.d..], 2 * c.d),
-                    c.positions,
+                    positions,
                     (hd, c.decoder_heads),
-                )
-            })
-            .collect();
-        Self::session_from_cross(c, cross)
-    }
-
-    /// Encodes `mel` and prepares decoder cross-attention keys and values in a
-    /// single GPU submission when attached, falling back to `encode` + `session`.
-    pub fn encode_session(&self, mel: &[f32]) -> Session {
-        #[cfg(all(
-            feature = "gpu",
-            target_pointer_width = "64",
-            any(windows, unix),
-            not(target_vendor = "apple")
-        ))]
-        if let Some(cdec) = &self.cuda_decoder {
-            if let Some(gen) = cdec.begin_window(|| self.encoder.encode_cuda_cross_kv_f16(mel)) {
-                return Session {
-                    cross: std::sync::Arc::new(Vec::new()),
-                    keys: Vec::new(),
-                    values: Vec::new(),
-                    position: 0,
-                    cuda: Some(CudaSession {
-                        slot: 0,
-                        gen,
-                        mel: std::sync::Arc::from(mel),
-                        tokens: Vec::new(),
-                    }),
-                };
-            }
-        }
-        #[cfg(feature = "gpu")]
-        if let Some(all_kv) = self.encoder.encode_cross_kv(mel) {
-            return Self::session_from_cross(&self.config, self.cross_from_all_kv(&all_kv));
-        }
-        let encoded = self.encode(mel);
-        self.session(&encoded)
-    }
-
-    #[cfg(feature = "gpu")]
-    fn cross_from_all_kv(&self, all_kv: &[f32]) -> Vec<HeadMajor> {
-        let c = &self.config;
-        let kv_len = c.positions * 2 * c.d;
-        let hd = c.d / c.decoder_heads;
-        (0..self.decoder.len())
-            .map(|l| {
-                let kv = &all_kv[l * kv_len..(l + 1) * kv_len];
-                HeadMajor::new(
-                    (kv, 2 * c.d),
-                    (&kv[c.d..], 2 * c.d),
-                    c.positions,
-                    (hd, c.decoder_heads),
-                )
+                ))
+                .counted(counts)
             })
             .collect()
     }
 
-    #[cfg(all(
-        feature = "gpu",
-        not(target_vendor = "apple"),
-        target_pointer_width = "64",
-        any(windows, unix)
-    ))]
-    fn cpu_cross_from_mel(&self, mel: &[f32]) -> std::sync::Arc<Vec<HeadMajor>> {
-        if let Some(all_kv) = self.encoder.encode_cross_kv(mel) {
-            return std::sync::Arc::new(self.cross_from_all_kv(&all_kv));
+    /// The keys and values of all layers in one job: a task multiplies a tile
+    /// and puts it at its place, so the floats do not go through memory. One
+    /// product, one copy by head, and one rounding to f16 for each layer took
+    /// 46 ms in medium. `None` for a shape that does not divide into tiles.
+    fn cross_in_tiles(
+        &self,
+        c: &Config,
+        q: &Quantized,
+        positions: usize,
+    ) -> Option<Vec<HeadMajor>> {
+        /// Whole strips of keys.
+        const ROWS: usize = 96;
+        const MOST: usize = 128;
+        thread_local! {
+            static TILE: std::cell::RefCell<Vec<f32>> = const { std::cell::RefCell::new(Vec::new()) };
         }
-        let encoded = self.encode(mel);
-        self.session(&encoded).cross
+        let hd = c.d / c.decoder_heads;
+        let layers: Option<Vec<_>> = self.decoder.iter().map(|l| l.cross_kv.as_int8()).collect();
+        let layers = layers?;
+        let unit = layers.first()?.0.unit_rows();
+        let fits = unit <= MOST
+            && hd.is_multiple_of(unit)
+            && layers
+                .iter()
+                .all(|(w, _)| w.unit_rows() == unit && w.units() * unit == 2 * c.d);
+        if !fits {
+            return None;
+        }
+        let mut cross: Vec<HeadMajor> = layers
+            .iter()
+            .map(|_| HeadMajor::blank(positions, (hd, c.decoder_heads), c.halves()))
+            .collect();
+        let tiles: Vec<_> = cross.iter_mut().map(HeadMajor::tiles).collect();
+        let (q, units) = (q.as_ref(), 2 * c.d / unit);
+        team::for_each(layers.len() * units, |task| {
+            let (l, u) = (task / units, task % units);
+            let (w, bias) = layers[l];
+            TILE.with(|tile| {
+                let mut tile = tile.borrow_mut();
+                if tile.len() < ROWS * unit {
+                    tile.resize(ROWS * unit, 0.0);
+                }
+                for first in (0..positions).step_by(ROWS) {
+                    let rows = first..(first + ROWS).min(positions);
+                    let tile = &mut tile[..rows.len() * unit];
+                    let col = u * unit;
+                    // SAFETY: the task owns these columns of layer `l`, and the
+                    // tile holds its rows.
+                    unsafe {
+                        w.forward_q_units_tiled(
+                            q,
+                            u..u + 1,
+                            rows,
+                            bias,
+                            tile.as_mut_ptr(),
+                            unit,
+                            first,
+                            col,
+                        );
+                        match col.checked_sub(c.d) {
+                            None => tiles[l].put_keys(tile, unit, first, col),
+                            Some(col) => tiles[l].put_values(tile, unit, first, col),
+                        }
+                    }
+                }
+            });
+        });
+        drop(tiles);
+        Some(cross)
     }
 
-    #[cfg(all(
-        feature = "gpu",
-        not(target_vendor = "apple"),
-        target_pointer_width = "64",
-        any(windows, unix)
-    ))]
-    fn fallback_session_to_cpu(&self, session: &mut Session) {
-        let Some(cuda) = session.cuda.take() else {
-            return;
-        };
-        let cross = self.cpu_cross_from_mel(&cuda.mel);
-        self.replay_session_cpu(session, cross, cuda.tokens);
+    #[cfg(feature = "gpu")]
+    fn cross_from_all_kv(&self, c: &Config, all_kv: &Encoded) -> Vec<HeadMajor> {
+        let (all_kv, counts) = (&all_kv.values[..], all_kv.counts);
+        let kv_len = all_kv.len() / self.decoder.len().max(1);
+        let positions = kv_len / (2 * c.d);
+        let hd = c.d / c.decoder_heads;
+        (0..self.decoder.len())
+            .map(|l| {
+                let kv = &all_kv[l * kv_len..(l + 1) * kv_len];
+                c.kept(HeadMajor::new(
+                    (kv, 2 * c.d),
+                    (&kv[c.d..], 2 * c.d),
+                    positions,
+                    (hd, c.decoder_heads),
+                ))
+                .counted(counts)
+            })
+            .collect()
     }
 
-    #[cfg(all(
-        feature = "gpu",
-        not(target_vendor = "apple"),
-        target_pointer_width = "64",
-        any(windows, unix)
-    ))]
-    fn fallback_beams_to_cpu(&self, sessions: &mut [Session]) {
-        let existing_cross = sessions
+    /// The layers of one beam step over `x`, the embedded tokens, in one
+    /// `team::persistent_run`, then the logits. A step had ten jobs for each
+    /// layer, and each took weights of another thread. `None` for layers that
+    /// are not int8, or whose shape does not divide into scale groups.
+    fn beams_in_session(
+        &self,
+        c: &Config,
+        sessions: &mut [Session],
+        cross: &[HeadMajor],
+        x: &mut Buf,
+        m: usize,
+    ) -> Option<Buf> {
+        struct Layer<'a> {
+            qkv: QLayer<'a>,
+            out: QLayer<'a>,
+            cross_q: QLayer<'a>,
+            cross_out: QLayer<'a>,
+            fc1: QLayer<'a>,
+            fc2: QLayer<'a>,
+        }
+        const MOST_BEAMS: usize = 8;
+        const MOST_GROUP: usize = 128;
+        let (d, heads, ffn) = (c.d, c.decoder_heads, c.decoder_ffn);
+        let hd = d / heads;
+        if m > MOST_BEAMS || self.decoder.is_empty() || !team::persistent_enabled() {
+            return None;
+        }
+        let layers: Option<Vec<Layer<'_>>> = self
+            .decoder
             .iter()
-            .find(|s| s.cuda.is_none())
-            .map(|s| std::sync::Arc::clone(&s.cross));
-        let mel_opt = sessions
-            .iter()
-            .find_map(|s| s.cuda.as_ref().map(|m| std::sync::Arc::clone(&m.mel)));
-        let Some(cross) = existing_cross.or_else(|| mel_opt.map(|m| self.cpu_cross_from_mel(&m)))
-        else {
-            return;
-        };
-        for session in sessions {
-            if let Some(cuda) = session.cuda.take() {
-                self.replay_session_cpu(session, std::sync::Arc::clone(&cross), cuda.tokens);
+            .map(|l| {
+                Some(Layer {
+                    qkv: QLayer::of(&l.self_qkv)?,
+                    out: QLayer::of(&l.self_out)?,
+                    cross_q: QLayer::of(&l.cross_q)?,
+                    cross_out: QLayer::of(&l.cross_out)?,
+                    fc1: QLayer::of(&l.fc1)?,
+                    fc2: QLayer::of(&l.fc2)?,
+                })
+            })
+            .collect();
+        let layers = layers?;
+        let fits = layers.iter().all(|l| {
+            let group = l.fc2.spec.group;
+            hd.is_multiple_of(l.out.spec.group)
+                && hd.is_multiple_of(l.cross_out.spec.group)
+                && ffn.is_multiple_of(group)
+                && group.is_multiple_of(l.fc1.w.unit_rows())
+        });
+        if !fits {
+            return None;
+        }
+        // A single row runs another kernel, after the session.
+        let table = self.embed.packed_table().filter(|_| m > 1);
+        let table = table.and_then(|w| Some((w, w.quant_spec()?)));
+        let table =
+            table.filter(|(w, spec)| spec.group <= MOST_GROUP && w.unit_rows() <= MOST_GROUP);
+        let (mut d_group, mut ff_group) = (d, ffn);
+        if let Some((_, spec)) = table {
+            d_group = d_group.min(spec.group);
+        }
+        let mut logits = Buf::scratch(if table.is_some() { m * c.vocab } else { 0 });
+        let out = team::SendPtr::new(&mut logits);
+        for l in &layers {
+            for layer in [l.qkv, l.out, l.cross_q, l.cross_out, l.fc1] {
+                d_group = d_group.min(layer.spec.group);
+            }
+            ff_group = ff_group.min(l.fc2.spec.group);
+        }
+        let mut qkv = Buf::scratch(m * 3 * d);
+        let mut queries = Buf::scratch(m * d);
+        // The attention of a layer, and at the end the normed output.
+        let mut att = Buf::scratch(m * d);
+        let mut q_d = Quantized::workspace(m, d, d / d_group);
+        let mut q_ff = Quantized::workspace(m, ffn, ffn / ff_group);
+        let (q_d, q_ff) = (q_d.slab(), q_ff.slab());
+        let x = team::SendPtr::new(x);
+        let (qkv, queries) = (
+            team::SendPtr::new(&mut qkv),
+            team::SendPtr::new(&mut queries),
+        );
+        let att_ptr = team::SendPtr::new(&mut att);
+        // Room for this token on the calling thread: workers allocate nothing.
+        for session in sessions.iter_mut() {
+            for cache in session.keys.iter_mut().chain(&mut session.values) {
+                cache.reserve(d);
             }
         }
-    }
-
-    #[cfg(all(
-        feature = "gpu",
-        not(target_vendor = "apple"),
-        target_pointer_width = "64",
-        any(windows, unix)
-    ))]
-    fn replay_session_cpu(
-        &self,
-        session: &mut Session,
-        cross: std::sync::Arc<Vec<HeadMajor>>,
-        tokens: Vec<usize>,
-    ) {
-        let c = &self.config;
-        session.cross = cross;
-        session.keys = vec![Vec::with_capacity(c.max_tokens * c.d); c.decoder_layers];
-        session.values = vec![Vec::with_capacity(c.max_tokens * c.d); c.decoder_layers];
-        session.position = 0;
-        if !tokens.is_empty() {
-            let _ = self.run_batch(session, &tokens);
-        }
-    }
-
-    fn session_from_cross(c: &Config, cross: Vec<HeadMajor>) -> Session {
-        Session {
-            cross: std::sync::Arc::new(cross),
-            keys: vec![Vec::with_capacity(c.max_tokens * c.d); c.decoder_layers],
-            values: vec![Vec::with_capacity(c.max_tokens * c.d); c.decoder_layers],
-            position: 0,
-            #[cfg(all(
-                feature = "gpu",
-                not(target_vendor = "apple"),
-                target_pointer_width = "64",
-                any(windows, unix)
-            ))]
-            cuda: None,
-        }
-    }
-
-    pub fn step(&self, session: &mut Session, token: usize) -> Buf {
-        self.feed(session, &[token])
+        let beams = team::SendPtr::new(sessions);
+        team::persistent_step(&self.pace, |w| {
+            macro_rules! barrier {
+                () => {
+                    if !w.barrier() {
+                        return;
+                    }
+                };
+            }
+            STEP_ROW.with(|row| {
+                let mut row = row.borrow_mut();
+                let need = d.max(MOST_BEAMS * MOST_GROUP);
+                if row.len() < need {
+                    row.resize(need, 0.0);
+                }
+                // SAFETY: every participant runs these phases in this order, with
+                // a barrier after each. A phase writes the rows, columns, or heads
+                // of its own range and reads what the phases before it wrote.
+                unsafe {
+                    let quantize = |norm: &Norm, spec: QuantSpec, row: &mut [f32]| {
+                        for b in w.range(m) {
+                            norm.apply_row(x.slice(b * d, d), &mut row[..d]);
+                            q_d.put(spec, &row[..d], b, d, 0);
+                        }
+                    };
+                    for (l, (layer, q)) in self.decoder.iter().zip(&layers).enumerate() {
+                        quantize(&layer.norm_self, q.qkv.spec, &mut row);
+                        barrier!();
+                        let input = q_d.view(m, d, q.qkv.spec.group);
+                        let units = w.range(q.qkv.w.units());
+                        q.qkv
+                            .w
+                            .forward_q_units(input, units, q.qkv.bias, qkv.as_mut_ptr(), 3 * d);
+                        barrier!();
+                        for b in w.range(m) {
+                            let row = qkv.slice(b * 3 * d, 3 * d);
+                            let session = &mut beams.slice_mut(b, 1)[0];
+                            session.keys[l].extend_from_slice(&row[d..2 * d]);
+                            session.values[l].extend_from_slice(&row[2 * d..]);
+                        }
+                        barrier!();
+                        for task in w.range(m * heads) {
+                            let (b, h) = (task / heads, task % heads);
+                            let session = &beams.slice(b, 1)[0];
+                            attention_step_kv_group(
+                                qkv.slice(b * 3 * d, d),
+                                &session.keys[l],
+                                &session.values[l],
+                                (heads, heads, hd),
+                                h,
+                                |h, values| q_d.put(q.out.spec, values, b, d, h * hd),
+                            );
+                        }
+                        barrier!();
+                        q.out
+                            .add_own(w, q_d.view(m, d, q.out.spec.group), x.as_mut_ptr(), d);
+                        barrier!();
+                        quantize(&layer.norm_cross, q.cross_q.spec, &mut row);
+                        barrier!();
+                        let input = q_d.view(m, d, q.cross_q.spec.group);
+                        let units = w.range(q.cross_q.w.units());
+                        q.cross_q.w.forward_q_units(
+                            input,
+                            units,
+                            q.cross_q.bias,
+                            queries.as_mut_ptr(),
+                            d,
+                        );
+                        barrier!();
+                        for h in w.range(heads) {
+                            attention_with_head(
+                                (queries.slice(0, m * d), d),
+                                &cross[l],
+                                h,
+                                m,
+                                (d, heads),
+                                false,
+                                att_ptr.as_mut_ptr(),
+                            );
+                            for b in 0..m {
+                                let values = att_ptr.slice(b * d + h * hd, hd);
+                                q_d.put(q.cross_out.spec, values, b, d, h * hd);
+                            }
+                        }
+                        barrier!();
+                        q.cross_out.add_own(
+                            w,
+                            q_d.view(m, d, q.cross_out.spec.group),
+                            x.as_mut_ptr(),
+                            d,
+                        );
+                        barrier!();
+                        quantize(&layer.norm_ffn, q.fc1.spec, &mut row);
+                        barrier!();
+                        let input = q_d.view(m, d, q.fc1.spec.group);
+                        let group = q.fc2.spec.group;
+                        let units = group / q.fc1.w.unit_rows();
+                        for g in w.range(ffn / group) {
+                            let tile = &mut row[..m * group];
+                            q.fc1.w.forward_q_units_tiled(
+                                input,
+                                g * units..(g + 1) * units,
+                                0..m,
+                                q.fc1.bias,
+                                tile.as_mut_ptr(),
+                                group,
+                                0,
+                                g * group,
+                            );
+                            crate::cpu::activation::gelu(tile);
+                            for (b, values) in tile.chunks_exact(group).enumerate() {
+                                q_ff.put_group(q.fc2.spec, values, b, ffn / group, g);
+                            }
+                        }
+                        barrier!();
+                        q.fc2
+                            .add_own(w, q_ff.view(m, ffn, group), x.as_mut_ptr(), d);
+                        barrier!();
+                    }
+                    let Some((table, spec)) = table else {
+                        for b in w.range(m) {
+                            self.decoder_norm
+                                .apply_row(x.slice(b * d, d), att_ptr.slice_mut(b * d, d));
+                        }
+                        return;
+                    };
+                    quantize(&self.decoder_norm, spec, &mut row);
+                    barrier!();
+                    let input = q_d.view(m, d, spec.group);
+                    let (unit, units) = (table.unit_rows(), w.range(table.units()));
+                    let whole = c.vocab / unit;
+                    let direct = units.start.min(whole)..units.end.min(whole);
+                    table.forward_q_units(input, direct, None, out.as_mut_ptr(), c.vocab);
+                    // The last unit has outputs that are not in the vocabulary.
+                    for u in units.start.max(whole)..units.end {
+                        let (tile, first) = (&mut row[..m * unit], u * unit);
+                        table.forward_q_units_tiled(
+                            input,
+                            u..u + 1,
+                            0..m,
+                            None,
+                            tile.as_mut_ptr(),
+                            unit,
+                            0,
+                            first,
+                        );
+                        let len = c.vocab.saturating_sub(first).min(unit);
+                        for (b, values) in tile.chunks_exact(unit).enumerate().filter(|_| len > 0) {
+                            out.slice_mut(b * c.vocab + first, len)
+                                .copy_from_slice(&values[..len]);
+                        }
+                    }
+                }
+            });
+        });
+        sessions.iter_mut().for_each(|s| s.position += 1);
+        Some(match table {
+            Some(_) => logits,
+            None => self.embed.forward(&att, m),
+        })
     }
 
     /// Feeds `tokens[i]` to `sessions[i]` (beams of one window, which share
     /// its cross-attention keys) as one batch, so each layer's weights are
     /// read once for all beams. Returns their next logits as `beams x vocab`.
-    fn step_beams_cpu(&self, sessions: &mut [Session], tokens: &[usize]) -> Buf {
-        let c = &self.config;
+    fn step_beams(&self, c: &Config, sessions: &mut [Session], tokens: &[usize]) -> Buf {
         let (d, m) = (c.d, tokens.len());
         if m == 0 {
             return Buf::scratch(0);
         }
-        let cross = std::sync::Arc::clone(&sessions[0].cross);
-        debug_assert!(sessions
-            .iter()
-            .all(|s| std::sync::Arc::ptr_eq(&s.cross, &cross)));
-        let mut x = Buf::scratch(m * d);
-        for ((row, &token), session) in x.chunks_exact_mut(d).zip(tokens).zip(sessions.iter()) {
-            let pos = session.position.min(c.max_tokens - 1);
-            self.embed.row(token, row);
-            for (a, b) in row
-                .iter_mut()
-                .zip(&self.decoder_positions[pos * d..(pos + 1) * d])
-            {
-                *a += b;
-            }
+        let cross = Arc::clone(&sessions[0].cross);
+        debug_assert!(sessions.iter().all(|s| Arc::ptr_eq(&s.cross, &cross)));
+        let mut x = self.rows(c, tokens, |beam| sessions[beam].position);
+        if let Some(logits) = self.beams_in_session(c, sessions, &cross, &mut x, m) {
+            return logits;
         }
         let normed = if self.decoder.is_empty() {
             self.decoder_norm.apply(&x, d)
@@ -630,152 +776,10 @@ impl Whisper {
         self.embed.forward(&normed, m)
     }
 
-    #[cfg(all(
-        feature = "gpu",
-        target_pointer_width = "64",
-        any(windows, unix),
-        not(target_vendor = "apple")
-    ))]
-    pub fn set_suppress_mask(&self, eos: usize, suppress: &[usize]) {
-        if let Some(cdec) = &self.cuda_decoder {
-            cdec.set_suppress_mask(eos, suppress);
-        }
-    }
-
-    /// Runs `step_beams` with fused on-GPU `log_sum_exp + mask + top-K` when supported
-    /// (`Rules::Transformers`, CUDA megakernel active), falling back to full logits otherwise.
-    #[allow(unused_variables)]
-    pub fn step_beams_fused(
-        &self,
-        sessions: &mut [Session],
-        tokens: &[usize],
-        offered: usize,
-        transformers_rules: bool,
-    ) -> crate::models::parts::beam::StepOut {
-        #[cfg(all(
-            feature = "gpu",
-            target_pointer_width = "64",
-            any(windows, unix),
-            not(target_vendor = "apple")
-        ))]
-        if sessions.iter().any(|s| s.cuda.is_some()) {
-            let count = if transformers_rules { offered } else { 0 };
-            if let Some(result) = self.step_cuda(sessions, tokens, count) {
-                return result;
-            }
-            self.fallback_beams_to_cpu(sessions);
-        }
-        crate::models::parts::beam::StepOut::Logits(self.step_beams_cpu(sessions, tokens))
-    }
-
-    #[cfg(all(
-        feature = "gpu",
-        target_pointer_width = "64",
-        any(windows, unix),
-        not(target_vendor = "apple")
-    ))]
-    fn step_cuda(
-        &self,
-        sessions: &mut [Session],
-        tokens: &[usize],
-        offered: usize,
-    ) -> Option<crate::models::parts::beam::StepOut> {
-        let decoder = self.cuda_decoder.as_ref()?;
-        let gen = sessions.first()?.cuda.as_ref()?.gen;
-        let m = sessions.len();
-        let mut slots = [0; 8];
-        let mut prefixes: [&[usize]; 8] = [&[]; 8];
-        if m > slots.len() || m != tokens.len() {
-            return None;
-        }
-        for (i, s) in sessions.iter().enumerate() {
-            let state = s.cuda.as_ref()?;
-            if state.gen != gen {
-                return None;
-            }
-            slots[i] = state.slot;
-            prefixes[i] = &state.tokens;
-        }
-        let result = decoder.step_beams(gen, &slots[..m], &prefixes[..m], tokens, offered)?;
-        for (i, (s, &token)) in sessions.iter_mut().zip(tokens).enumerate() {
-            let state = s.cuda.as_mut().expect("validated beam");
-            state.slot = i as u32;
-            state.tokens.push(token);
-            s.position += 1;
-        }
-        Some(result)
-    }
-
-    /// Feeds `tokens` as one batch (a prompt) and returns the logits after
-    /// the last one.
-    pub fn feed(&self, session: &mut Session, tokens: &[usize]) -> Buf {
-        #[cfg(all(
-            feature = "gpu",
-            target_pointer_width = "64",
-            any(windows, unix),
-            not(target_vendor = "apple")
-        ))]
-        if let (Some(cdec), Some(cuda)) = (&self.cuda_decoder, &mut session.cuda) {
-            if let crate::gpu::cuda::whisper_decoder::DecodeStep::Ok(logits) =
-                cdec.feed(cuda.gen, cuda.slot, &cuda.tokens, tokens, false)
-            {
-                cuda.tokens.extend_from_slice(tokens);
-                session.position += tokens.len();
-                return logits;
-            }
-            self.fallback_session_to_cpu(session);
-        }
-        let x = self.run_batch(session, tokens);
-        let d = self.config.d;
-        let normed = self.decoder_norm.apply(&x[(tokens.len() - 1) * d..], d);
-        self.embed.forward(&normed, 1)
-    }
-
-    /// Feeds `tokens` (at least two) as one causal batch and returns the
-    /// logits after the first token followed by the logits after the last,
-    /// reading the token table once for both (`2 x vocab`).
-    pub fn feed_first_and_last(&self, session: &mut Session, tokens: &[usize]) -> Buf {
-        assert!(tokens.len() >= 2);
-        #[cfg(all(
-            feature = "gpu",
-            target_pointer_width = "64",
-            any(windows, unix),
-            not(target_vendor = "apple")
-        ))]
-        if let (Some(cdec), Some(cuda)) = (&self.cuda_decoder, &mut session.cuda) {
-            if let crate::gpu::cuda::whisper_decoder::DecodeStep::Ok(logits) =
-                cdec.feed(cuda.gen, cuda.slot, &cuda.tokens, tokens, true)
-            {
-                cuda.tokens.extend_from_slice(tokens);
-                session.position += tokens.len();
-                return logits;
-            }
-            self.fallback_session_to_cpu(session);
-        }
-        let d = self.config.d;
-        let x = self.run_batch(session, tokens);
-        let mut pair = Buf::scratch(2 * d);
-        pair[..d].copy_from_slice(&x[..d]);
-        pair[d..].copy_from_slice(&x[(tokens.len() - 1) * d..]);
-        let normed = self.decoder_norm.apply(&pair, d);
-        self.embed.forward(&normed, 2)
-    }
-
-    /// Runs the decoder layers over `tokens` causally and updates `session`.
-    fn run_batch(&self, session: &mut Session, tokens: &[usize]) -> Buf {
-        let c = &self.config;
+    fn run_batch(&self, c: &Config, session: &mut Session, tokens: &[usize]) -> Buf {
         let (d, m) = (c.d, tokens.len());
-        let mut x = Buf::scratch(m * d);
-        for (r, (row, &token)) in x.chunks_exact_mut(d).zip(tokens).enumerate() {
-            let pos = (session.position + r).min(c.max_tokens - 1);
-            self.embed.row(token, row);
-            for (a, b) in row
-                .iter_mut()
-                .zip(&self.decoder_positions[pos * d..(pos + 1) * d])
-            {
-                *a += b;
-            }
-        }
+        let first = session.position;
+        let mut x = self.rows(c, tokens, |i| first + i);
         if !self.decoder.is_empty() {
             let mut normed = self.decoder[0].norm_self.apply(&x, d);
             for (l, layer) in self.decoder.iter().enumerate() {
@@ -818,3 +822,196 @@ impl Whisper {
         x
     }
 }
+
+impl Whisper {
+    pub fn load_from_files(
+        files: &Files,
+        config: Config,
+        precision: crate::Precision,
+        device: crate::Device,
+    ) -> Result<Self, String> {
+        let cuda = gpu::Engine::cuda(files, precision, &config, device);
+        let cpu = match &cuda {
+            // It has all the weights. The CPU reads them when a call fails.
+            Some(_) => OnCpu::later(files, precision),
+            None => {
+                let tensors = files.tensors(precision, device)?;
+                OnCpu::ready(CpuWhisper::load(&tensors, &config)?)
+            }
+        };
+        let wgpu = || {
+            let cpu = cpu.loaded().filter(|_| device == crate::Device::Gpu)?;
+            gpu::Engine::wgpu(cpu, &config)
+        };
+        let gpu = cuda.or_else(wgpu);
+        Ok(Self { config, cpu, gpu })
+    }
+
+    fn cpu(&self) -> &CpuWhisper {
+        self.cpu.get(|files, precision| {
+            let tensors = files.tensors(precision, crate::Device::Cpu)?;
+            CpuWhisper::load(&tensors, &self.config)
+        })
+    }
+
+    /// The decoder on the GPU, for one window or for those of a `recording`. With
+    /// eight callers, the slowest call of small.en took 2.2 s when they took the
+    /// decoder from each other, and now takes 0.4 s.
+    pub fn turn(&self, recording: bool) -> Option<Turn<'_>> {
+        self.gpu.as_ref().map(|gpu| gpu.turn(recording))
+    }
+
+    /// The tokens that no beam on the GPU takes: `suppress`, and all above `eos`.
+    pub fn set_suppress_mask(&self, eos: usize, suppress: &[usize]) {
+        if let Some(gpu) = &self.gpu {
+            gpu.block(eos, suppress);
+        }
+    }
+
+    /// Maximum number of windows the GPU decoder can decode in one batched pass
+    /// for `beams` beams. Returns 1 when running on CPU or a single-window backend.
+    pub fn batch_capacity(&self, beams: usize) -> usize {
+        self.gpu
+            .as_ref()
+            .map_or(1, |gpu| gpu.batch_capacity(beams))
+            .max(1)
+    }
+
+    /// Encodes `mel` into GPU window slot `batch_slot` while running
+    /// `while_running` on the CPU. Falls back to a CPU session if the GPU
+    /// cannot accept the window.
+    pub fn begin_slot<R>(
+        &self,
+        batch_slot: usize,
+        mel: &[f32],
+        beams: usize,
+        while_running: impl FnOnce() -> R,
+    ) -> (Session, Option<R>) {
+        if let Some(gpu) = &self.gpu {
+            let (place, overlap) = gpu.begin_slot(self, batch_slot, mel, beams, while_running);
+            if let Some(place) = place {
+                return (
+                    Session {
+                        cross: Arc::default(),
+                        keys: Vec::new(),
+                        values: Vec::new(),
+                        position: 0,
+                        place: Some(place),
+                    },
+                    overlap,
+                );
+            }
+            return (self.session(self.cross(mel)), overlap);
+        }
+        let session = self.session(self.cross(mel));
+        (session, Some(while_running()))
+    }
+
+    /// Feeds prompts for one or more window slots in one pass. On GPU failure,
+    /// moves every session in `reqs` to the CPU and finishes their prompts there.
+    pub fn feed_batch(&self, reqs: &mut [PromptReq<'_>]) -> Vec<Buf> {
+        let all_gpu = !reqs.is_empty() && reqs.iter().all(|r| r.session.place.is_some());
+        if all_gpu {
+            if let Some(gpu) = &self.gpu {
+                if let Some(out) = gpu.feed_batch(self, reqs) {
+                    return out;
+                }
+            }
+        }
+        reqs.iter_mut()
+            .map(|req| {
+                self.move_to_cpu(std::slice::from_mut(req.session));
+                self.cpu_feed(req.session, req.tokens, req.both)
+            })
+            .collect()
+    }
+
+    /// Runs one batched decoder step across all active windows in `reqs`. On
+    /// GPU failure, moves all sessions in `reqs` to the CPU and finishes the step.
+    pub fn step_batch(&self, reqs: &mut [StepReq<'_>]) -> Vec<crate::models::parts::beam::StepOut> {
+        let all_gpu = !reqs.is_empty()
+            && reqs
+                .iter()
+                .all(|r| r.sessions.iter().all(|s| s.place.is_some()));
+        if all_gpu {
+            if let Some(gpu) = &self.gpu {
+                if let Some(out) = gpu.step_batch(self, reqs) {
+                    return out;
+                }
+            }
+        }
+        reqs.iter_mut()
+            .map(|req| {
+                self.move_to_cpu(req.sessions);
+                // One row goes the way of a prompt, as before the windows shared a step:
+                // `step_beams` adds up in another order, and greedy texts changed.
+                let logits = match &mut *req.sessions {
+                    [session] => self.cpu_feed(session, req.tokens, false),
+                    sessions => self.cpu().step_beams(&self.config, sessions, req.tokens),
+                };
+                crate::models::parts::beam::StepOut::Logits(logits)
+            })
+            .collect()
+    }
+
+    fn cpu_feed(&self, session: &mut Session, tokens: &[usize], both: bool) -> Buf {
+        let cpu = self.cpu();
+        let d = self.config.d;
+        let x = cpu.run_batch(&self.config, session, tokens);
+        if both {
+            assert!(tokens.len() >= 2);
+            let mut pair = Buf::scratch(2 * d);
+            pair[..d].copy_from_slice(&x[..d]);
+            pair[d..].copy_from_slice(&x[(tokens.len() - 1) * d..]);
+            let normed = cpu.decoder_norm.apply(&pair, d);
+            cpu.embed.forward(&normed, 2)
+        } else {
+            let normed = cpu.decoder_norm.apply(&x[(tokens.len() - 1) * d..], d);
+            cpu.embed.forward(&normed, 1)
+        }
+    }
+
+    /// The keys and values of `mel` for a decoder on the CPU.
+    fn cross(&self, mel: &[f32]) -> Arc<Vec<HeadMajor>> {
+        let (cpu, c) = (self.cpu(), &self.config);
+        #[cfg(feature = "gpu")]
+        if let Some(all_kv) = cpu.encoder.encode_cross_kv(mel) {
+            return Arc::new(cpu.cross_from_all_kv(c, &all_kv));
+        }
+        Arc::new(cpu.cross(c, &cpu.encode(mel)))
+    }
+
+    fn session(&self, cross: Arc<Vec<HeadMajor>>) -> Session {
+        let c = &self.config;
+        let cache = || vec![Vec::with_capacity(c.max_tokens * c.d); c.decoder_layers];
+        Session {
+            cross,
+            keys: cache(),
+            values: cache(),
+            position: 0,
+            place: None,
+        }
+    }
+
+    /// Moves the sessions of a window that the GPU lost to the CPU, which reads
+    /// their tokens again.
+    fn move_to_cpu(&self, sessions: &mut [Session]) {
+        let place = |s: &Session| s.place.as_ref().map(|place| place.mel().clone());
+        let Some(mel) = sessions.iter().find_map(place) else {
+            return;
+        };
+        let cross = self.cross(&mel);
+        for session in sessions {
+            if let Some(place) = session.place.take() {
+                *session = self.session(cross.clone());
+                let (_, tokens) = place.into_parts();
+                if !tokens.is_empty() {
+                    self.cpu().run_batch(&self.config, session, &tokens);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

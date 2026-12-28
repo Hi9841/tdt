@@ -7,6 +7,8 @@
 //! as Superwhisper S1-mini, and as the text decoder of the audio-LLM families.
 
 use crate::config::Json;
+use crate::cpu::pace::Pace;
+use crate::cpu::turn;
 use crate::cpu::{
     activation,
     buf::Buf,
@@ -106,6 +108,8 @@ pub struct CausalLm {
     /// The output projection when it is not tied to `embed`.
     head: Option<Dense>,
     rotary: Rotary,
+    /// How the threads share a token.
+    pace: Pace,
     /// Per layer, a scale on the normed input of the MLP (Voxtral Realtime's
     /// delay-conditioned `1 + ada(t)`); none elsewhere.
     ffn_scales: Option<Vec<Vec<f32>>>,
@@ -260,6 +264,7 @@ impl CausalLm {
             )?,
             head,
             rotary: Rotary::halves(hd, c.rope_base),
+            pace: Pace::default(),
             ffn_scales: None,
             #[cfg(all(
                 feature = "gpu",
@@ -637,6 +642,7 @@ impl CausalLm {
             if out.len() == max_new {
                 break;
             }
+            turn::pass_text();
             let pos = position + out.len() - 1;
             token = if let Some(ws) = ws.as_mut() {
                 self.step_persistent_tokens(&[token], pos, (keys, values), false, ws)[0]
@@ -689,6 +695,7 @@ impl CausalLm {
                 return out;
             }
             out.push(token);
+            turn::pass_text();
             let mut x = self.embed(&[token]);
             add_into(&mut x, &audio[position * d..(position + 1) * d]);
             token = self.forward_rows_argmax(x, position, &mut keys, &mut values);
@@ -851,7 +858,7 @@ impl CausalLm {
         let max_k = d.max(qd).max(ffn);
         let max_g = max_k.div_ceil(32);
 
-        team::persistent_run(|w| {
+        team::persistent_step(&self.pace, |w| {
             for (l, layer) in self.layers.iter().enumerate() {
                 // Phase 1: Attention RMSNorm (+ fused Quantize for Int8 QKV)
                 let qkv_spec = layer.qkv.quant_spec();
@@ -1508,6 +1515,7 @@ fn verify_drafts<E>(
         if let Some((start, len)) = draft {
             batch.extend_from_slice(&lookup[start..start + len]);
         }
+        turn::pass_text();
         step(&batch, pos, &mut preds)?;
         let accepted = batch[1..]
             .iter()
@@ -1638,6 +1646,67 @@ fn draft_from_lookup(
 #[cfg(test)]
 mod tests {
     use super::draft_from_lookup;
+
+    /// `verification/check.py` gives prompts, lookups that are right for some
+    /// of the tokens, and the text of the Lean model without any draft.
+    #[test]
+    fn verification_drafts_match_the_model() {
+        let Some(path) = std::env::var_os("TRIT_VERIFY_DRAFTS_EXPECTED") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let numbers = |part: &str| -> Vec<usize> {
+            part.split_whitespace()
+                .map(|n| n.parse().unwrap())
+                .collect()
+        };
+        let (mut steps, mut tokens) = (0, 0);
+        for line in text.lines() {
+            let parts: Vec<Vec<usize>> = line.split('|').map(numbers).collect();
+            let ([vocab, most, draft], [prompt, lookup, want]) = (&parts[0][..], &parts[1..])
+            else {
+                panic!("{line}")
+            };
+            let next = |text: &[usize]| {
+                let hash = text.iter().fold(1, |h, token| (h * 31 + token + 7) % 65521);
+                hash * 40503 % 65521 % vocab
+            };
+            let norm = |token: usize| token as u64 / 2;
+            let norms: Vec<u64> = lookup.iter().copied().map(norm).collect();
+            for lookup_norm in [&[][..], &norms] {
+                // The rows of the cache, as the tokens that they belong to.
+                let mut cache = prompt.clone();
+                let out = super::verify_drafts(
+                    next(prompt),
+                    prompt.len(),
+                    *most,
+                    &[0],
+                    lookup,
+                    lookup_norm,
+                    norm,
+                    *draft,
+                    |batch, pos, preds| {
+                        assert!(pos <= cache.len(), "{line}");
+                        cache.truncate(pos);
+                        preds.clear();
+                        for &token in batch {
+                            cache.push(token);
+                            preds.push(next(&cache));
+                        }
+                        steps += 1;
+                        Ok::<_, ()>(())
+                    },
+                );
+                assert_eq!(&out.unwrap(), want, "{line}");
+                tokens += want.len();
+            }
+        }
+        // Guesses that are right save steps.
+        assert!(
+            steps > 100 && tokens > 2 * steps,
+            "{tokens} tokens in {steps} steps"
+        );
+    }
 
     #[test]
     fn rejected_draft_rewinds_to_first_mismatch() {

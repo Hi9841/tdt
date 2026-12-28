@@ -3,7 +3,7 @@
 use super::boost::boost_quiet_speech;
 use super::dictionary;
 use super::models::ModelSpec;
-use super::take::{LiveAudio, Read, Reader, ShowWords, StopTimes, Take};
+use super::take::{LiveAudio, Read, Reader, StopTimes, Take};
 use crate::SAMPLE_RATE;
 use crossbeam_channel::Receiver;
 use parking_lot::Mutex;
@@ -54,13 +54,10 @@ pub enum ErrorKind {
 }
 
 /// How to read one take.
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct TakeOptions {
     /// Favor the terms of the user's dictionary.
     pub use_dictionary: bool,
-    /// Gets the words said so far while the user talks. `None` reads nothing
-    /// for display.
-    pub show_words: Option<ShowWords>,
 }
 
 /// Facts about a take that explain a slow one in the log.
@@ -117,8 +114,7 @@ pub struct LiveTranscript {
     /// The audio that the model heard, for a test take.
     pub audio: Vec<f32>,
     pub duration_secs: f32,
-    /// The speech of the last read, and how long the model took for it: the
-    /// speed that the user has on this computer.
+    /// Audio covered by the final transcript and total time spent in Trit.
     pub read_secs: f32,
     pub read_took: Duration,
     pub stop: StopTimes,
@@ -128,6 +124,11 @@ pub struct LiveTranscript {
 }
 
 impl LiveTranscript {
+    /// Trit inference time, independent of capture, post-processing and delivery.
+    pub fn transcription_ms(&self) -> u64 {
+        self.read_took.as_millis() as u64
+    }
+
     /// The wait from the stop request until `delivered`, in its parts.
     pub fn latency(&self, delivered: Instant) -> Latency {
         Latency {
@@ -148,8 +149,7 @@ impl LiveTranscript {
     }
 }
 
-/// The wait the user feels after a take, from the stop request until the
-/// text is in the app.
+/// Time from the stop request through input submission or clipboard delivery.
 #[derive(Clone, Copy, Debug)]
 pub struct Latency {
     /// The microphone stayed open for the end of the last word.
@@ -269,17 +269,19 @@ impl SttEngine {
         let options = self.spec.load_options(device);
         let trit = engine_call(|| Trit::load_reporting(&self.model_dir, &options, progress))
             .map_err(|_| "The speech engine failed while loading the model.".to_string())??;
-        if device == Device::Gpu {
-            // The first read sets the GPU up, and the first one under 1.3 s
-            // sets up the CPU, where Trit runs those. Pay for both here, not
-            // in the first takes.
+        let adapter = if device == Device::Gpu {
+            // Warm both short and long reads. Metal runs the encoder even
+            // on short takes, which can use different kernels.
             for seconds in [5, 1] {
                 let quiet = vec![0.0; seconds * SAMPLE_RATE];
                 engine_call(|| trit.transcribe(&quiet))?;
             }
-        }
+            format!(", {}", trit::gpu_adapter()?)
+        } else {
+            String::new()
+        };
         crate::log::note(&format!(
-            "Speech model ready in {} ms (device {}, cache {}).",
+            "Speech model ready in {} ms (device {}{adapter}, cache {}).",
             started.elapsed().as_millis(),
             device.name(),
             if trit.loaded_from_cache() {
@@ -356,23 +358,27 @@ impl SttEngine {
             engine: trit,
             end_quiet: self.spec.end_quiet_samples,
         };
-        let mut take = Take::new(reader.clone(), options.show_words);
+        let mut take = Take::new(reader.clone());
         let stop = take.record(audio)?;
-        let (read, audio) = take.finish()?;
+        let (mut read, audio) = take.finish()?;
+        let mut boosted = false;
+        if read.text.is_empty() {
+            if let Some(louder) = boost_quiet_speech(&audio) {
+                boosted = true;
+                if let Ok(retry) = reader.read_end(&louder, &Cancel::new()) {
+                    read = Read {
+                        whole_again: read.whole_again,
+                        ..retry
+                    };
+                }
+            }
+        }
         let Read {
-            mut text,
+            text,
             samples,
             took,
             whole_again,
         } = read;
-
-        let mut boosted = false;
-        if text.is_empty() {
-            if let Some(louder) = boost_quiet_speech(&audio) {
-                boosted = true;
-                text = reader.read_end(&louder, &Cancel::new()).unwrap_or_default();
-            }
-        }
         let transcribed = Instant::now();
         let seconds = |samples: usize| samples as f32 / SAMPLE_RATE as f32;
         Ok(LiveTranscript {

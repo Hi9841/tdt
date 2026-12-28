@@ -48,7 +48,7 @@ pub fn fixture_stats(count: usize) -> AppStats {
         "Send the invoice to Dana and copy the finance team.",
         "Call the dentist on Monday morning.",
     ];
-    // Release-to-text times like those of real dictations of these lengths
+    // Trit transcription times like those of real dictations of these lengths
     // (9 to 35 ms for short ones, about 170 ms for 40 words).
     const LATENCIES: [u64; 8] = [164, 27, 19, 22, 18, 15, 21, 14];
     // Seconds of speech in each of the texts.
@@ -57,6 +57,8 @@ pub fn fixture_stats(count: usize) -> AppStats {
         .map(|index| HistoryItem {
             text: TEXTS[index % TEXTS.len()].to_string(),
             latency_ms: LATENCIES[index % LATENCIES.len()],
+            transcription_ms: None,
+            trit_ms: Some(LATENCIES[index % LATENCIES.len()]),
             timestamp: format!("{FIXTURE_DAY} 12:{:02}:00", 59 - index * 7),
             read_secs: SPEECH[index % SPEECH.len()],
             read_ms: SPEECH[index % SPEECH.len()] * 1.2 + 9.0,

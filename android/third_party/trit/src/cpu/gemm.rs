@@ -225,6 +225,17 @@ impl Q8 {
         out
     }
 
+    /// The table as `Int8` packs it, for products of two rows or more. Its
+    /// outputs are `n` rounded up to whole blocks.
+    fn packed(&self, n: usize, k: usize) -> Option<&Int8> {
+        if k < 384 || !k.is_multiple_of(Q8_GROUP) {
+            return None;
+        }
+        self.packed
+            .get_or_init(|| Int8::from_q8_padded(n, k, &self.values, &self.scales))
+            .as_ref()
+    }
+
     fn matmul_then(
         &self,
         x: &[f32],
@@ -245,11 +256,8 @@ impl Q8 {
                 bias,
             );
         }
-        if m >= 2 && bias.is_none() && !relu && k >= 384 && k.is_multiple_of(Q8_GROUP) {
-            if let Some(packed) = self
-                .packed
-                .get_or_init(|| Int8::from_q8_padded(n, k, &self.values, &self.scales))
-            {
+        if m >= 2 && bias.is_none() && !relu {
+            if let Some(packed) = self.packed(n, k) {
                 let wide = packed.forward_biased(x, m, None);
                 let padded_n = wide.len() / m;
                 if padded_n == n {
@@ -648,7 +656,7 @@ impl Dense {
     }
 
     /// Whether `load` stores a layer of this shape with int8 activations.
-    fn int8(out_features: usize, in_features: usize, precision: Precision) -> bool {
+    pub(crate) fn int8(out_features: usize, in_features: usize, precision: Precision) -> bool {
         Int8::fits(out_features, in_features)
             && match precision {
                 Precision::Int8 => true,
@@ -894,6 +902,14 @@ impl Dense {
             .map(crate::gpu::encoder::Mat::from_layer)
     }
 
+    /// The layer in GPU memory for a decoder that runs there, also for a token
+    /// table, which has no GPU copy of its own.
+    #[cfg(all(feature = "gpu", not(target_vendor = "apple")))]
+    pub(crate) fn gpu_table(&self) -> Result<crate::gpu::encoder::Mat, String> {
+        self.upload_gpu(crate::gpu::Upload::BeforeProduct)
+            .map(|layer| crate::gpu::encoder::Mat::from_layer(&layer))
+    }
+
     #[cfg(all(test, feature = "gpu", not(target_vendor = "apple")))]
     pub(crate) fn deferred_f32_for_test(
         weight: Vec<f32>,
@@ -980,6 +996,13 @@ impl Dense {
             ),
             Weights::Q8(weight) => upload_wide(&weight.to_f32(n, k), n, k, bias, mode),
             Weights::Int8(weight) if native_int8 && matches!(weight.group(), 32 | 128) => {
+                #[cfg(target_vendor = "apple")]
+                if let Some((codes, scales, run_shift)) = weight.packed() {
+                    let group = weight.group();
+                    return crate::gpu::Layer::int8_packed(
+                        n, k, group, run_shift, codes, scales, bias,
+                    );
+                }
                 let (words, scales) = weight.unpack_row_major_i8();
                 crate::gpu::Layer::int8_words(n, k, weight.group(), &words, &scales, bias, mode)
             }
@@ -1023,7 +1046,7 @@ impl Dense {
     pub fn forward_gelu_pair(
         &self,
         second: &Self,
-        x: Buf,
+        x: &[f32],
         rows: usize,
         gelu: crate::layers::Gelu,
     ) -> Buf {
@@ -1036,15 +1059,34 @@ impl Dense {
         {
             if let (Some(first), Some(next)) = (self.resolve_gpu(), second.resolve_gpu()) {
                 if let Some(out) =
-                    crate::gpu::try_product(|| first.forward_gelu_pair(&next, &x, rows))
+                    crate::gpu::try_product(|| first.forward_gelu_pair(&next, x, rows))
                 {
-                    drop(x);
                     return out;
                 }
             }
         }
-        let mut hidden = self.forward(&x, rows);
-        drop(x);
+        // A strip of rows goes through both products on one thread, so the
+        // values between them stay in its cache. It reads the weights again
+        // for each strip, which pays only while they stay there too: Whisper
+        // base.en (2 MB) took 11 % less time for a whole call, and wav2vec 2.0
+        // (4.7 MB) 6 % more. So did the f16 weights of Moonshine base, 4 %.
+        const STRIP: usize = 24;
+        const MOST_WEIGHTS: usize = 3 << 20;
+        let (k, n) = (self.in_features, second.out_features);
+        let weights = self.out_features * (k + n);
+        let int8 = self.quant_spec().is_some() && second.quant_spec().is_some();
+        let on_gpu = self.has_gpu_copy() || second.has_gpu_copy();
+        if int8 && !on_gpu && rows >= 2 * STRIP && weights <= MOST_WEIGHTS {
+            let mut out = Buf::scratch(rows * n);
+            team::chunks_mut(&mut out, STRIP * n, |strip, out| {
+                let count = out.len() / n;
+                let mut hidden = self.forward(&x[strip * STRIP * k..][..count * k], count);
+                gelu.apply(&mut hidden, self.out_features);
+                out.copy_from_slice(&second.forward(&hidden, count));
+            });
+            return out;
+        }
+        let mut hidden = self.forward(x, rows);
         gelu.apply(&mut hidden, self.out_features);
         second.forward(&hidden, rows)
     }
@@ -1067,6 +1109,17 @@ impl Dense {
         }
         match &self.weight {
             Weights::Int8(w) => Some((w, self.bias.as_deref())),
+            _ => None,
+        }
+    }
+
+    /// The kernel that `forward` runs a token table with, for two rows or
+    /// more. It has some outputs more than the table (`Q8::packed`).
+    pub(crate) fn packed_table(&self) -> Option<&Int8> {
+        match &self.weight {
+            Weights::Q8(w) if self.bias.is_none() && !self.has_gpu_copy() => {
+                w.packed(self.out_features, self.in_features)
+            }
             _ => None,
         }
     }
@@ -1107,14 +1160,20 @@ impl Dense {
     /// True if this CPU layer can run inside a `team::persistent_run` worker
     /// session without launching nested parallel jobs (`F32`, `F16`, `Bf16`, or `Int8`).
     pub(crate) fn supports_persistent_cpu(&self) -> bool {
+        !self.has_gpu_copy()
+            && matches!(
+                self.weight,
+                Weights::F32(_) | Weights::F16(_) | Weights::Bf16(_) | Weights::Int8(_)
+            )
+    }
+
+    /// Whether products of many rows go to the GPU: each one is a round trip,
+    /// so the caller must not cut it into strips.
+    pub(crate) fn has_gpu_copy(&self) -> bool {
         #[cfg(feature = "gpu")]
-        if self.gpu.is_some() {
-            return false;
-        }
-        matches!(
-            self.weight,
-            Weights::F32(_) | Weights::F16(_) | Weights::Bf16(_) | Weights::Int8(_)
-        )
+        return self.gpu.is_some();
+        #[cfg(not(feature = "gpu"))]
+        false
     }
 
     /// Computes this worker's static column slice of `x * W^T + bias` into `out`
@@ -1177,6 +1236,89 @@ impl Dense {
         }
     }
 
+    /// Computes `x * W[cols, ..]^T + bias[cols]` densely into `out` (`m x cols.len()`)
+    /// on the calling thread for float (`F32`, `F16`, `Bf16`) layers inside a
+    /// `team::persistent_run` session.
+    ///
+    /// # Safety
+    /// `out` must point to at least `m * cols.len()` writable floats owned
+    /// exclusively by the calling thread.
+    pub(crate) unsafe fn forward_cols_panel_into(
+        &self,
+        x: &[f32],
+        m: usize,
+        cols: std::ops::Range<usize>,
+        out: *mut f32,
+    ) {
+        if m == 0 || cols.is_empty() {
+            return;
+        }
+        let k = self.in_features;
+        let bias = self.bias.as_deref();
+        match &self.weight {
+            Weights::F32(w) => Self::float_cols_into(w, x, m, k, bias, cols, out),
+            Weights::F16(w) => Self::float_cols_into(w, x, m, k, bias, cols, out),
+            Weights::Bf16(w) => Self::float_cols_into(w, x, m, k, bias, cols, out),
+            _ => unreachable!("forward_cols_panel_into called on non-float Dense weight"),
+        }
+    }
+
+    /// `out = weights.0 * out + weights.1 * y` for the columns of `units`, of
+    /// `unit` outputs each, and the rows `frames` of `x`, on this thread.
+    ///
+    /// # Safety
+    /// The caller owns these columns of `out`, whose rows are `stride` apart.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) unsafe fn add_cols_weighted(
+        &self,
+        x: &[f32],
+        unit: usize,
+        units: std::ops::Range<usize>,
+        frames: std::ops::Range<usize>,
+        weights: (f32, f32),
+        out: *mut f32,
+        stride: usize,
+    ) {
+        let k = self.in_features;
+        super::kernels::residual_tiles(
+            frames,
+            unit,
+            units,
+            weights,
+            out,
+            stride,
+            |units, frames, tile| {
+                let cols = units.start * unit..units.end * unit;
+                let x = &x[frames.start * k..frames.end * k];
+                self.forward_cols_panel_into(x, frames.len(), cols, tile.start());
+            },
+        );
+    }
+
+    /// The product of `m` rows with the weights of `cols`, on this thread.
+    ///
+    /// # Safety
+    /// As `forward_cols_panel_into`.
+    unsafe fn float_cols_into<W: fgemm::Weight>(
+        w: &[W],
+        x: &[f32],
+        m: usize,
+        k: usize,
+        bias: Option<&[f32]>,
+        cols: std::ops::Range<usize>,
+        out: *mut f32,
+    ) {
+        let n = cols.len();
+        if m == 1 && k.is_multiple_of(16) {
+            let out = std::slice::from_raw_parts_mut(out, n);
+            super::half::matvec_rows_into(w, k, &x[..k], bias, cols, out);
+        } else {
+            let bias = bias.map(|b| &b[cols.clone()]);
+            let w = &w[cols.start * k..cols.end * k];
+            fgemm::matmul_cols_into(x, m, k, w, n, 0..n, bias, false, out);
+        }
+    }
+
     /// Computes this worker's static column slice and adds `res_scale * y` directly
     /// into `residual` (`m x out_features`) without an intermediate output buffer,
     /// preserving exact `residual + res_scale * projected` rounding order.
@@ -1200,7 +1342,7 @@ impl Dense {
             Weights::Int8(w) => {
                 let q = q_opt.expect("Int8 persistent layer requires Quantized input");
                 let units = worker.range(w.units());
-                w.forward_q_units_residual(q, units, bias, res_scale, residual, n);
+                w.forward_q_units_residual(q, units, 0..m, bias, res_scale, residual, n);
             }
             Weights::F32(w) => {
                 Self::float_worker_residual(w, x, m, k, n, bias, res_scale, residual, worker);

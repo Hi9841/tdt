@@ -64,11 +64,11 @@ Every integration, in every language, follows these rules.
 |---|---|
 | Audio | Mono `f32` samples in -1..1, at 16 kHz. For samples at another rate (a microphone gives 44.1 or 48 kHz), give the rate: `sample_rate` in the C ABI and the bindings, `trit::resample` in Rust. Trit then resamples (4 to 384 kHz). Samples at another rate with no rate give wrong text and no error. `read_wav` and the CLI read WAV at any of these rates (16, 24, or 32-bit PCM, or 32-bit float; also in the extensible format) and mix channels to mono. Convert other formats first: `ffmpeg -i in.mp3 -ar 16000 -ac 1 out.wav`. |
 | Load once | Loading takes 0.2 s (Redux) to 5 s (the large models). Load one engine when the program starts and keep it. |
-| Threads | `Trit` and `Cleaner` are `Send + Sync`. Share one engine between threads (`Arc` in Rust). Calls from several threads are safe, but they share one worker team, so together they are not faster than one after another. |
+| Threads | `Trit` and `Cleaner` are `Send + Sync`. Share one engine between threads (`Arc` in Rust). Calls from several threads are safe. CPU calls of one process start in the order they came, also on different engines. They run one at a time, or two at a time on a CPU with two L3 domains (two-CCD Ryzen), each on the cores of one domain. A call that runs alone keeps the cores that are best for its model. A call that has run for 20 ms gives its place to the calls that wait at its next pause (the windows of a recording, the tokens of the cleaner, the blocks of a voice). A call that waits can be cancelled. |
 | Model | A model is a Hugging Face folder with `config.json` and `model.safetensors`. Give a folder, a name from the [catalog](#models), or nothing (the default is `parakeet-redux`). |
 | Output | Plain text. An empty string means no speech. `segments` gives timed parts. |
 | Errors | Rust returns `Err(String)` with the cause and the fix. The C ABI returns NULL or -1; read `trit_last_error()`. The bindings raise `TritError` (Python, Node) or `TritException` (C#). |
-| Memory | Trit keeps a buffer pool (up to 16 MB between calls, up to 64 MB while a call runs) and scratch per thread for the next call. Call `release_memory()` when the program goes idle. With `LoadOptions::cache`, the weights are a mapped file, not private memory (see "Weight cache"). |
+| Memory | Trit keeps a buffer pool (up to 16 MB between calls, up to 128 MB while a call runs) and scratch per thread for the next call. Call `release_memory()` when the program goes idle. With `LoadOptions::cache`, the weights are a mapped file, not private memory (see "Weight cache"). |
 | Language | `en` for English apps. Without a language, multilingual Whisper detects it. A code that the model does not take fails in the CLI, the C ABI, and the bindings; in Rust, `Trit::check(&Options)` gives the same error. See [Languages](#languages). |
 
 ## Select a model
@@ -79,12 +79,12 @@ settings. Full results: [docs/engine-comparison.md](engine-comparison.md).
 
 | Model | Size | Word error rate | Time per clip | Memory | Use it for |
 |---|---:|---:|---:|---:|---|
-| `parakeet-redux` | 178 MB | 3.37 % | 30 ms | 528 MB | The default: small, fast, accurate. TDT uses it. |
-| `parakeet-tdt-0.6b-v3` | 2.5 GB | **2.38 %** | 36 ms | 961 MB | The fewest errors. 25 European languages. |
-| `moonshine-tiny` | 108 MB | 6.41 % | 16 ms | 211 MB | The smallest English model. |
-| `moonshine-base` | 246 MB | 4.79 % | 33 ms | 340 MB | Small English model, fewer errors than tiny. |
-| `whisper-tiny` | 151 MB | 8.84 % | 29 ms | 205 MB | 99 languages in a small model. |
-| `whisper-base.en` | 290 MB | 5.41 % | 61 ms | 278 MB | Whisper for English. |
+| `parakeet-redux` | 178 MB | 3.37 % | 18 ms | 529 MB | The default: small, fast, accurate. TDT uses it. |
+| `parakeet-tdt-0.6b-v3` | 2.5 GB | **2.38 %** | 22 ms | 959 MB | The fewest errors. 25 European languages. |
+| `moonshine-tiny` | 108 MB | 6.41 % | 14 ms | 233 MB | The smallest English model. |
+| `moonshine-base` | 246 MB | 4.79 % | 28 ms | 359 MB | Small English model, fewer errors than tiny. |
+| `whisper-tiny` | 151 MB | 8.84 % | 25 ms | 195 MB | 99 languages in a small model. |
+| `whisper-base.en` | 290 MB | 5.45 % | 27 ms | 291 MB | Whisper for English. |
 
 Time per clip is the median on LibriSpeech test-clean (clips of 2 to 35 s).
 Memory is the working set after all clips.
@@ -173,7 +173,7 @@ trit::release_memory();                                  // when the app goes id
 | `Trit::transcribe_with(&self, &[f32], &Options) -> String` | Text with `Options { language, task, beam, fallback, cancel }` |
 | `Cancel::new()`, `Cancel::cancel(&self)`, `Cancel::is_cancelled(&self)` | Stops a call from another thread through `Options::cancel`. Parakeet stops between encoder blocks, decoder steps, and windows. The other families stop between windows (30 s to 2 minutes of audio each). A cancelled call returns no text. A flag stays set: use a new one for each call. The C ABI has `trit_cancel(engine)` |
 | `Trit::segments(&self, &[f32], &Options) -> Vec<Segment>` | Timed parts: `start`, `end` in seconds, `text` |
-| `Trit::kind(&self) -> &str` | `parakeet_tdt`, `parakeet_ctc`, `canary`, `whisper`, or `moonshine` |
+| `Trit::kind(&self) -> &str` | The family: one of `MODEL_TYPES`, for example `parakeet_tdt` or `whisper` |
 | `Trit::check(&self, &Options) -> Result<(), String>` | Whether the model takes the language of the options: a code of the model's list (Whisper, Canary), or, for a model with no list, an ISO 639-1 code. `transcribe` does not fail for a code that fails here; it runs as if no language was given |
 | `Trit::set_dictionary(&self, &[String], BiasWeights) -> Vec<String>` | Terms to favor; returns the terms the model does not use (Parakeet: terms it cannot spell; Whisper: the first terms of a list longer than its prompt) |
 | `set_log(Option<Arc<dyn Fn(&str) + Send + Sync>>)` | Sends the engine's messages (a GPU failure and the change to the CPU) to a function. Without it they go to stderr |
@@ -242,7 +242,7 @@ trit_free(engine);
 | `trit_set_log(TritLogFn callback, void *user_data)` | Sends the engine's messages (a GPU failure and the change to the CPU) to `callback(const char *message, void *user_data)`. NULL sends them to stderr again. The callback can run on any thread, and must not call Trit |
 | `trit_last_error(void)` | The reason for the last failure on this thread |
 | `trit_free_text(char *)`, `trit_free(Trit *)`, `trit_cleaner_free(TritCleaner *)`, `trit_voice_free(TritVoice *)`, `trit_free_samples(float *, size_t count)` | Free. NULL is a no-op |
-| `trit_version(void)` | `"0.5.0"` |
+| `trit_version(void)` | The version, for example `"0.28.0"` |
 
 Rules: strings are UTF-8. `language` is an ISO 639-1 code or NULL. Free
 every returned text with `trit_free_text`, and the samples of `trit_speak`
@@ -377,7 +377,7 @@ Trit also reads single-file formats as they are published:
   holds the one file and no `config.json`. Trit runs every speech model of
   the transcribe.cpp catalog (the `handy-computer/*-gguf` repositories):
   Parakeet (TDT, RNNT, CTC, hybrid TDT-CTC, Nemotron streaming,
-  multitalker), Canary, Canary-Qwen, Cohere Transcribe, Whisper, Breeze
+  multitalker), Canary, Canary-Qwen, Cohere Transcribe 1 and 2, Whisper, Breeze
   ASR, Moonshine and Moonshine Streaming, Qwen3-ASR, Fun-ASR, SenseVoice,
   GigaAM, MedASR, Granite Speech (4.0, 4.1, 4.1 plus, 4.1 NAR, 5.0
   TurboCTC), Voxtral (Mini, Small, Mini Realtime), and MOSS Transcribe
@@ -429,6 +429,9 @@ The text of an F32 GGUF file is the same as from the model's own files; see
 | canary-qwen-2.5b-q8_0 | handy-computer/canary-qwen-2.5b-gguf | Canary-Qwen (GGUF, Q8_0) | English | 2798 |
 | cohere-transcribe-03-2026-q8_0 | handy-computer/cohere-transcribe-03-2026-gguf | Cohere Transcribe (Canary family) (GGUF, Q8_0) | 14 | 2411 |
 | cohere-transcribe-arabic-07-2026-q8_0 | handy-computer/cohere-transcribe-arabic-07-2026-gguf | Cohere Transcribe (Canary family) (GGUF, Q8_0) | en, ar | 2411 |
+| cohere-transcribe-2.0-q8_0 | handy-computer/cohere-transcribe-2.0-gguf | Cohere Transcribe 2 (GGUF, Q8_0) | 14 | 2352 |
+| cohere-transcribe-2.0-nano-q8_0 | handy-computer/cohere-transcribe-2.0-nano-gguf | Cohere Transcribe 2 (GGUF, Q8_0) | 14 | 528 |
+| phonon-2 | FermionResearch/Phonon-2 | Parakeet TDT (Fermion container, in an archive) | English | 164 |
 | fun-asr-mlt-nano-2512-q8_0 | handy-computer/Fun-ASR-MLT-Nano-2512-gguf | Fun-ASR (GGUF, Q8_0) | 31 | 891 |
 | fun-asr-nano-2512-q8_0 | handy-computer/Fun-ASR-Nano-2512-gguf | Fun-ASR (GGUF, Q8_0) | zh, en, ja | 891 |
 | gigaam-v3-ctc-q8_0 | handy-computer/gigaam-v3-ctc-gguf | GigaAM CTC (GGUF, Q8_0) | ru | 272 |
@@ -535,7 +538,7 @@ Trit looks for a model in this order:
 | Qwen3-ASR | 30 | Forces that language; without it, the model names the language it hears |
 | Canary 1B v2 | 25 European | The spoken language; English when none is given (Canary does not detect it) |
 | Moonshine | English, or the one language of a language release (`-ar`, `-ja`, `-ko`, `-uk`, `-vi`, `-zh`) | Ignored |
-| Canary (GGUF), Cohere Transcribe | The languages of the model | As Canary 1B v2 |
+| Canary (GGUF), Cohere Transcribe 1 and 2 | The languages of the model | As Canary 1B v2 |
 | Nemotron 3.5 streaming | 32 | Goes to the model's language prompt; none or an unknown code: the model finds it |
 | SenseVoice | 5 | Goes to the model's language prompt; none or an unknown code: `auto` |
 | Voxtral | 8 (Realtime 13) | Voxtral Mini and Small: goes into the request (`lang:fr`); none lets the model find it. Realtime: ignored |
@@ -683,9 +686,8 @@ file directly on later loads. Model files on disk stay untouched. `Trit` and
   paging them out. Parakeet Ultra: private memory drops from 828 MB to 21 MB;
   Parakeet Redux: 425 MB to 24 MB.
 - Speed: after the first load builds the cache, later loads verify the source
-  directory fingerprint and payload/index checksums and map named buffers directly
-  without re-reading or reconverting source tensors (on Parakeet TDT 0.6B v3,
-  warm loads drop from >1 s to under 100 ms).
+  directory fingerprint and the index checksum and map named buffers directly
+  without re-reading or reconverting source tensors.
 - Disk: the cache file matches the in-memory converted weight size (Redux
   ~293 MB, Ultra ~725 MB). When Trit writes a cache, it removes stale versions
   and stale kernel paths. It keeps this version's other precisions and one
@@ -693,7 +695,11 @@ file directly on later loads. Model files on disk stay untouched. `Trit` and
   adjacent patches can therefore use twice the disk space for that model.
   Each version reads only its own cache.
 - Integrity and safety: any source change or byte corruption invalidates the
-  fingerprint or checksum and triggers a clean rebuild. On read-only folders,
+  fingerprint or checksum and triggers a clean rebuild. A load compares every byte
+  of the cache with its checksum, and then sets the file's modification time to one
+  between 2010 and 2020 that belongs to that checksum. Later loads skip the
+  comparison while the file has that time, and a write to it or a plain copy of it
+  takes the time away. On read-only folders,
   or on network, removable, or optical disks (Windows), Trit skips the cache
   silently and loads into private memory. Keep cached model folders on a local
   disk.
@@ -736,8 +742,16 @@ and the float steps are the same.
 
 Threads:
 
-- Windows and Linux: the worker team uses the physical cores of one L3
-  cache, pinned (Whisper uses all physical cores). On Windows, the team moves
+| Worker team | Speech models on the CPU |
+|---|---|
+| All physical cores | Cohere Transcribe 2, Parakeet, Qwen3-ASR, Whisper |
+| The physical cores of one L3 cache | All others |
+
+S1-mini and the voices use all physical cores.
+
+- Windows and Linux: a team of one L3 cache is pinned to it. An all-cores team
+  is not pinned; on Windows, each of its threads has a preferred core. On
+  Windows, a pinned team moves
   to another L3 cache of the same size between runs when its own is at least
   25 points busier. A team has no more threads
   than the process has cores: Windows counts the cores inside the process
@@ -803,15 +817,21 @@ when supported through 128 frames. Longer inputs use a graph shared by
 lengths in the same 32-frame tile. Attention and convolution use the actual frame count;
 the padded rows are not part of the recording. For compatible Whisper models,
 CUDA keeps the encoder's cross-attention keys and values on the device for
-decoding and can return scored beam candidates directly. Text to speech
-runs on the CPU.
+decoding and can return scored beam candidates directly. Canary (greedy),
+Moonshine (not Moonshine Streaming), and Nemotron streaming run their encoder
+and decoder on CUDA too; a dictionary keeps the decoder of a model on the CPU.
+wav2vec 2.0 has no such path, so with CUDA it runs on the CPU, which is
+faster. Text to speech runs on the CPU.
 
 CPU Parakeet uses the all-core team for lower latency. This can increase
 total CPU time. Set `TRIT_THREADS` to limit the worker count.
 
 After editing `src/gpu/cuda/kernels.cu`, maintainers regenerate the compressed
-PTX with `python tools/cuda_ptx.py` using Clang 22.1.8. Add `--check` to
-compare the compiled PTX with the bundled copy.
+PTX, and the machine code for sm_8x and sm_12x, with
+`python tools/cuda_ptx.py --ptxas <path>` using Clang 22.1.8 and ptxas 12.9.86
+(NVIDIA's wheel `nvidia-cuda-nvcc-cu12`). Add `--check` to compare them with the
+bundled copies. A GPU or a driver that does not take the machine code gets the
+PTX, which the driver compiles at the first load.
 
 To build without GPU dependencies (for phone or CPU-only targets):
 
@@ -835,7 +855,10 @@ Set `WGPU_BACKEND=vulkan` or, on Windows, `WGPU_BACKEND=dx12` to select a wgpu b
 `trit_last_error` gives the reason, when the computer has no hardware adapter.
 A GPU error does not stop a call: Trit runs that call on the CPU and writes
 one line to stderr, or to the function of `set_log`. After 3 failures in
-sequence, all later calls of the process use the CPU.
+sequence, all later calls of the process use the CPU. When the CPU cannot read
+its weights then (the model folder is gone, or the memory is full), the call
+fails: an error in the C ABI and the bindings, a panic in Rust. The next call
+tries again.
 
 `auto` keeps a family on the CPU until a resident GPU path for it is
 qualified on the active backend. Before the resident audio encoder,
@@ -845,8 +868,33 @@ clips of 5 s (2026-11-09) ran slower than the CPU (Whisper tiny 89 ms versus
 `--device gpu` (or `Device::Gpu`) is selected on adapters with the verified
 exact-GELU pipeline (Vulkan, Metal, and DX12 after a bitwise self-test), Whisper, Voxtral, and MOSS run a single-submit resident GPU audio
 encoder, and Whisper fuses its decoder `cross_kv` projections into that same
-submission. On `wgpu`, Whisper's remaining decoder projections upload only if a token batch
-is large enough to run on the GPU, such as a long dictionary prompt.
+submission.
+
+On Vulkan and DirectX 12, these decoders run on the GPU too, with one
+submission for each token and shaders that need no extension: the beam search
+of Whisper with int8 weights (`int8` or `q8_0`), Cohere Transcribe 2, and the
+TDT and RNNT decoders of Parakeet. Other precisions of Whisper decode on the
+CPU. Where Vulkan reports an instruction for int8 dot products, the int8
+layers of the encoders of Whisper, Parakeet, and Cohere Transcribe 2 quantize
+their inputs, as the CPU does. That takes 131 to 244 MB more memory.
+
+Median time for a clip in ms, on a Ryzen 9 7950X3D and an RTX 4090, with the
+456 English clips (every fifth on the CPU for Whisper small to large),
+measured on 2026-12-24 at commit `d27f56a`. No other GPU was measured:
+
+| Model | CPU | CUDA | Vulkan | DirectX 12 |
+|---|---:|---:|---:|---:|
+| Parakeet v3 | 19.8 | 4.6 | 8.2 | 15.9 |
+| Parakeet Unified | 25.5 | 5.5 | 9.4 | 16.2 |
+| Cohere 2B | 85.5 | 17.2 | 27.0 | 46.4 |
+| Cohere nano | 24.1 | 7.3 | 12.1 | 17.6 |
+| Whisper large-v3-turbo | 244 | 19.1 | 41.6 | 71.7 |
+| Whisper medium | 269 | 39.5 | 69.8 | 113 |
+| Whisper medium.en | 270 | 38.5 | 69.3 | 110 |
+| Whisper small | 73.9 | 18.5 | 32.9 | 51.2 |
+| Whisper small.en | 73.2 | 17.7 | 32.5 | 49.2 |
+| Whisper base.en | 25.0 | 9.4 | 23.8 | 28.1 |
+| Whisper tiny | 24.6 | 6.7 | 16.3 | 22.6 |
 
 On DX12, Trit compares 64 shader outputs with CPU GELU at startup.
 When the exact-GELU pipeline is unavailable on an adapter,
@@ -894,7 +942,7 @@ and 11-thread ARM64 CPU:
 | `cohere2-nano-q8_0` | Pure Metal `Q8_0` (default) | 1466.1 ms | 194.90x | 29.0 / 67.7 ms | 4 (0.51 %) | 1519.2 MB |
 | `cohere2-nano-q8_0` | Pure Metal `Q4` (`TRIT_METAL_DECODER=q4`) | 1328.6 ms | 215.06x | 26.7 / 59.1 ms | 5 (0.64 %) | 1486.9 MB |
 | `cohere2-nano-f16` | 11-thread CPU | 5897.0 ms | 48.46x | 101.6 / 360.0 ms | 4 (0.51 %) | 1222.7 MB |
-| `cohere2-nano-f16` | Pure Metal `Q8Row` (default) | 1458.5 ms | 195.92x | 28.9 / 66.9 ms | 4 (0.51 %) | 1756.6 MB |
+| `cohere2-nano-f16` | Pure Metal `Q8Row` (the default of v0.23.0) | 1458.5 ms | 195.92x | 28.9 / 66.9 ms | 4 (0.51 %) | 1756.6 MB |
 | `cohere2-nano-q4_0` | 11-thread CPU | 2433.8 ms | 117.40x | 43.2 / 129.2 ms | 5 (0.64 %) | 534.2 MB |
 | `cohere2-nano-q4_0` | Pure Metal `Q4_0` | 1314.6 ms | 217.35x | 26.4 / 58.1 ms | 5 (0.64 %) | 1288.4 MB |
 | `cohere2-q8_0` | 11-thread CPU | 9130.6 ms | 31.29x | 154.0 / 489.4 ms | 1 (0.13 %) | 2807.6 MB |
@@ -943,16 +991,24 @@ Notes:
   skip a window under -60 dBFS RMS unless a 20 ms frame reaches -60 dBFS RMS
   and has at least four times the window's mean power. Whisper also drops
   a window that the model rates as no speech.
-- **Threads:** Parakeet uses one pinned worker per physical core of the
-  largest L3 domain where the OS provides L3 affinity. Whisper, S1-mini,
-  and the voice use the full team for the OS. Workers spin for 3 ms after
-  a step, then sleep. `TRIT_THREADS` sets the count.
+- **Threads:** [CPU kernels](#cpu-kernels) gives the worker team of each
+  model. Workers spin for 3 ms after a step, then sleep. `TRIT_THREADS` sets
+  the count.
 - **CPU:** x86-64 with AVX-512 or AVX2 (with F16C) is fast; int8 also uses
   AVX-VNNI. arm64 runs NEON, and uses `sdot` and `smmla` when the CPU has
   them. The scalar path gives the same text and is much slower. x86-64
   Windows and one Android phone (Snapdragon 8 Gen 3) have been measured.
-- **Whisper** always encodes a full 30 s window, so a short clip costs as
-  much as a long one.
+- **Whisper** reads windows of 30 s, which silence fills after a shorter
+  recording. Its models need that silence, but its positions are nearly the
+  same, so 1 of 4 runs and counts four times in the attention (1 of 3 for the
+  large models, all for tiny). A clip of 5 s takes about half the time of a
+  full window. The errors on 5,559 recordings of LibriSpeech stay level,
+  but 3 to 11 % of the texts are not those of 0.29.0: a word, a capital, or a
+  comma changes (`src/models/parts/silence.rs` has the measurements).
+- **Cores that are not equally fast:** the P-cores and E-cores of Intel, the
+  big and LITTLE cores of ARM, cores with different caches, or a core that
+  another program uses. Each token of a decoder gives a thread as much work as
+  it did in time before (`src/cpu/pace.rs`).
 
 ## Environment variables
 
@@ -967,8 +1023,16 @@ Notes:
 | `TRIT_DEVICE` | `cpu` (default), `gpu`, or `auto`. Overrides the device of a load |
 | `TRIT_GPU_BACKEND` | `cuda` or `wgpu` on non-Apple targets. Selects the backend when GPU execution is requested |
 | `TRIT_CUDA_GRAPHS` | `0` runs CUDA kernels without graph capture or replay |
+| `TRIT_CLM_MEGA` | `0` turns off the cooperative CUDA kernel of the language models, for diagnosis |
+| `TRIT_CLM_CTA_MULT` | Workgroups for each GPU core in the cooperative CUDA kernels of the language models, for tests |
+| `TRIT_METAL_NATIVE` | `0` turns native Metal off: `gpu` fails, and `auto` stays on the CPU |
+| `TRIT_METAL_GEMM` | `m3` forces the Metal 3 products |
+| `TRIT_METAL_ENCODER` | `f16` forces fp16 Conformer blocks on Metal 4 |
+| `TRIT_METAL_DECODER` | `q8` or `q4`: the weights of the Cohere Transcribe 2 decoder on Metal (default: 4-bit for float checkpoints) |
+| `TRIT_GPU_PROFILE` | `1` writes the times of the GPU passes to the engine's messages |
 | `TRIT_CACHE` | `0`/`false`/`off` disables `<model>/.trit/` weight caching; `1`/`true`/`on` enables it |
 | `WGPU_BACKEND` | Restricts GPU selection to a backend compiled into the build. Verify it with `trit doctor` |
+| `WGPU_ADAPTER_NAME` | Selects the `wgpu` adapter whose name contains this text |
 | `TRIT_ISA` | Forces another kernel path, for tests: `scalar`, `avx2`, or `avxvnni` on x86-64; `scalar`, `neon`, or `dotprod` on arm64 |
 | `TRIT_LIB` | The library path, for the Python and Node bindings |
 

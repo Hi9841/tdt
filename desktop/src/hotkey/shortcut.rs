@@ -13,7 +13,10 @@ use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HotkeyAction {
-    PressStarted(u64),
+    PressStarted {
+        asked: Instant,
+        generation: u64,
+    },
     /// A hold came up. The `Instant` is the key-up: a hold asks the take to
     /// stop when the user lets go.
     HoldReleased {
@@ -280,8 +283,12 @@ static PHYSICAL_DOWN: [AtomicBool; 256] = [const { AtomicBool::new(false) }; 256
 fn start_press() {
     let mut start_guard = PRESS_START.lock();
     if start_guard.is_none() {
-        *start_guard = Some(Instant::now());
-        send_action(HotkeyAction::PressStarted(typed_generation()));
+        let asked = Instant::now();
+        *start_guard = Some(asked);
+        send_action(HotkeyAction::PressStarted {
+            asked,
+            generation: typed_generation(),
+        });
     }
 }
 
@@ -380,6 +387,21 @@ fn vk_label(vk: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_press_carries_the_original_key_down_time() {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        register_listener(tx).expect("test shortcut listener");
+        start_press();
+        start_press();
+        let start = PRESS_START.lock().take();
+        *SENDER.lock() = None;
+        let Ok(CoordEvent::Hotkey(HotkeyAction::PressStarted { asked, .. })) = rx.try_recv() else {
+            panic!("missing key-down event");
+        };
+        assert_eq!(Some(asked), start);
+        assert!(rx.is_empty(), "key repeat must not reset the stop time");
+    }
 
     #[test]
     fn shortcut_labels_round_trip() {
