@@ -570,7 +570,7 @@ fn download_verified(
     }
     drop(file);
 
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = voice_stt_desktop::sha256_hex(hasher);
     let problem = if done != expected_size {
         Some("The download is incomplete. Try again.")
     } else if expected_sha256 != hash {
