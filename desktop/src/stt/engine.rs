@@ -269,17 +269,19 @@ impl SttEngine {
         let options = self.spec.load_options(device);
         let trit = engine_call(|| Trit::load_reporting(&self.model_dir, &options, progress))
             .map_err(|_| "The speech engine failed while loading the model.".to_string())??;
-        if device == Device::Gpu {
-            // The first read sets the GPU up, and the first one under 1.3 s
-            // sets up the CPU, where Trit runs those. Pay for both here, not
-            // in the first takes.
+        let adapter = if device == Device::Gpu {
+            // Warm both short and long reads. Metal runs the encoder even
+            // on short takes, which can use different kernels.
             for seconds in [5, 1] {
                 let quiet = vec![0.0; seconds * SAMPLE_RATE];
                 engine_call(|| trit.transcribe(&quiet))?;
             }
-        }
+            format!(", {}", trit::gpu_adapter()?)
+        } else {
+            String::new()
+        };
         crate::log::note(&format!(
-            "Speech model ready in {} ms (device {}, cache {}).",
+            "Speech model ready in {} ms (device {}{adapter}, cache {}).",
             started.elapsed().as_millis(),
             device.name(),
             if trit.loaded_from_cache() {
