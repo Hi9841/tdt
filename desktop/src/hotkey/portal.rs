@@ -10,9 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 use zbus::{
-    proxy::CacheProperties,
-    zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Str},
-    Connection, Proxy,
+    proxy::CacheProperties, zvariant::DynamicType, Connection, OwnedObjectPath, OwnedVariant,
+    Proxy, Str,
 };
 
 const DESTINATION: &str = "org.freedesktop.portal.Desktop";
@@ -22,7 +21,7 @@ const DICTATION: &str = "toggle-dictation";
 /// Default shortcut in XDG shortcuts-spec format (`Ctrl+;`, matching Windows).
 const PREFERRED_TRIGGER: &str = "CTRL+semicolon";
 
-type Options = HashMap<String, OwnedValue>;
+type Options = HashMap<String, OwnedVariant>;
 type Shortcuts = Vec<(String, Options)>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,13 +80,13 @@ async fn proxy_no_cache<P>(
     interface: &'static str,
 ) -> zbus::Result<Proxy<'static>>
 where
-    P: TryInto<zbus::zvariant::ObjectPath<'static>>,
+    P: TryInto<zbus::ObjectPath<'static>>,
     P::Error: Into<zbus::Error>,
 {
     zbus::proxy::Builder::<Proxy<'static>>::new(connection)
-        .destination(DESTINATION)?
-        .path(path)?
-        .interface(interface)?
+        .destination(DESTINATION)
+        .path(path)
+        .interface(interface)
         .cache_properties(CacheProperties::No)
         .build()
         .await
@@ -98,7 +97,7 @@ async fn run(
     requests: &Receiver<ShortcutRequest>,
     mut restore: bool,
 ) -> zbus::Result<()> {
-    let connection = zbus::connection::Builder::session()?
+    let connection = zbus::connection::Builder::session()
         .method_timeout(Duration::from_secs(5))
         .build()
         .await?;
@@ -372,7 +371,7 @@ async fn request(
     }
 }
 
-fn string_option(name: &str, value: impl Into<String>) -> (String, OwnedValue) {
+fn string_option(name: &str, value: impl Into<String>) -> (String, OwnedVariant) {
     (name.into(), Str::from(value.into()).into())
 }
 
@@ -415,7 +414,6 @@ mod tests {
             ),
         ];
         let message = zbus::Message::signal(DESKTOP_PATH, SHORTCUTS, "ShortcutsChanged")
-            .unwrap()
             .build(&(
                 OwnedObjectPath::try_from("/org/freedesktop/portal/desktop/session/tdt").unwrap(),
                 shortcuts,
