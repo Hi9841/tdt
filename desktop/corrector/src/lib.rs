@@ -12,6 +12,7 @@ mod kernel;
 mod math;
 mod model;
 mod result;
+mod team;
 mod tokenizer;
 
 pub use result::result;

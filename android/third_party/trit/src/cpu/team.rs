@@ -18,6 +18,7 @@
 //! time, and on a free domain the same take cost 1.3 times. So a team with a
 //! choice of domains moves to the quieter one between runs (`steer`).
 
+use super::pace::{Pace, Seen};
 use parking_lot::{Condvar, Mutex};
 use std::any::Any;
 use std::cell::Cell;
@@ -60,7 +61,7 @@ fn claim_word(job: u32, tasks: usize, next: usize) -> u64 {
 /// 64-byte x86 lines and 128-byte Apple Silicon lines) to prevent false
 /// sharing between task claiming, completion counting, and job dispatch.
 #[repr(align(128))]
-struct CachePadded<T>(T);
+pub(super) struct CachePadded<T>(pub(super) T);
 
 impl<T> std::ops::Deref for CachePadded<T> {
     type Target = T;
@@ -154,6 +155,8 @@ pub struct Team {
 
 thread_local! {
     static INSIDE: Cell<bool> = const { Cell::new(false) };
+    /// This thread's place in its team: 0 for a caller, then the workers.
+    static PLACE: Cell<usize> = const { Cell::new(0) };
     /// The team this thread's steps run on (see `enter`).
     static CURRENT: Cell<usize> = const { Cell::new(0) };
 }
@@ -199,6 +202,8 @@ impl Team {
                     set_priority(ABOVE_NORMAL);
                     keep_full_speed();
                     set_ideal(ideal);
+                    // A task can ask for the size of its team.
+                    CURRENT.set(slot);
                     work(&for_worker, index, domain);
                 });
             match spawned {
@@ -223,6 +228,24 @@ impl Team {
             pin_group: config.pin_group,
             load: Mutex::new(None),
             submit: Mutex::new(()),
+        }
+    }
+
+    /// The domain for the call that starts on this team, team `slot`.
+    fn choose_domain(&self, slot: usize) {
+        if slot != super::SECOND_SLOT {
+            // Two calls at once: the other domain is in use.
+            if !super::turn::beside() {
+                self.steer();
+            }
+            return;
+        }
+        let first = TEAM[super::Spread::OneCache.slot()].get();
+        let taken = first.map_or(0, |team| team.domain.load(Ordering::Relaxed));
+        if self.domain.load(Ordering::Relaxed) == taken {
+            if let Some(free) = self.domains.iter().find(|domain| **domain != taken) {
+                self.move_to(*free);
+            }
         }
     }
 
@@ -321,6 +344,13 @@ impl Team {
         }
     }
 
+    #[cfg(any(test, all(feature = "gpu", target_vendor = "apple")))]
+    fn use_threads(&self, count: usize) -> UseThreads<'_> {
+        let before = self.shared.active.load(Ordering::Relaxed);
+        self.set_active(count);
+        UseThreads { team: self, before }
+    }
+
     fn move_to(&self, domain: usize) {
         crate::prof::count(crate::prof::Stage::Moves, 1);
         self.domain.store(domain, Ordering::Relaxed);
@@ -384,7 +414,7 @@ impl Team {
         }
     }
 
-    fn persistent_run(&self, run: &(dyn Fn(&Worker<'_>) + Sync)) {
+    fn persistent_run(&self, pace: Option<&Seen>, run: &(dyn Fn(&Worker<'_>) + Sync)) {
         struct InsideGuard;
         impl Drop for InsideGuard {
             fn drop(&mut self) {
@@ -430,7 +460,17 @@ impl Team {
         }
         let _floor = FloorGuard(s);
         let state = PersistentState::new(participants);
-        let body = |rank: usize| {
+        let pace = pace.filter(|pace| pace.step(participants));
+        let taken: Vec<AtomicBool> = (0..participants).map(|_| AtomicBool::new(false)).collect();
+        let body = |claimed: usize| {
+            // A thread takes the rank of its place, so the parts of a decoder
+            // step stay on the cores whose caches hold their weights.
+            let free = |rank: &usize| !taken[*rank].swap(true, Ordering::Relaxed);
+            let place = PLACE.get() % participants;
+            let rank = (place..participants)
+                .chain(0..place)
+                .find(free)
+                .unwrap_or(claimed);
             if state.aborted.load(Ordering::Acquire) {
                 return;
             }
@@ -439,8 +479,14 @@ impl Team {
                 count: participants,
                 local_sense: Cell::new(false),
                 state: Some(&state),
+                pace,
+                since: Cell::new(None),
             };
-            if let Err(panic) = catch_unwind(AssertUnwindSafe(|| run(&worker))) {
+            let run = AssertUnwindSafe(|| {
+                run(&worker);
+                worker.stop_clock();
+            });
+            if let Err(panic) = catch_unwind(run) {
                 state.abort();
                 resume_unwind(panic);
             }
@@ -542,6 +588,10 @@ pub(crate) struct Worker<'a> {
     count: usize,
     local_sense: Cell<bool>,
     state: Option<&'a PersistentState>,
+    /// The speeds of the threads, for a step that repeats.
+    pace: Option<&'a Seen>,
+    /// The split whose part this thread works on, and since when.
+    since: Cell<Option<(usize, u64)>>,
 }
 
 impl<'a> Worker<'a> {
@@ -551,6 +601,8 @@ impl<'a> Worker<'a> {
             count: 1,
             local_sense: Cell::new(false),
             state: None,
+            pace: None,
+            since: Cell::new(None),
         }
     }
 
@@ -564,24 +616,56 @@ impl<'a> Worker<'a> {
         self.count
     }
 
-    /// Static contiguous slice `[start..end)` of `0..total` owned by this rank.
-    #[inline(always)]
+    /// The part of `0..total` that this rank does in this phase. In a session
+    /// with a [`Pace`](super::pace::Pace) the parts follow the speeds of the
+    /// threads, and can change with each step.
+    #[inline]
     pub(crate) fn range(&self, total: usize) -> std::ops::Range<usize> {
-        let start = self.rank * total / self.count;
-        let end = (self.rank + 1) * total / self.count;
-        start..end
+        self.stop_clock();
+        let (part, split) = self.part(total);
+        if let Some(split) = split {
+            self.since.set(Some((split, ticks())));
+        }
+        part
     }
 
-    /// Static contiguous slice of `0..total` aligned to `align`-element blocks.
+    /// The part of this rank, and its split when the session has a pace.
+    #[inline]
+    fn part(&self, total: usize) -> (std::ops::Range<usize>, Option<usize>) {
+        let seen = self
+            .pace
+            .and_then(|pace| Some((pace, pace.split(total, self.rank)?)));
+        match seen {
+            Some((pace, split)) => (pace.part(split, self.rank), Some(split)),
+            None => {
+                let at = |rank: usize| rank * total / self.count;
+                (at(self.rank)..at(self.rank + 1), None)
+            }
+        }
+    }
+
+    /// Ends the work on the part of the last `range`.
+    #[inline]
+    fn stop_clock(&self) {
+        if let (Some(pace), Some((split, since))) = (self.pace, self.since.take()) {
+            pace.worked(split, self.rank, ticks().wrapping_sub(since));
+        }
+    }
+
+    /// Ends a step in a session of many. For one rank, while the others wait.
+    pub(crate) fn end_step(&self) {
+        if let Some(pace) = self.pace {
+            pace.step(self.count);
+        }
+    }
+
+    /// [`range`](Self::range) in blocks of `align`, for a part that several
+    /// phases use: its time does not count for the speeds.
     #[inline(always)]
     pub(crate) fn aligned_range(&self, total: usize, align: usize) -> std::ops::Range<usize> {
         let align = align.max(1);
-        let blocks = total.div_ceil(align);
-        let start = (self.rank * blocks / self.count)
-            .saturating_mul(align)
-            .min(total);
-        let end = (((self.rank + 1) * blocks / self.count).saturating_mul(align)).min(total);
-        start..end
+        let (blocks, _) = self.part(total.div_ceil(align));
+        (blocks.start * align).min(total)..(blocks.end * align).min(total)
     }
 
     /// Signals all participants to exit cleanly at or before the next barrier.
@@ -600,6 +684,7 @@ impl<'a> Worker<'a> {
         let Some(st) = self.state else {
             return true;
         };
+        self.stop_clock();
         if st.aborted.load(Ordering::Acquire) {
             return false;
         }
@@ -665,6 +750,7 @@ fn run_tasks(s: &Shared) -> Option<Box<dyn Any + Send>> {
 #[cfg_attr(not(target_os = "android"), allow(unused_variables))]
 fn work(s: &Shared, index: usize, domain: usize) {
     INSIDE.set(true);
+    PLACE.set(index + 1);
     // A fixed start, so a worker that starts late still sees the first job.
     let mut seen = 0;
     let mut seen_collect = 0u64;
@@ -729,26 +815,27 @@ fn work(s: &Shared, index: usize, domain: usize) {
     }
 }
 
-/// The teams a process may start, one per spread of `cpu::Spread`. A
-/// process that runs Parakeet and Whisper gets both; each parks when idle.
-pub const TEAMS: usize = super::Spread::TEAMS;
+/// The teams a process may start: one per spread of `cpu::Spread`, and one
+/// for the second of two calls that run at once. A process that runs
+/// Parakeet and Whisper gets both of the first; each parks when idle.
+pub const TEAMS: usize = super::Spread::TEAMS + 1;
 static TEAM: [OnceLock<Team>; TEAMS] = [const { OnceLock::new() }; TEAMS];
-
-/// Starts team `slot` with the configuration that `config` gives. Later calls
-/// do nothing.
-pub(super) fn start(slot: usize, config: impl FnOnce() -> Config) {
-    TEAM[slot].get_or_init(|| Team::new(slot, config()));
-}
 
 thread_local! {
     static ENTER_DEPTH: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The processors this thread could use before `enter`, and whether
+    /// `switch` has pinned it since.
+    static BEFORE: Cell<(usize, bool)> = const { Cell::new((0, false)) };
 }
 
 /// Runs the calling thread's steps on team `slot`, pinned to its L3 domain,
-/// until the guard drops.
+/// until the guard drops. The first call starts the team.
 pub fn enter(slot: usize) -> Entered {
     let depth_before = ENTER_DEPTH.get();
     ENTER_DEPTH.set(depth_before + 1);
+    if depth_before == 0 {
+        BEFORE.set((thread_mask(), false));
+    }
     let previous = CURRENT.replace(slot);
     // When switching to a different team inside an outer `enter` (e.g. from an
     // AllCores encoder into a OneCache decoder), immediately park the team we
@@ -760,7 +847,7 @@ pub fn enter(slot: usize) -> Entered {
         }
     }
     let team = team();
-    team.steer();
+    team.choose_domain(slot);
     // Before `set_affinity` below: a new thread may use the cores of the
     // process's cpuset.
     #[cfg(target_os = "android")]
@@ -791,6 +878,30 @@ pub fn enter(slot: usize) -> Entered {
         affinity_cpus,
         priority: set_priority(ABOVE_NORMAL),
         ideal: set_ideal(ideal_cpu(domain, &team.core_cpus, 0, team.workers + 1)),
+    }
+}
+
+/// Puts the calling thread, which is inside `enter`, on team `slot`. The guard
+/// of `enter` restores what the thread had before.
+pub(super) fn switch(slot: usize) {
+    if CURRENT.replace(slot) == slot {
+        return;
+    }
+    let team = team();
+    team.choose_domain(slot);
+    let domain = team.domain.load(Ordering::Relaxed);
+    let (all, _) = BEFORE.get();
+    set_affinity(if domain == 0 { all } else { domain });
+    BEFORE.set((all, true));
+    set_ideal(ideal_cpu(domain, &team.core_cpus, 0, team.workers + 1));
+}
+
+/// Parks the workers of the calling thread's team until its next step: another
+/// call, which can be on the other team, runs first.
+pub(crate) fn rest() {
+    if let Some(team) = TEAM[CURRENT.get()].get() {
+        let ended = team.shared.generation.load(Ordering::Relaxed);
+        team.shared.rest.store(ended, Ordering::Relaxed);
     }
 }
 
@@ -827,6 +938,10 @@ impl Drop for Entered {
             set_affinity_cpus(&self.affinity_cpus);
         } else {
             set_affinity(self.affinity);
+        }
+        // `enter` on all cores pins nothing, so it has no mask to restore.
+        if let (0, (all, true)) = (depth, BEFORE.get()) {
+            set_affinity(all);
         }
         if let Some(throttle) = self.throttle {
             set_throttle(throttle);
@@ -1328,9 +1443,23 @@ fn set_affinity_cpus(_cpus: &[usize]) -> Vec<usize> {
     Vec::new()
 }
 
-/// Android: the processors the calling thread may run on, 0 when unknown.
-/// For a thread that did not set its own, that is the app's cpuset now.
-#[cfg(target_os = "android")]
+/// The processors the calling thread may run on, 0 when unknown. A host can
+/// have pinned it to fewer than the process has.
+#[cfg(windows)]
+fn thread_mask() -> usize {
+    use windows::Win32::System::SystemInformation::GROUP_AFFINITY;
+    use windows::Win32::System::Threading::{GetCurrentThread, GetThreadGroupAffinity};
+    let mut own = GROUP_AFFINITY::default();
+    // SAFETY: the pseudo handle names the calling thread and `own` is local.
+    match unsafe { GetThreadGroupAffinity(GetCurrentThread(), &mut own) }.as_bool() {
+        true => own.Mask,
+        false => 0,
+    }
+}
+
+/// The processors the calling thread may run on, 0 when unknown. On Android,
+/// for a thread that did not set its own, that is the app's cpuset now.
+#[cfg(not(windows))]
 pub(super) fn thread_mask() -> usize {
     process_mask()
 }
@@ -1353,23 +1482,10 @@ pub fn request_collect() {
     }
 }
 
-/// The calling thread's team; one of every core, unpinned, if `start` did
-/// not run for it.
+/// The calling thread's team, which its first use starts.
 fn team() -> &'static Team {
-    TEAM[CURRENT.get()].get_or_init(|| {
-        Team::new(
-            CURRENT.get(),
-            Config {
-                threads: std::thread::available_parallelism().map_or(4, |n| n.get()),
-                domain: 0,
-                domains: Vec::new(),
-                heterogeneous: false,
-                core_cpus: Vec::new(),
-                pin_cpus: Vec::new(),
-                pin_group: None,
-            },
-        )
-    })
+    let slot = CURRENT.get();
+    TEAM[slot].get_or_init(|| Team::new(slot, super::slot_config(slot)))
 }
 
 /// Floats per task for element-wise and row-norm passes: keeps small decoder
@@ -1416,6 +1532,25 @@ pub fn threads() -> usize {
     team().shared.active.load(Ordering::Relaxed).max(1)
 }
 
+/// Gives the steps of the current team to this many of its threads, until the guard drops.
+#[cfg(all(feature = "gpu", target_vendor = "apple"))]
+pub(crate) fn use_threads(count: usize) -> UseThreads<'static> {
+    team().use_threads(count)
+}
+
+#[cfg(any(test, all(feature = "gpu", target_vendor = "apple")))]
+pub(crate) struct UseThreads<'a> {
+    team: &'a Team,
+    before: usize,
+}
+
+#[cfg(any(test, all(feature = "gpu", target_vendor = "apple")))]
+impl Drop for UseThreads<'_> {
+    fn drop(&mut self) {
+        self.team.set_active(self.before);
+    }
+}
+
 /// Upper bound on participants in any `persistent_run` on the current team.
 pub(crate) fn max_threads() -> usize {
     team().workers + 1
@@ -1442,6 +1577,32 @@ pub fn for_each(tasks: usize, run: impl Fn(usize) + Sync) {
     team().for_each(tasks, &run);
 }
 
+/// `for_each` for a product that a decoder repeats in each step: a thread
+/// starts with the tasks it had in the last step, whose weights the L3 cache
+/// of its domain still holds, then takes what its neighbours have left.
+pub(crate) fn for_each_again(tasks: usize, run: impl Fn(usize) + Sync) {
+    const MOST: usize = 64;
+    let threads = threads();
+    // In one L3 domain every thread finds the weights as near: Moonshine tiny
+    // took 1 % more time there with its own share first.
+    let one_domain = CURRENT.get() != super::Spread::AllCores.slot();
+    if INSIDE.get() || one_domain || threads <= 1 || threads > MOST || tasks <= 1 {
+        return for_each(tasks, run);
+    }
+    let queues = [const { Queue(AtomicUsize::new(0)) }; MOST];
+    for_each(threads, |_| {
+        let place = PLACE.get();
+        for shift in 0..threads {
+            let owner = (place + shift) % threads;
+            let first = owner * tasks / threads;
+            let share = (owner + 1) * tasks / threads - first;
+            while let Some(task) = claim(&queues[owner].0, share) {
+                run(first + task);
+            }
+        }
+    });
+}
+
 /// True unless `TRIT_CPU_MEGA` is set to `0` or `false` (cached once per process).
 pub(crate) fn persistent_enabled() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
@@ -1457,12 +1618,44 @@ pub(crate) fn persistent_enabled() -> bool {
 /// instead of re-entering the team's submission mutex and atomic work queue.
 /// Nested calls inside an active job run inline with a single participant.
 pub(crate) fn persistent_run(run: impl Fn(&Worker<'_>) + Sync) {
+    persistent(None, run);
+}
+
+/// [`persistent_run`] for a step that repeats, as for each token of a decoder.
+/// `pace` keeps what the steps before it measured.
+pub(crate) fn persistent_step(pace: &Pace, run: impl Fn(&Worker<'_>) + Sync) {
+    persistent(Some(pace), run);
+}
+
+fn persistent(pace: Option<&Pace>, run: impl Fn(&Worker<'_>) + Sync) {
     if INSIDE.get() {
         let worker = Worker::single();
         run(&worker);
         return;
     }
-    team().persistent_run(&run);
+    team().persistent_run(pace.map(|pace| pace.of(CURRENT.get())), &run);
+}
+
+/// A clock for parts of a step: 10 ns to read, where `Instant` takes 25.
+#[inline(always)]
+fn ticks() -> u64 {
+    #[cfg(target_arch = "x86_64")]
+    // SAFETY: every x86-64 CPU has this instruction.
+    return unsafe { std::arch::x86_64::_rdtsc() };
+    #[cfg(target_arch = "aarch64")]
+    {
+        let ticks: u64;
+        // SAFETY: reads a counter that user code can read on every system.
+        unsafe {
+            std::arch::asm!("mrs {}, cntvct_el0", out(reg) ticks, options(nomem, nostack));
+        }
+        ticks
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        static START: OnceLock<Instant> = OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_nanos() as u64
+    }
 }
 
 /// The next piece of `total` that no participant of a `persistent_run` phase
@@ -1471,6 +1664,136 @@ pub(crate) fn persistent_run(run: impl Fn(&Worker<'_>) + Sync) {
 pub(crate) fn claim(next: &AtomicUsize, total: usize) -> Option<usize> {
     let piece = next.fetch_add(1, Ordering::Relaxed);
     (piece < total).then_some(piece)
+}
+
+/// A counter of claimed pieces on its own cache line.
+#[repr(align(64))]
+struct Queue(AtomicUsize);
+
+/// Hands out the work of the phases of one `persistent_run`. A participant
+/// starts with its own units, from a counter that no other one touches, then
+/// takes what the others have left. With one counter for all, every piece
+/// moved a cache line between the cores: the encoder of Parakeet Redux took
+/// 10 % more time on clips of 3 s, whose pieces are the shortest.
+pub(crate) struct Homes {
+    /// The queues of a phase, one for each participant, and those of the
+    /// phase after it: a participant clears its queue one phase ahead.
+    queues: [Vec<Queue>; 2],
+}
+
+impl Homes {
+    pub(crate) fn new() -> Self {
+        let queues = || {
+            (0..max_threads())
+                .map(|_| Queue(AtomicUsize::new(0)))
+                .collect()
+        };
+        Self {
+            queues: [queues(), queues()],
+        }
+    }
+
+    /// The work of phase `phase`, which every participant counts for itself.
+    /// A barrier must lie between two phases.
+    pub(crate) fn phase(&self, worker: &Worker<'_>, phase: &Cell<usize>) -> Shares<'_> {
+        let number = phase.get();
+        phase.set(number + 1);
+        let (rank, count) = (worker.rank(), worker.count());
+        self.queues[(number + 1) % 2][rank]
+            .0
+            .store(0, Ordering::Relaxed);
+        Shares {
+            queues: &self.queues[number % 2][..count],
+            rank,
+        }
+    }
+}
+
+/// One participant's view of the work of a phase.
+#[derive(Clone, Copy)]
+pub(crate) struct Shares<'a> {
+    queues: &'a [Queue],
+    rank: usize,
+}
+
+impl<'a> Shares<'a> {
+    /// Pieces for each participant: the wait at the end of a phase is at most
+    /// the last piece.
+    const EACH: usize = 8;
+
+    fn of(&self, rank: usize, units: usize) -> std::ops::Range<usize> {
+        let count = self.queues.len();
+        rank * units / count..(rank + 1) * units / count
+    }
+
+    /// The pieces of `units` columns over `frames` rows. With two or three
+    /// units for each participant, one that loses its core for a moment holds
+    /// the last unit while the others wait: 26 to 32 % of the two largest
+    /// phases of the FastConformer encoder with 32 units on 16 threads. So
+    /// the frames are cut too, at `least` rows or more: a piece reads the
+    /// weights of its unit again, so the fewer bytes they have, the shorter
+    /// it may be. All units come once before any comes again.
+    pub(crate) fn pieces(self, units: usize, frames: usize, least: usize) -> Pieces<'a> {
+        let cuts = (Self::EACH * self.queues.len()).div_ceil(units.max(1));
+        // Tiles take 6 rows.
+        self.cut(
+            units,
+            frames,
+            frames.div_ceil(cuts).next_multiple_of(6).max(least),
+        )
+    }
+
+    /// `pieces` of `step` rows. For many frames: the rows of a piece and the
+    /// weights of a participant's own units then stay in its L2 cache.
+    pub(crate) fn cut(self, units: usize, frames: usize, step: usize) -> Pieces<'a> {
+        Pieces {
+            shares: self,
+            shift: 0,
+            units,
+            frames,
+            step: step.max(1),
+        }
+    }
+
+    /// `tasks` pieces with no frames to cut.
+    pub(crate) fn tasks(self, tasks: usize) -> impl Iterator<Item = usize> + 'a {
+        self.pieces(tasks, 1, 1).map(|(task, _)| task)
+    }
+}
+
+/// The pieces that a participant gets: its own, then what others have left.
+pub(crate) struct Pieces<'a> {
+    shares: Shares<'a>,
+    shift: usize,
+    units: usize,
+    frames: usize,
+    step: usize,
+}
+
+impl Iterator for Pieces<'_> {
+    type Item = (usize, std::ops::Range<usize>);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let count = self.shares.queues.len();
+        let cuts = self.frames.div_ceil(self.step);
+        while self.shift < count {
+            let owner = (self.shares.rank + self.shift) % count;
+            let units = self.shares.of(owner, self.units);
+            let queue = &self.shares.queues[owner].0;
+            // Look first: a claim takes the cache line from its owner.
+            if queue.load(Ordering::Relaxed) < units.len() * cuts {
+                if let Some(piece) = claim(queue, units.len() * cuts) {
+                    let first = piece / units.len() * self.step;
+                    return Some((
+                        units.start + piece % units.len(),
+                        first..(first + self.step).min(self.frames),
+                    ));
+                }
+            }
+            self.shift += 1;
+        }
+        None
+    }
 }
 
 /// A buffer that parallel tasks write in disjoint ranges.
@@ -1537,6 +1860,75 @@ pub fn map<T: Send>(tasks: usize, run: impl Fn(usize) -> T + Sync) -> Vec<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cuts_and_repeated_jobs_cover_their_work_once() {
+        for (units, frames, least) in [(32, 250, 12), (32, 97, 96), (3, 5, 12), (200, 60, 12)] {
+            let hits: Vec<AtomicUsize> = (0..units * frames).map(|_| AtomicUsize::new(0)).collect();
+            let homes = Homes::new();
+            persistent_run(|w| {
+                let phase = Cell::new(0);
+                for _ in 0..5 {
+                    for (unit, rows) in homes.phase(w, &phase).pieces(units, frames, least) {
+                        for row in rows {
+                            hits[unit * frames + row].fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    assert!(w.barrier());
+                }
+            });
+            assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 5));
+        }
+        for tasks in [0, 1, 5, 16, 97] {
+            let hits: Vec<AtomicUsize> = (0..tasks).map(|_| AtomicUsize::new(0)).collect();
+            for _ in 0..50 {
+                for_each_again(tasks, |task| {
+                    hits[task].fetch_add(1, Ordering::Relaxed);
+                });
+            }
+            assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 50));
+        }
+    }
+
+    #[test]
+    fn a_task_sees_the_team_that_runs_it() {
+        use crate::{cpu, Spread};
+
+        for spread in [Spread::OneCache, Spread::AllCores] {
+            let _call = cpu::enter(spread);
+            let size = threads();
+            // One task for each thread at least, long enough for all to take one.
+            let seen = map(4 * size, |_| {
+                std::thread::sleep(Duration::from_millis(1));
+                (CURRENT.get(), threads())
+            });
+            assert!(seen.iter().all(|s| *s == (spread.slot(), size)));
+        }
+    }
+
+    #[test]
+    fn a_thread_that_changed_teams_gets_its_processors_back() {
+        use crate::{cpu, Spread};
+
+        let all = thread_mask();
+        // Any processor of the mask, to see a mask that stays.
+        let one = all.isolate_lowest_one();
+        // A host can have pinned its thread to fewer processors than the process.
+        for before in [all, all ^ one] {
+            if before == 0 {
+                continue;
+            }
+            set_affinity(before);
+            let call = cpu::enter(Spread::AllCores);
+            switch(Spread::OneCache.slot());
+            assert_eq!(CURRENT.get(), Spread::OneCache.slot());
+            set_affinity(one);
+            drop(call);
+            let after = thread_mask();
+            assert_eq!(after, before, "{after:x}, not {before:x}");
+        }
+        set_affinity(all);
+    }
 
     #[test]
     fn nested_encoder_restores_decoder_team() {
@@ -1658,6 +2050,8 @@ mod tests {
             count: 2,
             local_sense: Cell::new(false),
             state: Some(&state),
+            pace: None,
+            since: Cell::new(None),
         };
         std::thread::scope(|scope| {
             let other = scope.spawn(|| {
@@ -1684,6 +2078,49 @@ mod tests {
             }
             other.join().unwrap();
         });
+    }
+
+    /// `verification/check.py` gives the speeds and the parts, from the Lean
+    /// model whose parts are proved to have each unit once.
+    #[test]
+    fn verification_parts_match_the_model() {
+        let Some(path) = std::env::var_os("TRIT_VERIFY_PACE_EXPECTED") else {
+            return;
+        };
+        let text = std::fs::read_to_string(path).unwrap();
+        let numbers = |part: &str| -> Vec<usize> {
+            part.split_whitespace()
+                .map(|n| n.parse().unwrap())
+                .collect()
+        };
+        let mut followed = 0;
+        for line in text.lines() {
+            let parts: Vec<Vec<usize>> = line.split('|').map(numbers).collect();
+            let ([units, align, paced], [speeds, cuts]) = (&parts[0][..], &parts[1..]) else {
+                panic!("{line}")
+            };
+            let speeds: Vec<f32> = speeds.iter().map(|&b| f32::from_bits(b as u32)).collect();
+            let seen = Seen::planned(units.div_ceil(*align), &speeds, *paced == 1);
+            followed += paced;
+            // Equal parts come from a plan, or from a team that has none.
+            let paces = [Some(&seen), None];
+            for pace in &paces[..2 - paced] {
+                for rank in 0..speeds.len() {
+                    let worker = Worker {
+                        rank,
+                        count: speeds.len(),
+                        pace: *pace,
+                        ..Worker::single()
+                    };
+                    let part = cuts[rank]..cuts[rank + 1];
+                    assert_eq!(worker.aligned_range(*units, *align), part, "{line}");
+                    if *align == 1 {
+                        assert_eq!(worker.range(*units), part, "{line}");
+                    }
+                }
+            }
+        }
+        assert!(followed > 300, "{followed} splits that follow the speeds");
     }
 
     #[test]
@@ -1713,6 +2150,44 @@ mod tests {
     }
 
     #[test]
+    fn fewer_threads_until_the_guard_drops() {
+        let pool = Team::new(
+            0,
+            Config {
+                threads: 4,
+                domain: 0,
+                domains: Vec::new(),
+                heterogeneous: false,
+                core_cpus: Vec::new(),
+                pin_cpus: Vec::new(),
+                pin_group: None,
+            },
+        );
+        let used = || {
+            let seen = Mutex::new(std::collections::HashSet::new());
+            pool.for_each(64, &|_| {
+                std::thread::sleep(Duration::from_micros(500));
+                seen.lock().insert(std::thread::current().id());
+            });
+            let count = seen.lock().len();
+            count
+        };
+        assert_eq!(used(), 4);
+        // A worker that still spins after an earlier step takes one more.
+        let few = pool.use_threads(2);
+        used();
+        assert_eq!(used(), 2);
+        // The fallback of a call that a GPU did not run.
+        let all = pool.use_threads(9);
+        assert_eq!(used(), 4);
+        drop(all);
+        used();
+        assert_eq!(used(), 2);
+        drop(few);
+        assert_eq!(used(), 4);
+    }
+
+    #[test]
     fn persistent_run_single_active_allows_nested_for_each() {
         let pool = Team::new(
             0,
@@ -1728,7 +2203,7 @@ mod tests {
         );
         pool.set_active(1);
         let hits = AtomicUsize::new(0);
-        pool.persistent_run(&|w| {
+        pool.persistent_run(None, &|w| {
             assert_eq!(w.count(), 1);
             assert_eq!(w.rank(), 0);
             // Must run inline without recursively locking `pool.submit`.

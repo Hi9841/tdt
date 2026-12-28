@@ -677,14 +677,16 @@ dependencies = [
 
 [[package]]
 name = "trit"
-version = "0.27.4"
+version = "0.30.0"
 dependencies = [
+ "ash",
  "block2",
  "bytemuck",
  "libc",
  "libmimalloc-sys",
  "mimalloc",
  "miniz_oxide",
+ "naga",
  "objc2",
  "objc2-foundation",
  "objc2-metal",
@@ -697,7 +699,7 @@ dependencies = [
 
 [[package]]
 name = "trit-ffi"
-version = "0.27.4"
+version = "0.30.0"
 dependencies = [
  "mimalloc",
  "serde_json",

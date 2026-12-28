@@ -15,7 +15,7 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 The speech code has two parts:
 
-- `third_party/trit` is the Trit engine: Trit 0.27.4, an export of the `v0.27.4` tag, with no changes. It has the arm64 kernels (NEON; `sdot` where the CPU has the Armv8.2 dot product; `smmla` for the int8 layers where it has the Armv8.6 int8 matrix multiply), and its worker team follows the cores that Android gives the app.
+- `third_party/trit` is the Trit engine: Trit 0.30.0, an export of the `v0.30.0` tag, with no changes. It has the arm64 kernels (NEON; `sdot` where the CPU has the Armv8.2 dot product; `smmla` for the int8 layers where it has the Armv8.6 int8 matrix multiply), and its worker team follows the cores that Android gives the app.
 - `engine/` is a small Rust library (`tdt-speech`) on top of Trit. It is the take path of TDT desktop: the model reads a take while you talk, so the text is ready soon after you stop. The model loads when the bubble service starts and stays in memory. Trit maps the weights from a file next to the model (`.trit/`, about the size of the model again), so Android can drop those pages when memory is short.
 
 CMake builds `engine/` with cargo for each ABI and links it into `libtdt_engine.so`. To build with another Trit version, replace `third_party/trit` with an export of that version.
@@ -43,13 +43,13 @@ Release APKs contain only arm64-v8a. x86_64 emulators with Android 11 or later r
 
 TDT needs an arm64 phone with Android 10 or later. Use the signed release APK (`dist/TDT-X.Y.Z-arm64.apk`).
 
-**You can update from 0.6.13 or 0.6.14 in place.** Versions before 0.6.13 require a clean install because the signing key changed. Save anything you need before uninstalling the old app. Uninstalling removes local app data, settings, and downloaded models. Install either APK and download your model again.
+**You can update from 0.6.13, 0.6.14, or 0.6.15 in place.** Versions before 0.6.13 require a clean install because the signing key changed. Save anything you need before uninstalling the old app. Uninstalling removes local app data, settings, and downloaded models. Install either APK and download your model again.
 
 The surest way is USB:
 
 1. On the phone, open **Settings > About phone** and tap **Build number** 7 times. Then open **Settings > System > Developer options** and turn on **USB debugging**.
 2. Connect the phone to the computer with a USB cable and accept the prompt on the phone.
-3. On the computer: `adb install -r dist/TDT-0.6.15-arm64.apk`
+3. On the computer: `adb install -r dist/TDT-0.6.16-arm64.apk`
 
 Wireless debugging works the same without a cable (Android 11+): in **Developer options > Wireless debugging**, tap **Pair device with pairing code**, run `adb pair <ip>:<pairing port> <code>`, then `adb devices` (adb finds the connect port by itself after pairing) and `adb install -r`.
 

@@ -202,7 +202,7 @@ impl Family for Qwen3Asr {
             );
         }
         let bpe = if files.has("tokenizer.json") {
-            Bpe::parse(&files.read("tokenizer.json")?)?
+            Bpe::parse(files.json("tokenizer.json")?)?
         } else {
             Bpe::from_legacy(
                 &files.read("vocab.json")?,
@@ -362,9 +362,10 @@ impl AudioEncoder {
             }
             add_into(&mut x, &layer.out.forward(&att, t));
             let normed = layer.norm_ffn.apply(&x, d);
-            let mut hidden = layer.fc1.forward(&normed, t);
-            Gelu::Exact.apply(&mut hidden, c.ffn);
-            add_into(&mut x, &layer.fc2.forward(&hidden, t));
+            let ffn = layer
+                .fc1
+                .forward_gelu_pair(&layer.fc2, &normed, t, Gelu::Exact);
+            add_into(&mut x, &ffn);
         }
         let normed = self.norm.apply(&x, d);
         let mut hidden = self.proj1.forward(&normed, t);

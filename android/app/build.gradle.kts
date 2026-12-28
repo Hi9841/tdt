@@ -22,8 +22,8 @@ android {
         applicationId = "io.github.hi9841.tdt"
         minSdk = 29
         targetSdk = 37
-        versionCode = 27
-        versionName = "0.6.15"
+        versionCode = 28
+        versionName = "0.6.16"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         externalNativeBuild {

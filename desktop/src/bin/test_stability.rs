@@ -578,7 +578,6 @@ fn run_once(
         &rx,
         TakeOptions {
             use_dictionary: true,
-            show_words: None,
         },
     )
 }

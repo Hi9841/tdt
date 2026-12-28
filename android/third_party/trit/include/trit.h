@@ -10,9 +10,10 @@
  *   reason and the fix, for the calling thread.
  * - Text that a function returns is yours: free it with trit_free_text().
  *   Samples from trit_speak() are yours: free them with trit_free_samples().
- * - One engine is safe to use from several threads; calls share one worker
- *   team, so they do not finish sooner in parallel. Do not free an engine,
- *   a cleaner, or a voice while another thread is in a call on it.
+ * - One engine is safe to use from several threads. The CPU calls of a
+ *   process start in the order they came: one at a time, or two at a time on
+ *   a CPU with two L3 domains. Do not free an engine, a cleaner, or a voice
+ *   while another thread is in a call on it.
  * - The library keeps worker threads for the life of the process. Do not
  *   unload it (FreeLibrary, dlclose).
  * - A language code that the model does not take fails; it is not ignored.

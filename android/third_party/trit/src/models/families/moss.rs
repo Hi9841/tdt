@@ -54,7 +54,7 @@ impl Moss {
         let mut frames = Vec::new();
         for chunk in samples.chunks(CHUNK_SAMPLES) {
             let tokens = (chunk.len() - 1) / stride + 1;
-            let encoded = self.encoder.encode(&self.mel.compute(chunk));
+            let encoded = self.encoder.encode(&self.mel.compute(chunk)).values;
             let keep = (tokens * self.merge).min(encoded.len() / d);
             frames.extend_from_slice(&encoded[..keep * d]);
         }
@@ -137,7 +137,7 @@ impl Family for Moss {
             fc2: linear(&t, "adaptor.fc2", width, width)?,
             norm: Norm::load(&t, "adaptor.norm_out", width)?.with_eps(ADAPTOR_EPS),
             decoder,
-            bpe: Bpe::parse(&files.read("tokenizer.json")?)?,
+            bpe: Bpe::parse(files.json("tokenizer.json")?)?,
             audio_token: json.num("audio_token_id")?,
             tokens_per_second: json.float("audio_tokens_per_second").unwrap_or(12.5) as f32,
             marker_seconds: json.num("time_marker_every_seconds").unwrap_or(0),

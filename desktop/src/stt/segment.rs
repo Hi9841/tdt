@@ -31,14 +31,13 @@ const MIN_MATCHED_WORDS: usize = 8;
 
 /// 10 ms.
 const FRAME_SAMPLES: usize = SAMPLE_RATE / 100;
-/// Users stop talking before they release the key: the median take ends in
-/// 375 ms of quiet. After this much quiet the model reads the take, so the
-/// text is ready when the key comes up.
-const READ_AFTER_QUIET_FRAMES: usize = 20;
-/// Models that append their own digital quiet (`ModelSpec::end_quiet_samples`)
-/// do not need 200 ms of captured silence to finish the last word, so the
-/// pre-release read can start after 100 ms of quiet.
-const READ_AFTER_QUIET_PADDED_FRAMES: usize = 10;
+/// Start the final read at the first quiet frame. Until the pause is
+/// established, even one active frame invalidates this speculative result.
+const READ_AFTER_QUIET_FRAMES: usize = 1;
+/// Only filter key clicks after the original 200 ms pause (100 ms for
+/// models that supply their own trailing silence).
+const CLICK_GUARD_FRAMES: usize = 20;
+const PADDED_CLICK_GUARD_FRAMES: usize = 10;
 /// A frame this far over the room noise is speech. A soft word ending counts
 /// as speech: a word after the read must not be lost.
 const SPEECH_OVER_NOISE_DB: f32 = 8.0;
@@ -60,8 +59,10 @@ pub struct EndOfSpeech {
     opening: f32,
     /// The frame after the last speech.
     speech_end: usize,
-    /// Frames of quiet required before starting a quiet read.
-    quiet_frames: usize,
+    /// Frames of quiet required before filtering key clicks.
+    click_guard_frames: usize,
+    /// Speech in an incomplete frame at release must also invalidate an early read.
+    active_tail: bool,
     /// Consecutive active frames seen while already in quiet.
     resume_run: usize,
 }
@@ -74,21 +75,22 @@ impl Default for EndOfSpeech {
 
 impl EndOfSpeech {
     pub fn new() -> Self {
-        Self::with_quiet_frames(READ_AFTER_QUIET_FRAMES)
+        Self::with_click_guard(CLICK_GUARD_FRAMES)
     }
 
     /// For models that append digital quiet after the captured audio.
     pub fn for_padded_end() -> Self {
-        Self::with_quiet_frames(READ_AFTER_QUIET_PADDED_FRAMES)
+        Self::with_click_guard(PADDED_CLICK_GUARD_FRAMES)
     }
 
-    fn with_quiet_frames(quiet_frames: usize) -> Self {
+    fn with_click_guard(click_guard_frames: usize) -> Self {
         Self {
             levels: Vec::new(),
             sorted: Vec::new(),
             opening: 0.0,
             speech_end: 0,
-            quiet_frames,
+            click_guard_frames,
+            active_tail: false,
             resume_run: 0,
         }
     }
@@ -98,7 +100,7 @@ impl EndOfSpeech {
     /// not depend on where the capture cut the take into chunks.
     pub fn update(&mut self, samples: &[f32]) {
         let first = self.levels.len();
-        let (frames, _) = samples[first * FRAME_SAMPLES..].as_chunks::<FRAME_SAMPLES>();
+        let (frames, tail) = samples[first * FRAME_SAMPLES..].as_chunks::<FRAME_SAMPLES>();
         for frame in frames {
             let level = frame_db(frame);
             let place = self
@@ -123,7 +125,8 @@ impl EndOfSpeech {
             }
             let active = level >= threshold;
             let in_quiet = self.speech_end > 0
-                && (self.levels.len() - 1).saturating_sub(self.speech_end) >= self.quiet_frames;
+                && (self.levels.len() - 1).saturating_sub(self.speech_end)
+                    >= self.click_guard_frames;
             if in_quiet {
                 if active {
                     self.resume_run += 1;
@@ -139,6 +142,10 @@ impl EndOfSpeech {
                 self.resume_run = 0;
             }
         }
+        self.active_tail = self.speech_end > 0
+            && self.levels.len() - self.speech_end < self.click_guard_frames
+            && !tail.is_empty()
+            && frame_db(tail) >= self.room_noise() + SPEECH_OVER_NOISE_DB;
     }
 
     /// The lower of the 15th percentile of the take and the first 80 ms,
@@ -149,24 +156,11 @@ impl EndOfSpeech {
         quietest.min(self.opening)
     }
 
-    /// The user said something. Before that, the take is room noise. This
-    /// does not wait for `MIN_FRAMES`: it is only for the words on the pill.
-    pub fn started(&self) -> bool {
-        let over_opening = |level: &&f32| **level >= self.opening + SPEECH_OVER_NOISE_DB;
-        self.speech_end > 0
-            || self
-                .levels
-                .iter()
-                .skip(OPENING_FRAMES)
-                .filter(over_opening)
-                .count()
-                >= RESUME_SPEECH_FRAMES
-    }
-
     /// The frame where the last speech ended, once enough quiet follows it.
     pub fn quiet_after(&self) -> Option<usize> {
         let quiet = self.levels.len() - self.speech_end;
-        (self.speech_end > 0 && quiet >= self.quiet_frames).then_some(self.speech_end)
+        (!self.active_tail && self.speech_end > 0 && quiet >= READ_AFTER_QUIET_FRAMES)
+            .then_some(self.speech_end)
     }
 
     /// The samples of the take that the read in the quiet gets for the
@@ -175,7 +169,7 @@ impl EndOfSpeech {
     /// of all the audio so far has a length that follows the chunks of the
     /// capture, and 10 ms more audio can change the text.
     pub fn read_samples(&self, end: usize) -> usize {
-        (end + self.quiet_frames) * FRAME_SAMPLES
+        (end + READ_AFTER_QUIET_FRAMES) * FRAME_SAMPLES
     }
 }
 
@@ -280,6 +274,36 @@ mod tests {
 
     fn frames_at(level: f32, count: usize) -> Vec<f32> {
         vec![level; count * FRAME_SAMPLES]
+    }
+
+    #[test]
+    fn fast_stop_can_use_the_first_quiet_frame_but_never_skip_a_new_word() {
+        for mut speech in [EndOfSpeech::new(), EndOfSpeech::for_padded_end()] {
+            let mut samples = frames_at(0.002, 10);
+            samples.extend(frames_at(0.05, 70));
+            speech.update(&samples);
+            assert_eq!(speech.quiet_after(), None);
+
+            samples.extend(frames_at(0.002, 1));
+            speech.update(&samples);
+            assert_eq!(speech.quiet_after(), Some(80));
+            let end = speech.read_samples(80);
+            assert_eq!(end, samples.len());
+
+            samples.extend(frames_at(0.002, 3));
+            speech.update(&samples);
+            assert_eq!(speech.read_samples(speech.quiet_after().unwrap()), end);
+            samples.extend(vec![0.05; FRAME_SAMPLES / 2]);
+            speech.update(&samples);
+            assert_eq!(speech.quiet_after(), None, "partial final frame has speech");
+            samples.extend(vec![0.05; FRAME_SAMPLES / 2]);
+            speech.update(&samples);
+            assert_eq!(
+                speech.quiet_after(),
+                None,
+                "even 10 ms of new speech invalidates an early read"
+            );
+        }
     }
 
     #[test]
