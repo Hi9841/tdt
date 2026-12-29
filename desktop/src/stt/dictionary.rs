@@ -1,6 +1,6 @@
 //! Words and names the engine should spell the user's way: the terms in
-//! `%LOCALAPPDATA%\TDT\dictionary.txt`, which the user edits. TDT ships no
-//! terms of its own. The file is read again whenever it changes.
+//! `%LOCALAPPDATA%\TDT\dictionary.txt`, which the user edits. Bundled developer spellings only run after
+//! the engine returns text. The file is read again whenever it changes.
 
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -47,6 +47,7 @@ pub fn parse(text: &str) -> Vec<String> {
 #[derive(Default)]
 pub struct Watch {
     seen: Option<Option<SystemTime>>,
+    spelling: Option<super::spelling::Node>,
 }
 
 impl Watch {
@@ -85,13 +86,35 @@ impl Watch {
                 return None;
             }
         };
-        Some(parse(&text))
+        let mut terms = parse(&text);
+        self.spelling = Some(super::spelling::Node::build(&terms));
+        terms.retain(|term| !term.contains("=>"));
+        Some(terms)
+    }
+
+    pub fn format(&self, text: String) -> String {
+        match &self.spelling {
+            Some(spelling) => spelling.format(text),
+            None => text,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bundled_spellings_and_aliases_stay_out_of_acoustic_search() {
+        let path = std::env::temp_dir().join(format!("tdt-alias-{}.txt", std::process::id()));
+        std::fs::write(&path, "GitHUB\nsee plus => C++").unwrap();
+        let mut watch = Watch::default();
+        assert_eq!(watch.changed_terms(Some(&path)).unwrap(), ["GitHUB"]);
+        assert_eq!(watch.format("git hub see plus".into()), "GitHUB C++");
+        std::fs::remove_file(&path).unwrap();
+        assert!(watch.changed_terms(Some(&path)).unwrap().is_empty());
+        assert_eq!(watch.format("git hub see plus".into()), "GitHub see plus");
+    }
 
     #[test]
     fn disabling_and_reenabling_restores_unchanged_terms() {

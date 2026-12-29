@@ -8,7 +8,7 @@
 //! `--gap` waits this long before each clip. Real takes come after idle time:
 //! the memory goes back to the system after 5 s, and the cores sleep.
 //! `--native` runs TDT's Rust engine on each whole clip instead of the app path.
-//! `--model ID` selects a catalog entry for either path. Native defaults to Redux.
+//! `--model ID` selects a catalog entry for either path. Native defaults to the app model.
 //! `--device cpu|gpu` selects the same backend as Settings.
 //! `--no-dictionary` disables saved terms for the app path.
 //! `--whole` keeps the quiet after the last word. Noise-only and quiet-speech
@@ -51,6 +51,7 @@ struct Options {
     dir: PathBuf,
     realtime: bool,
     native: bool,
+    audit_dictionary: bool,
     whole: bool,
     repeat: usize,
     gap: Duration,
@@ -70,6 +71,7 @@ fn parse_options() -> Options {
         ),
         realtime: false,
         native: false,
+        audit_dictionary: false,
         whole: false,
         repeat: 1,
         gap: Duration::ZERO,
@@ -92,6 +94,11 @@ fn parse_options() -> Options {
             "--dir" => options.dir = args.next().map(PathBuf::from).unwrap_or(options.dir),
             "--realtime" => options.realtime = true,
             "--native" => options.native = true,
+            "--audit-dictionary" => {
+                options.native = true;
+                options.whole = true;
+                options.audit_dictionary = true;
+            }
             "--no-dictionary" => options.use_dictionary = false,
             "--whole" => options.whole = true,
             "--gap" => {
@@ -347,7 +354,7 @@ fn score(reference: &str, text: &str) -> (usize, usize, usize) {
 fn bench_native(clips: &[Clip], options: &Options) {
     let spec = options
         .model
-        .unwrap_or(&voice_stt_desktop::stt::models::REDUX_BENCHMARK);
+        .unwrap_or(voice_stt_desktop::stt::models::DEFAULT);
     let Some(model_dir) = find_dir(spec, None) else {
         if options.model.is_some() {
             eprintln!("Model {} is missing.", spec.id);
@@ -370,6 +377,37 @@ fn bench_native(clips: &[Clip], options: &Options) {
         started.elapsed().as_millis()
     );
     println!("Folder: {}", model_dir.display());
+    if options.audit_dictionary {
+        // One decode per clip. Use a missing file so the audit never reads personal terms.
+        let mut dictionary = voice_stt_desktop::stt::dictionary::Watch::default();
+        let path = options.dir.join(".audit-empty-dictionary");
+        assert!(!path.exists());
+        assert!(dictionary.changed_terms(Some(&path)).unwrap().is_empty());
+        if engine.uses_gpu() {
+            println!("Speech backend: {}", trit::gpu_path());
+        } else {
+            println!("Speech backend: CPU");
+        }
+        for clip in clips {
+            let start = Instant::now();
+            let raw = engine.transcribe_with(&clip.samples, &trit::Options::language("en"));
+            let decode = start.elapsed();
+            let input = raw.clone();
+            let start = Instant::now();
+            assert!(dictionary.changed_terms(Some(&path)).is_none());
+            let refresh = start.elapsed();
+            let start = Instant::now();
+            let formatted = dictionary.format(input);
+            let format = start.elapsed();
+            let row = serde_json::json!({
+                "clip": clip.name, "seconds": clip.duration_secs,
+                "decode_ns": decode.as_nanos(), "refresh_ns": refresh.as_nanos(),
+                "format_ns": format.as_nanos(), "raw": raw, "formatted": formatted,
+            });
+            println!("AUDIT {row}");
+        }
+        return;
+    }
     // TDT_DICTIONARY: one term per line. TDT_BIAS: "start,cont,margin[,min_start,min_prefix]"
     // (Canary, Moonshine).
     if let Some(path) = std::env::var_os("TDT_DICTIONARY").filter(|_| options.use_dictionary) {

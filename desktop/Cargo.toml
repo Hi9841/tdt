@@ -41,7 +41,7 @@ cpal = "0.15"
 arboard = "3.4"
 crossbeam-channel = "0.5"
 parking_lot = "0.13"
-trit = { git = "https://github.com/Hi9841/trit", tag = "v0.30.5" }
+trit = { git = "https://github.com/Hi9841/trit", rev = "04e151d59e2ad8b38fc5b6ce2d59ffc4a50def96" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 directories = "5.0"

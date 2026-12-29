@@ -380,6 +380,11 @@ impl SttEngine {
             took,
             whole_again,
         } = read;
+        let text = if options.use_dictionary {
+            self.dictionary.lock().format(text)
+        } else {
+            text
+        };
         let transcribed = Instant::now();
         let seconds = |samples: usize| samples as f32 / SAMPLE_RATE as f32;
         Ok(LiveTranscript {

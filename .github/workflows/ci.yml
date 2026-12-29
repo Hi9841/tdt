@@ -31,12 +31,12 @@ jobs:
         with:
           # The fork keeps intermediate files here, not in ./target.
           cache-directories: ~/.cargo/targets
-      - name: No word lists
+      - name: Only the post-decode speller may bundle terms
         shell: bash
         # TDT decodes with the model alone; Trit (Hi9841/trit) guards its own code.
         run: |
-          if git grep -n 'include_str!' -- desktop/src \
-            || git ls-files -- desktop/src desktop/assets | grep -E '\.(txt|json|csv|tsv)$'; then
+          if git grep -n 'include_str!' -- desktop/src ':!desktop/src/stt/spelling.rs' \
+            || git ls-files -- desktop/src desktop/assets ':!desktop/assets/dictionary/developer-terms.txt' ':!desktop/assets/dictionary/aliases.txt' | grep -E '\.(txt|json|csv|tsv)$'; then
             echo "error: a word list ships in the app; TDT decodes with the model alone"
             exit 1
           fi
