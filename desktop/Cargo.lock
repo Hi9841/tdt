@@ -4126,7 +4126,7 @@ dependencies = [
 [[package]]
 name = "trit"
 version = "0.30.5"
-source = "git+https://github.com/Hi9841/trit?rev=04e151d59e2ad8b38fc5b6ce2d59ffc4a50def96#04e151d59e2ad8b38fc5b6ce2d59ffc4a50def96"
+source = "git+https://github.com/Hi9841/trit?rev=6a47c036184a6ddab4931beaabe9a349bca256c6#6a47c036184a6ddab4931beaabe9a349bca256c6"
 dependencies = [
  "ash",
  "block2 0.6.2",
