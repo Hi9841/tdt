@@ -6,6 +6,7 @@ pub mod fillers;
 pub mod models;
 pub mod runtime;
 pub mod segment;
+mod spelling;
 pub mod take;
 pub mod takes;
 

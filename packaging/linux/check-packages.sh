@@ -26,12 +26,18 @@ docker run --rm -e "version=$version" -v "$dist:/packages:ro" fedora:44 bash -ec
 
 docker run --rm -e "version=$version" -e "archive=$archive" -e "digest=$digest" \
   -v "$dist:/packages" -v "$root/packaging/linux/PKGBUILD:/PKGBUILD:ro" archlinux:base-devel bash -ec '
-  pacman -Syu --noconfirm --needed alsa-lib fontconfig freetype2 libxcb libxkbcommon libxkbcommon-x11 wayland vulkan-icd-loader xdg-utils
   useradd -m builder
   cp /PKGBUILD "/packages/$archive" /home/builder/
   chown builder:builder /home/builder/{PKGBUILD,"$archive"}
   cd /home/builder
-  runuser -u builder -- env TDT_PACKAGE_VERSION="$version" TDT_ARCHIVE_SHA256="$digest" makepkg --noconfirm
+  export TDT_PACKAGE_VERSION="$version" TDT_ARCHIVE_SHA256="$digest"
+  # Use the runtime dependencies declared by the package, including those
+  # that the base-devel image no longer installs by default.
+  runuser -u builder -- makepkg --printsrcinfo > /tmp/tdt.srcinfo
+  mapfile -t deps < <(sed -n "s/^[[:space:]]*depends = //p" /tmp/tdt.srcinfo)
+  test "${#deps[@]}" -gt 0
+  pacman -Syu --noconfirm --needed "${deps[@]}"
+  runuser -u builder -- makepkg --noconfirm
   package="tdt-$version-1-x86_64.pkg.tar.zst"
   pacman -U --noconfirm "$package"
   test "$(tdt --version)" = "TDT $version"

@@ -72,27 +72,9 @@ impl DownloadProgress {
     }
 }
 
-pub const DEFAULT_MODEL_ID: &str = "parakeet-tdt-0.6b-v3";
+pub const DEFAULT_MODEL_ID: &str = "cohere-transcribe-2.0-nano";
+const V3_ID: &str = "parakeet-tdt-0.6b-v3";
 const COHERE_ID: &str = "cohere-transcribe-2-q8";
-
-const REDUX_FILES: &[ModelFile] = &[
-    ModelFile {
-        name: "config.json",
-        sha256: "503C653B2E3BB788ADBCB04F5ABDEE532D958686564081BAEED133FF10143F6E",
-    },
-    ModelFile {
-        name: "model.safetensors",
-        sha256: "78EC25733EE0D0C1586D1346FC86DB9D0C2E436E3A8AB1D32A82D1BB8F848D21",
-    },
-    ModelFile {
-        name: "ternary.json",
-        sha256: "1221C6D3CE901FFE09C089DA758A8DB8B76189F80CFF41C5AFC244FC61E2051D",
-    },
-    ModelFile {
-        name: "tokenizer.json",
-        sha256: "BD321B096832A3F270BD3B2A88823957920F1A5C5ADA71114A26EA729D0CBE91",
-    },
-];
 
 /// NVIDIA Parakeet Unified English 0.6B (RNNT) in ggml's Q8_0, the file
 /// that Hex ships (handy-computer, pinned below). Trit reads the GGUF file
@@ -106,24 +88,6 @@ const UNIFIED_FILES: &[ModelFile] = &[ModelFile {
     name: "parakeet-unified-en-0.6b-Q8_0.gguf",
     sha256: "4B50B6DD862BF6E346929AAF4F5EAACEC003BFA3F56462D6C874B41EF2F38795",
 }];
-
-/// Historical baseline for the Trit accuracy ratchet.
-#[doc(hidden)]
-pub const REDUX_BENCHMARK: ModelSpec = ModelSpec {
-    id: "parakeet-redux",
-    label: "Parakeet Redux",
-    size_label: "178 MB",
-    size_bytes: 179_005_408,
-    hf_repo: "moondream/parakeet-redux",
-    // The commit of `main` on 2026-11-09. With "main", a new commit in the
-    // repository fails the checksums of each TDT that is installed.
-    revision: "2bf128600aac4b16946f7ed8372e56117fe5e23b",
-    dir_name: "parakeet-redux",
-    files: REDUX_FILES,
-    precision: trit::Precision::Auto,
-    // The quiet cost Redux words: other 173 to 183 errors.
-    end_quiet_samples: 0,
-};
 
 const COHERE_FILES: &[ModelFile] = &[ModelFile {
     name: "cohere-transcribe-2.0-Q8_0.gguf",
@@ -147,15 +111,61 @@ const V3_FILES: &[ModelFile] = &[
     },
 ];
 
+const NANO_FILES: &[ModelFile] = &[ModelFile {
+    name: "cohere-transcribe-2.0-nano-Q8_0.gguf",
+    sha256: "2AFB16BCE03E75F2C25AEFC3DBC0EABA8734A98A6DDB3BBA50147D6B6FCBCD89",
+}];
+
 pub const CATALOG: &[ModelSpec] = &[
     ModelSpec {
         id: DEFAULT_MODEL_ID,
+        label: "Cohere Nano",
+        size_label: "503 MB",
+        size_bytes: 527_797_280,
+        hf_repo: "handy-computer/cohere-transcribe-2.0-nano-gguf",
+        revision: "e964315c3683c5c767418452ccce0819f455ac11",
+        dir_name: "cohere-transcribe-2.0-nano-q8_0",
+        files: NANO_FILES,
+        precision: trit::Precision::Auto,
+        end_quiet_samples: 0,
+    },
+    ModelSpec {
+        id: "whisper-large-v3-turbo",
+        label: "Whisper large-v3-turbo",
+        size_label: "1.5 GB",
+        size_bytes: 1_620_540_229,
+        hf_repo: "openai/whisper-large-v3-turbo",
+        revision: "41f01f3fe87f28c78e2fbf8b568835947dd65ed9",
+        dir_name: "whisper-large-v3-turbo",
+        files: &[
+            ModelFile {
+                name: "config.json",
+                sha256: "C5B526B3E3CD64CD8940DABB45E8BA726629E22D8ED389C29B552F9140DAF04A",
+            },
+            ModelFile {
+                name: "generation_config.json",
+                sha256: "CCE11BFE3AAA6AE9E072EA2637CAAEC8795E68D9B67E655A5AF16EE509681A4C",
+            },
+            ModelFile {
+                name: "tokenizer.json",
+                sha256: "297B13372AC43916285644FB9687ADD3CC62EE2A1ADB60DA3DC25CC94C1871FD",
+            },
+            ModelFile {
+                name: "model.safetensors",
+                sha256: "542566A422AE4F3FD23F1BA11ADD198FCA01BBF82E66E6A2857B3F608B1EB9D1",
+            },
+        ],
+        precision: trit::Precision::Auto,
+        end_quiet_samples: 0,
+    },
+    ModelSpec {
+        id: V3_ID,
         label: "Parakeet TDT v3 INT8",
         size_label: "2.51 GB",
         size_bytes: 2_509_472_233,
         hf_repo: "nvidia/parakeet-tdt-0.6b-v3",
         revision: "541d1f99c6b0c3cd0b11a95167540bb8edefd82b",
-        dir_name: DEFAULT_MODEL_ID,
+        dir_name: V3_ID,
         files: V3_FILES,
         precision: trit::Precision::Auto,
         end_quiet_samples: 0,
@@ -212,7 +222,7 @@ pub const CATALOG: &[ModelSpec] = &[
 pub fn picker_models() -> impl Iterator<Item = &'static ModelSpec> {
     CATALOG
         .iter()
-        .filter(|model| matches!(model.id, DEFAULT_MODEL_ID | UNIFIED_ID))
+        .filter(|model| model.id != "parakeet-tdt-0.6b-v3-q8_0")
 }
 
 /// Ids of models TDT no longer offers, and the model that replaces each.
@@ -597,7 +607,13 @@ mod tests {
     fn picker_limits_choices_without_breaking_saved_ids() {
         assert_eq!(
             picker_models().map(|spec| spec.id).collect::<Vec<_>>(),
-            [DEFAULT_MODEL_ID, UNIFIED_ID]
+            [
+                DEFAULT_MODEL_ID,
+                "whisper-large-v3-turbo",
+                V3_ID,
+                UNIFIED_ID,
+                COHERE_ID
+            ]
         );
         assert_eq!(DEFAULT.id, DEFAULT_MODEL_ID);
         assert_eq!(resolve("unknown").id, DEFAULT_MODEL_ID);

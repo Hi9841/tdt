@@ -2167,10 +2167,12 @@ fn render_model_section(s: &PanelState) -> El {
         let active = s.active_model.as_deref() == Some(id);
         let installed = s.installed_models.iter().any(|known| known == id);
         let key = format!("model_row:{id}");
-        let description = if id == models::UNIFIED_ID {
-            "Most accurate"
-        } else {
-            "Fastest"
+        let description = match id {
+            models::DEFAULT_MODEL_ID => "Compact",
+            models::UNIFIED_ID => "English",
+            "cohere-transcribe-2-q8" => "2B",
+            "whisper-large-v3-turbo" => "Turbo",
+            _ => "TDT",
         };
         let caption = format!("{description} · {}", spec.size_label);
         let model_row = if active {
@@ -3101,7 +3103,9 @@ mod tests {
         assert!(rt.find("model_row:parakeet-tdt-0.6b-v3").is_some());
         assert!(rt.find("model_row:parakeet-unified-en").is_some());
         assert!(rt.find("model_row:parakeet-tdt-0.6b-v3-q8_0").is_none());
-        assert!(rt.find("model_row:cohere-transcribe-2-q8").is_none());
+        for spec in super::models::picker_models() {
+            assert!(rt.find(&format!("model_row:{}", spec.id)).is_some());
+        }
         let selected = rt.state.selected_model.clone();
         rt.click("use_gpu_row");
         assert_eq!(rt.state.selected_model, selected);
@@ -3117,7 +3121,7 @@ mod tests {
         panel.selected_use_gpu = true;
         let mut rt = panel_runtime(panel);
         rt.frame(0.0);
-        assert!(rt.find("active_model:parakeet-tdt-0.6b-v3").is_some());
+        assert!(rt.find("active_model:cohere-transcribe-2.0-nano").is_some());
         assert!(rt.find("download_model:parakeet-unified-en").is_some());
         assert!(rt.find("active_model:parakeet-unified-en").is_none());
         rt.update(|s, _| s.installed_models.push(super::models::UNIFIED_ID.into()));
@@ -3133,7 +3137,7 @@ mod tests {
         );
         rt.frame(0.3);
         assert!(rt.find("active_model:parakeet-unified-en").is_some());
-        assert!(rt.find("active_model:parakeet-tdt-0.6b-v3").is_none());
+        assert!(rt.find("active_model:cohere-transcribe-2.0-nano").is_none());
         assert!(rt.state.active_use_gpu);
     }
 

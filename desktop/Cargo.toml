@@ -41,7 +41,7 @@ cpal = "0.15"
 arboard = "3.4"
 crossbeam-channel = "0.5"
 parking_lot = "0.13"
-trit = { git = "https://github.com/Hi9841/trit", tag = "v0.30.5" }
+trit = { git = "https://github.com/Hi9841/trit", rev = "7bf9df87d5622e3b94c6b0534ddbaef1aebb868b" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 directories = "5.0"
@@ -60,6 +60,7 @@ windows = { version = "0.58", features = [
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_System_LibraryLoader",
+    "Win32_Storage_FileSystem",
     "Win32_System_Threading",
     "Win32_System_SystemInformation",
     "Win32_Media_Audio",

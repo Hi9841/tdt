@@ -4,6 +4,23 @@ These files measure the word error rate (WER) and the speed of TDT's speech
 engines. The results are in the main [README](../../README.md#benchmarks), and
 the raw output is in [results-2026-10-20.txt](results-2026-10-20.txt).
 
+## Developer dictionary
+
+From the repository root, after preparing the clips below and downloading
+the five picker models, run these commands on Windows.
+
+```powershell
+forge build --llvm --release --locked --manifest-path desktop/Cargo.toml --bin bench-asr
+uv run desktop/bench/dictionary_audit.py desktop/target/release/bench-asr.exe desktop/target/cpu.csv --backend CPU
+uv run desktop/bench/dictionary_audit.py desktop/target/release/bench-asr.exe desktop/target/cuda.csv --backend CUDA
+```
+
+Keep LLVM enabled for CPU kernels. The audit scores the same whole-clip
+decode before and after spelling. It fails for missing clips, the wrong
+backend, any increase in errors per clip or more than 0.2% throughput loss
+per set. RTFx divides total audio seconds by elapsed seconds. The developer
+sentences informed the spelling rules, so also check both LibriSpeech sets.
+
 ## Test sets
 
 | Set | Clips | Source |

@@ -28,7 +28,7 @@
 - **Private.** TDT records and transcribes on your computer. It uses the
   network only to download a model and to look for updates.
 - **Offline models.** [Trit](https://github.com/Hi9841/trit), TDT's Rust
-  speech engine, runs Parakeet TDT v3 INT8 and Parakeet Unified English
+  speech engine, runs Cohere Transcribe 2.0 Nano and 2B, Parakeet TDT v3 and Unified English, and Whisper large-v3-turbo
   on your computer.
 - **Small.** TDT-Setup.exe is about 8 MB. It needs no admin rights and no
   Python.
@@ -40,7 +40,7 @@
 1. Download `TDT-Setup.exe` from the
    [latest release](https://github.com/Hi9841/tdt/releases/latest) and run it.
    Setup installs TDT for the current user and opens it.
-2. In **Settings > Speech model**, download **Parakeet TDT v3 INT8** or **Parakeet Unified English**.
+2. In **Settings > Speech model**, download **Cohere Nano** or choose another model.
 
 To uninstall, use Windows Settings > Apps. Your models and your dictionary
 stay.
@@ -159,11 +159,11 @@ the same measurement for new dictations.
 
 | Setting | What it does |
 |---|---|
-| Speech model | Choose **Parakeet TDT v3 INT8** (2.51 GB, desktop default) or **Parakeet Unified English** (731 MB). A check mark shows the active model. |
+| Speech model | Choose Cohere Nano (default), Cohere 2B, Parakeet TDT v3, Parakeet Unified English or Whisper large-v3-turbo. A check mark shows the active model. |
 | Use GPU | Run the selected model on the GPU. The model files and precision stay the same when you switch devices. |
 | Show floating pill | Hide the pill during and between dictations. Recording sounds stay on. Turn it back on from Settings. |
 | Fix self-corrections | Leaves out the words that you take back ("Friday, no wait, Thursday"). On by default. |
-| Use dictionary | Apply your saved terms. With terms, Trit writes the text of Parakeet v3 on the CPU instead of on an NVIDIA GPU, which takes a little longer. Your dictionary file stays intact when you turn this off. |
+| Use dictionary | Apply your saved terms and 130 bundled developer spellings. Your dictionary file stays intact when you turn this off. |
 | Remove filler words | Removes "um", "uh", "erm", and "hmm". Words that can carry meaning, such as "like", stay. On by default. |
 | Saved terms | Edit the names and terms in your [dictionary](#dictionary). |
 | Start with Windows | Opens TDT when you sign in. |
@@ -176,10 +176,10 @@ Select **Edit** next to **Saved terms** in Settings. TDT opens
 `%LOCALAPPDATA%\TDT\dictionary.txt`. Write one word or name on each line,
 spelled the way you want it, and save. The next dictation uses it.
 
-TDT replaces words that are spelled close to a term ("Perakeet", "wire
-shark") only when the audio supports the term, so "the mayor" stays "the
-mayor" when Maor is in the dictionary. With the names in the dictionary, TDT
-writes 31 of 37 names in our test sentences correctly; without them, 11.
+TDT applies developer spellings after decoding. For example, "local host"
+becomes "localhost" near a port number. Personal spellings take priority.
+A line like `see plus => C++` sets an exact spoken alias. Plain names also
+go to the model for recognition. Turn off **Use dictionary** to skip both.
 
 ## Benchmarks
 

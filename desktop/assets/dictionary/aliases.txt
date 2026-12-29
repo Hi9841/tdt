@@ -1,0 +1,65 @@
+Kubernetes|kube er net ease|cube er net ease|kuber netes|kuberneties
+PostgreSQL|post gre sql|postgres sql|post gre s q l|post gres q l|post gre sequel
+Postgres|post gres
+MySQL|my sql|my sequel|my s q l
+SQLite|sql lite|sqlite|s q lite
+MongoDB|mongo db|mongo d b
+Redis|readies|red is
+Memcached|mem cached
+Elasticsearch|elastic search
+OpenSearch|open search
+RabbitMQ|rabbit mq|rabbit m q
+Nginx|engine x
+Datadog|data dog
+GitHub|git hub
+GitLab|git lab
+Bitbucket|bit bucket
+Dependabot|depend a bot|dependabot|dependabut
+Cloudflare|cloud flare
+AWS|a w s
+DynamoDB|dynamo db|dynamo d b
+GCP|g c p
+BigQuery|big query
+TypeScript|type script
+JavaScript|java script
+Node.js|nodejs|node j s|node dot js
+npm|n p m
+PNPM|p n p m|p npm
+Webpack|web pack
+esbuild|es build
+Next.js|nextjs|next j s|next dot js
+Tailwind|tail wind
+GraphQL|graph ql|graph q l
+gRPC|g rpc|g r p c
+WebSocket|web socket
+OAuth|o auth
+JWT|j w t
+JSON|j s o n
+YAML|y a m l
+TOML|t o m l
+NumPy|num py|num pie
+PyTorch|py torch
+TensorFlow|tensor flow
+FastAPI|fast api|fast a p i
+rustfmt|rust fmt
+Golang|go lang
+Xcode|x code
+SwiftUI|swift ui|swift u i
+systemd|system d
+SSH|s s h
+PowerShell|power shell
+regex|reg ex
+changelog|change log
+monorepo|mono repo
+endpoint|end point
+middleware|middle ware
+microservice|micro service
+GPU|g p u
+OpenAI|open ai|open a i
+LLM|l l m
+Supabase|supa base
+Firebase|fire base
+Vitest|vi test
+Storybook|story book
+ESLint|es lint|e s lint
+localhost|local host

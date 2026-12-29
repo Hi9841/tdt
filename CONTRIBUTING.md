@@ -20,9 +20,15 @@ Set the version in `desktop/Cargo.toml` and push a matching tag, such as
 `SHA256SUMS.txt`. TDT 0.2.32 and older need `SHA256SUMS.txt` to find the
 update.
 
+For speech changes, start with the [dictionary benchmark](desktop/bench/README.md#developer-dictionary).
+The picker lives in `desktop/src/stt/models.rs`. The dictionary watcher sends
+personal terms to Trit and keeps bundled spellings in `desktop/src/stt/spelling.rs`.
+Run `cargo test --manifest-path desktop/Cargo.toml --release --lib stt::` for the
+model and spelling tests without downloading weights.
+
 ## Build with a local Trit
 
-TDT uses a tagged version of [Trit](https://github.com/Hi9841/trit)
+TDT uses a pinned revision of [Trit](https://github.com/Hi9841/trit)
 (`desktop/Cargo.toml`). To build TDT with a local Trit checkout:
 
 ```powershell
