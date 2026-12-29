@@ -38,12 +38,12 @@ use dictation::{Dictation, Input, ViewChange};
 use hotkey::{poll_capture_timeout, poll_missed_release, set_binding};
 use hotkey::{wake_loop, HotkeyAction, HotkeyBinding, HotkeyListener};
 use parking_lot::Mutex;
+#[cfg(any(windows, target_os = "macos"))]
+use rune::DisplayTarget;
 use rune::{
     Align, App, AppHandle, AppSpec, CloseResponse, ColorScheme, KeyPolicy, OverlayHandle,
     OverlayInput, OverlayOptions, OverlaySpec, ScreenEdge, WindowOptions,
 };
-#[cfg(any(windows, target_os = "macos"))]
-use rune::{DisplayTarget, OverlayPlacement};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use ui::hud::{
@@ -348,6 +348,9 @@ fn main() {
     #[cfg(target_os = "macos")]
     {
         app = app.accessory();
+        if open_panel && !is_headless {
+            app = app.logical_position(ui::window_util::primary_panel_origin());
+        }
     }
     #[cfg(target_os = "linux")]
     {
@@ -384,17 +387,9 @@ fn main() {
     let app = app.with_state(panel_state);
 
     if !is_headless {
-        #[cfg(any(windows, target_os = "macos"))]
+        #[cfg(windows)]
         if open_panel {
-            app_handle.place(
-                DisplayTarget::Primary,
-                OverlayPlacement::Edge {
-                    edge: ScreenEdge::Bottom,
-                    margin: PILL_BOTTOM_MARGIN,
-                    align: Align::Center,
-                    inset: 0.0,
-                },
-            );
+            ui::window_util::place_panel(&app_handle, DisplayTarget::Primary);
         }
         if !open_panel && services.settings.get(|config| config.show_pill) {
             pill_handle.show();
@@ -700,16 +695,10 @@ fn open_panel_ui(
     app_handle.update(move |panel, _| {
         panel.prepare_for_open(tab);
     });
-    #[cfg(any(windows, target_os = "macos"))]
-    app_handle.place(
-        DisplayTarget::UnderPointer,
-        OverlayPlacement::Edge {
-            edge: ScreenEdge::Bottom,
-            margin: PILL_BOTTOM_MARGIN,
-            align: Align::Center,
-            inset: 0.0,
-        },
-    );
+    #[cfg(windows)]
+    ui::window_util::place_panel(app_handle, DisplayTarget::UnderPointer);
+    #[cfg(target_os = "macos")]
+    app_handle.set_logical_position(ui::window_util::panel_origin_under_pointer());
     if let Some(token) = activation_token {
         app_handle.activate(token);
     } else {

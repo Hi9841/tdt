@@ -1,0 +1,14 @@
+language: rust
+files:
+  - desktop/src/main.rs
+  - desktop/src/ui/window_util_macos.rs
+message: Move the macOS panel with logical_position or set_logical_position. Rune edge placement can reuse the previous display's size and halve the panel on Retina. Keep Windows edge placement in window_util.rs.
+rule:
+  pattern: $APP.place($TARGET, OverlayPlacement::Edge { $$$FIELDS })
+bad:
+  - "fn open() { app_handle.place(DisplayTarget::UnderPointer, OverlayPlacement::Edge { edge: ScreenEdge::Bottom, margin: PILL_BOTTOM_MARGIN, align: Align::Center, inset: 0.0, },); }"
+  - "fn start() { app.place(DisplayTarget::Primary, OverlayPlacement::Edge { edge, margin, align, inset }); }"
+good:
+  - "fn open() { app_handle.set_logical_position(ui::window_util::panel_origin_under_pointer()); }"
+  - "fn start() { app = app.logical_position(ui::window_util::primary_panel_origin()); }"
+  - "fn pill() { overlay.place(ScreenEdge::Bottom, PILL_BOTTOM_MARGIN); }"
