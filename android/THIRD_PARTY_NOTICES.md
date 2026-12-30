@@ -1,5 +1,9 @@
 # Third-party notices
 
+## Cohere Transcribe 2.0 Nano
+
+[Original weights](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) under Apache-2.0. TDT downloads the selected [handy-computer GGUF](https://huggingface.co/handy-computer/cohere-transcribe-2.0-nano-gguf) on request.
+
 ## Parakeet Redux (speech model)
 
 - Source: https://huggingface.co/moondream/parakeet-redux
@@ -9,7 +13,7 @@
 ## Trit (speech engine)
 
 - Source: https://github.com/Hi9841/trit
-- License: [MIT](third_party/trit/LICENSE). Built from source into `libtdt_engine.so`, with mimalloc (MIT) and the Rust crates that Trit's `THIRD_PARTY_NOTICES.md` lists.
+- License: [MIT](../desktop/vendor/trit/LICENSE). Built from source into `libtdt_engine.so`, with mimalloc (MIT) and the Rust crates that Trit's `THIRD_PARTY_NOTICES.md` lists.
 
 ## Voz (speech model and SDK)
 

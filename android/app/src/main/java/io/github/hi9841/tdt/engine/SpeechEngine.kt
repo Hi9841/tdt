@@ -11,6 +11,18 @@ enum class SpeechModel(
     val credit: String,
     val minMemoryBytes: Long = 0,
 ) {
+    Nano(
+        title = "Cohere Nano Q8",
+        detail = "Desktop default. English. Uses your dictionary.",
+        megabytes = 503,
+        credit = "Cohere Transcribe 2.0 Nano (Apache-2.0), Q8_0 GGUF by handy-computer, on the Trit engine (MIT).",
+    ),
+    NanoQ4(
+        title = "Cohere Nano Q4",
+        detail = "Smaller download. English. Uses your dictionary.",
+        megabytes = 319,
+        credit = "Cohere Transcribe 2.0 Nano (Apache-2.0), Q4_K_M GGUF by handy-computer, on Trit (MIT).",
+    ),
     Redux(
         title = "Parakeet Redux",
         detail = "Small and fast. English. Uses your dictionary.",
@@ -54,10 +66,10 @@ enum class SpeechModel(
 
     companion object {
         // Keep older enum names readable in saved preferences.
-        val choices = listOf(TdtV3, Unified)
+        val choices = listOf(Nano, NanoQ4, TdtV3, Unified)
 
         fun resolve(saved: String?, hasRedux: Boolean): SpeechModel =
-            entries.firstOrNull { it.name == saved } ?: if (saved == null && hasRedux) Redux else Unified
+            entries.firstOrNull { it.name == saved } ?: if (saved == null && hasRedux) Redux else Nano
     }
 }
 

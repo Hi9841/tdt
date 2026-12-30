@@ -34,6 +34,32 @@ data class ModelPack(
     val totalBytes = files.sumOf { it.bytes }
 
     companion object {
+        val Nano = ModelPack(
+            repo = "handy-computer/cohere-transcribe-2.0-nano-gguf",
+            revision = "e964315c3683c5c767418452ccce0819f455ac11",
+            dir = "cohere-transcribe-2.0-nano-q8_0",
+            files = listOf(
+                ModelFile(
+                    "cohere-transcribe-2.0-nano-Q8_0.gguf",
+                    "2AFB16BCE03E75F2C25AEFC3DBC0EABA8734A98A6DDB3BBA50147D6B6FCBCD89",
+                    527_797_280,
+                ),
+            ),
+            precision = "auto",
+        )
+
+        val NanoQ4 = Nano.copy(
+            dir = "cohere-transcribe-2.0-nano-q4_k_m",
+            files = listOf(
+                ModelFile(
+                    "cohere-transcribe-2.0-nano-Q4_K_M.gguf",
+                    "96685BB54510D43E6CD7C729D02931A232466721CC4DE3CEC5D5D4F3438BCF81",
+                    334_728_224,
+                ),
+            ),
+        )
+
+
         // Same source files and automatic precision as the desktop benchmark.
         val TdtV3 = ModelPack(
             repo = "nvidia/parakeet-tdt-0.6b-v3",

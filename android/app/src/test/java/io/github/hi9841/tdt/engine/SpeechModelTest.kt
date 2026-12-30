@@ -5,10 +5,10 @@ import org.junit.Test
 
 class SpeechModelTest {
     @Test
-    fun pickerOffersTwoModelsAndNewInstallsStartWithTheSmallerOne() {
-        assertEquals(listOf(SpeechModel.TdtV3, SpeechModel.Unified), SpeechModel.choices)
-        assertEquals(SpeechModel.Unified, SpeechModel.resolve(null, false))
-        assertEquals(SpeechModel.Unified, SpeechModel.resolve("unknown", true))
+    fun pickerDefaultsToNanoQ8() {
+        assertEquals(listOf(SpeechModel.Nano, SpeechModel.NanoQ4, SpeechModel.TdtV3, SpeechModel.Unified), SpeechModel.choices)
+        assertEquals(SpeechModel.Nano, SpeechModel.resolve(null, false))
+        assertEquals(SpeechModel.Nano, SpeechModel.resolve("unknown", true))
     }
 
     @Test

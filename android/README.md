@@ -2,7 +2,7 @@
 
 Talk, don't type, on Android. A small bubble slides out beside your own keyboard in any text field. Tap it to talk and tap again to stop, or hold it while you talk. The words go in at the cursor.
 
-Speech stays on the phone. TDT uses [Trit](https://github.com/Hi9841/trit) for both speech models. New installations use Parakeet Unified English by default. An update keeps your previous model. If you switch to a new model, the picker only offers the two current models.
+Speech stays on the phone. TDT runs Cohere Nano Q8, the same model as [TDT desktop](https://github.com/Hi9841/tdt), on the same engine, [Trit](https://github.com/Hi9841/trit). On phones with 6 GB of memory or more, you can pick [Voz](https://desertant.com/models/voz/) by Desert Ant Labs instead (25 languages, 1.25 GB). The network is used only to download the model you pick.
 
 ## Build
 
@@ -15,10 +15,10 @@ rustup target add aarch64-linux-android x86_64-linux-android
 
 The speech code has two parts:
 
-- `third_party/trit` is the Trit engine: Trit 0.30.0, an export of the `v0.30.0` tag, with no changes. It has the arm64 kernels (NEON; `sdot` where the CPU has the Armv8.2 dot product; `smmla` for the int8 layers where it has the Armv8.6 int8 matrix multiply), and its worker team follows the cores that Android gives the app.
+- `../desktop/vendor/trit` supplies desktop's Trit 0.30.5 engine and dictionary changes. Both Nano variants use automatic CPU precision and separate model directories.
 - `engine/` is a small Rust library (`tdt-speech`) on top of Trit. It is the take path of TDT desktop: the model reads a take while you talk, so the text is ready soon after you stop. The model loads when the bubble service starts and stays in memory. Trit maps the weights from a file next to the model (`.trit/`, about the size of the model again), so Android can drop those pages when memory is short.
 
-CMake builds `engine/` with cargo for each ABI and links it into `libtdt_engine.so`. To build with another Trit version, replace `third_party/trit` with an export of that version.
+CMake uses Forge (`forge build`) for each ABI and links the static library into `libtdt_engine.so`. Install Forge on PATH before running Gradle.
 
 ### Release
 
@@ -41,15 +41,13 @@ Release APKs contain only arm64-v8a. x86_64 emulators with Android 11 or later r
 
 ## Install
 
-TDT needs an arm64 phone with Android 10 or later. Use the signed release APK (`dist/TDT-X.Y.Z-arm64.apk`).
-
-**You can update from 0.6.13, 0.6.14, or 0.6.15 in place.** Versions before 0.6.13 require a clean install because the signing key changed. Save anything you need before uninstalling the old app. Uninstalling removes local app data, settings, and downloaded models. Install either APK and download your model again.
+TDT needs an arm64 phone with Android 10 or later. Use the signed release APK (`dist/TDT-X.Y.Z-arm64.apk`). It installs over an earlier TDT release and keeps the model.
 
 The surest way is USB:
 
 1. On the phone, open **Settings > About phone** and tap **Build number** 7 times. Then open **Settings > System > Developer options** and turn on **USB debugging**.
 2. Connect the phone to the computer with a USB cable and accept the prompt on the phone.
-3. On the computer: `adb install -r dist/TDT-0.6.16-arm64.apk`
+3. On the computer: `adb install -r dist/TDT-0.7.0-arm64.apk`
 
 Wireless debugging works the same without a cable (Android 11+): in **Developer options > Wireless debugging**, tap **Pair device with pairing code**, run `adb pair <ip>:<pairing port> <code>`, then `adb devices` (adb finds the connect port by itself after pairing) and `adb install -r`.
 
@@ -57,14 +55,14 @@ Without a cable: copy the APK to the phone, open it in Files, and allow the inst
 
 ## Use
 
-1. Open TDT. Download **Parakeet Unified English** (731 MB) or **Parakeet TDT v3 INT8** (2.51 GB).
+1. Open TDT, pick a speech model, and download it (503 MiB for Cohere Nano Q8 or 319 MiB for Q4).
 2. Tap **Allow microphone**.
 3. Tap **Open Accessibility** and turn on **TDT bubble**. If Android says the setting is restricted, open **App info**, tap the menu, choose **Allow restricted settings**, and try again.
 4. Tap any text field. The bubble appears beside the keyboard.
 
 Drag the bubble to either edge. Drag it to the bottom of the screen to hide it for 10 minutes.
 
-Add names and terms to the **Dictionary**, one per line. Use the spelling you want in your text. TDT ships no terms of its own.
+With Cohere Nano Q8, add names and terms to the **Dictionary**, one per line, spelled as you want them written. TDT ships no terms of its own.
 
 ## Test
 
@@ -94,3 +92,13 @@ cargo run --release --example takes -- --model <model folder> --dir <folder of 1
 - `docs/adr/0003-run-the-take-path-of-tdt-desktop.md`: why the phone reads a take while you talk, with the code of TDT desktop.
 - `GLOSSARY.md`: project terms.
 - `THIRD_PARTY_NOTICES.md`: model and library licenses.
+## Nano benchmark
+
+On December 30, 2026, the Android Rust take runner processed 200 clean and 200 other LibriSpeech clips on a Windows Ryzen 9 7950X3D with TRIT_THREADS=8, automatic precision, 20 ms chunks, no dictionary and no simulated recording delay. The reference has 7,803 words. Scoring uses the desktop EnglishTextNormalizer and word edit distance.
+
+| GGUF | Download | Clean errors | Other errors | Total WER | Median wait |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Q8_0 | 503 MiB | 53 | 131 | 2.358% | 206.5 ms |
+| Q4_K_M | 319 MiB | 53 | 135 | 2.409% | 198 ms |
+
+These are PC measurements. Native builds and emulator startup overlapped parts of the run, so the small timing difference is inconclusive. Both CPU caches measured 497,494,672 bytes. Each model keeps a separate cache. Use EngineTest with the model argument nano or q4 for Android timings.
