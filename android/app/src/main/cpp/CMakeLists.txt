@@ -25,6 +25,7 @@ find_program(CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{HOME}/.cargo
 # Cargo builds the static library with the NDK compiler of this ABI for the C parts (mimalloc).
 # The target directory is the library's own, so every ABI and variant shares one build cache.
 set(SPEECH_LIB ${ENGINE_DIR}/target/${RUST_TARGET}/release/libtdt_speech.a)
+option(TDT_VULKAN "Enable automatic Vulkan selection on ARM64" ON)
 if(TDT_VULKAN AND ANDROID_ABI STREQUAL "arm64-v8a")
   set(SPEECH_FEATURES --features vulkan)
 endif()

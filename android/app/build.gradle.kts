@@ -30,7 +30,7 @@ android {
             cmake {
                 // NDK 27 needs this for Android 15+ phones with 16 KB pages.
                 arguments += "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON"
-                val vulkan = providers.gradleProperty("tdt.vulkan").getOrElse("false").toBooleanStrict()
+                val vulkan = providers.gradleProperty("tdt.vulkan").getOrElse("true").toBooleanStrict()
                 arguments += "-DTDT_VULKAN=$vulkan"
                 targets += "tdt_engine"
             }

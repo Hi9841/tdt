@@ -13,10 +13,12 @@ rustup target add aarch64-linux-android x86_64-linux-android
 ./gradlew :app:assembleDebug
 ```
 
-For an ARM64 build with Vulkan, run `./gradlew :app:assembleDebug "-Ptdt.vulkan=true"`.
-The default build and x86_64 emulator use the CPU. The Vulkan build asks Trit to
-select a hardware adapter with FP16 shaders or an Adreno 750 with accelerated
-packed INT8 dot products for Parakeet. On that Adreno, the log can show
+ARM64 builds use automatic device selection by default. For Parakeet, Trit
+selects Vulkan on hardware with FP16 shaders or an Adreno 750 with accelerated
+packed INT8 dot products. Other devices and the x86_64 emulator use the CPU.
+For a CPU-only build, run `./gradlew :app:assembleDebug "-Ptdt.vulkan=false"`.
+
+On the Adreno 750, the log can show
 `Vulkan, f32` while the matrix products use packed integer instructions. Check the TDT
 `loaded` log for the backend actually selected. If automatic loading fails
 with an adapter present, TDT retries on CPU.
@@ -88,7 +90,7 @@ adb logcat -s TDT:I
 ```
 
 For a phone comparison, build both the app and `:app:assembleDebugAndroidTest`
-with `-Ptdt.vulkan=true`. Install both and download Unified. Run EngineTest in
+with the default settings. Install both and download Unified. Run EngineTest in
 separate processes with `-e model unified -e device cpu` and then
 `-e model unified -e device auto` before the instrumentation runner name.
 Check for skipped tests and verify the backend in the TDT log. Compare the
