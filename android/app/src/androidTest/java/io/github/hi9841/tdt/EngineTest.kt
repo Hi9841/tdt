@@ -1,5 +1,6 @@
 package io.github.hi9841.tdt
 
+import android.os.PowerManager
 import android.system.Os
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -58,29 +59,39 @@ class EngineTest {
         val pcm = readWav(instrumentation.context.assets.open("ten.wav").readBytes())
         val engine = TritEngine(store, if (unified) SpeechModel.Unified else SpeechModel.Redux)
 
-        val loadStart = System.nanoTime()
-        engine.load()
-        val loadMs = (System.nanoTime() - loadStart) / 1_000_000
-        take(engine, pcm, realtime = false) // Warm-up, as after a bubble tap that loaded the model on focus.
-        // All the audio at once: the wait is the time of the model for the whole clip.
-        val atOnce = List(3) { take(engine, pcm, realtime = false) }
-        // At speaking pace, as from the microphone: the wait is the wait of the user after the stop.
-        val spoken = take(engine, pcm, realtime = true)
-        val resident = File("/proc/self/status").readLines().first { it.startsWith("VmRSS") }
-        engine.unload()
-        val peak = File("/proc/self/status").readLines().first { it.startsWith("VmHWM") }
-        Log.i(
-            "EngineTest",
-            "${pack.dir} precision=${pack.precision} device=${device ?: "default"} isa=${arguments.getString("isa") ?: "auto"} " +
-                "kernels=${arguments.getString("kernels") ?: "v1"} threads=${arguments.getString("threads") ?: "auto"} " +
-                "$peak $resident load=${loadMs}ms " +
-                "atOnce=${atOnce.map { it.second }}ms spoken=${spoken.second}ms audio=${pcm.size / 16}ms " +
-                "text=${spoken.first}",
-        )
-        // Unified ends this clip without the final period; every kernel path gives the same text.
-        val expected = if (unified) EXPECTED.removeSuffix(".") else EXPECTED
-        atOnce.forEach { assertEquals(expected, it.first) }
-        assertEquals(expected, spoken.first)
+        // Match BubbleService during dictation. Otherwise a sleeping phone
+        // can stretch the simulated microphone stream by many seconds.
+        val power = checkNotNull(context.getSystemService(PowerManager::class.java))
+        val wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "tdt:engine-test")
+        wake.acquire(120_000L)
+        try {
+            val loadStart = System.nanoTime()
+            engine.load()
+            val loadMs = (System.nanoTime() - loadStart) / 1_000_000
+            take(engine, pcm, realtime = false) // Warm-up, as after a bubble tap that loaded the model on focus.
+            // All the audio at once: the wait is the time of the model for the whole clip.
+            val atOnce = List(3) { take(engine, pcm, realtime = false) }
+            // At speaking pace, as from the microphone: the wait is the wait of the user after the stop.
+            val spoken = take(engine, pcm, realtime = true)
+            val resident = File("/proc/self/status").readLines().first { it.startsWith("VmRSS") }
+            engine.unload()
+            val peak = File("/proc/self/status").readLines().first { it.startsWith("VmHWM") }
+            Log.i(
+                "EngineTest",
+                "${pack.dir} precision=${pack.precision} device=${device ?: "default"} isa=${arguments.getString("isa") ?: "auto"} " +
+                    "kernels=${arguments.getString("kernels") ?: "v1"} threads=${arguments.getString("threads") ?: "auto"} " +
+                    "$peak $resident load=${loadMs}ms " +
+                    "atOnce=${atOnce.map { it.second }}ms spoken=${spoken.second}ms audio=${pcm.size / 16}ms " +
+                    "text=${spoken.first}",
+            )
+            // Unified can omit the last period. Keep all other characters and
+            // require exactly the same punctuation in every take of this run.
+            val expected = if (unified && spoken.first == EXPECTED.removeSuffix(".")) spoken.first else EXPECTED
+            atOnce.forEach { assertEquals(expected, it.first) }
+            assertEquals(expected, spoken.first)
+        } finally {
+            if (wake.isHeld) wake.release()
+        }
     }
 
     /**

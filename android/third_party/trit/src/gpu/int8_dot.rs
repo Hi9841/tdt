@@ -11,9 +11,11 @@ pub(crate) struct Ops {
     /// A product with few tiles has more workgroups with this one, and more of
     /// the GPU works: 11 to 21 % less time for Parakeet and Cohere 2B.
     small: Tile,
+    ternary: Option<Tile>,
 }
 
 /// `gemm_int8.wgsl` with tiles of `side` rows and columns.
+#[derive(Clone)]
 pub(super) struct Tile {
     op: Op,
     side: u32,
@@ -57,8 +59,53 @@ fn vulkan_accelerated(adapter: &wgpu::Adapter) -> bool {
     dot.integer_dot_product4x8_bit_packed_signed_accelerated == vk::TRUE
 }
 
+// Compile separate weight readers so the inner loop has no format branch.
+fn adreno_source(ternary: bool) -> String {
+    let (weight, shift, read) = if ternary {
+        (
+            "u32",
+            "7u",
+            r#"// Spread the four two-bit digits of each byte into four bytes.
+    let x = (vec4<u32>(word) >> vec4<u32>(0u, 8u, 16u, 24u)) & vec4<u32>(255u);
+    let y = (x | (x << vec4<u32>(12u))) & vec4<u32>(0x000f000fu);
+    let z = (y | (y << vec4<u32>(6u))) & vec4<u32>(0x03030303u);
+    // Set the high bits to prevent borrows between bytes when subtracting one.
+    return ((z | vec4<u32>(0x80808080u)) - vec4<u32>(0x01010101u)) ^ vec4<u32>(0x80808080u);"#,
+        )
+    } else {
+        ("vec4<u32>", "(p.flags >> 2u) & 15u", "return word;")
+    };
+    include_str!("shaders/adreno_gemm.wgsl")
+        .replace("WEIGHT", weight)
+        .replace("SHIFT", shift)
+        .replace("READ_CODE", read)
+}
+
 impl Ops {
+    fn adreno(gpu: &WgpuGpu) -> Result<Self, String> {
+        let quantize = Op::new(
+            gpu,
+            "rww",
+            include_str!("shaders/adreno_quantize.wgsl"),
+            "quantize_int8",
+        )?;
+        let tile = |ternary| -> Result<Tile, String> {
+            let op = Op::new(gpu, "rrrrwr", &adreno_source(ternary), "gemm_int8")?;
+            Ok(Tile { op, side: 32 })
+        };
+        let gemm = tile(false)?;
+        Ok(Self {
+            quantize,
+            small: gemm.clone(),
+            gemm,
+            ternary: Some(tile(true)?),
+        })
+    }
+
     pub(super) fn build(gpu: &WgpuGpu) -> Result<Self, String> {
+        if gpu.adreno_750 {
+            return Self::adreno(gpu);
+        }
         let quantize = include_str!("shaders/quantize_int8.wgsl");
         let (g64, g32) = (Tile::source(64), Tile::source(32));
         let mut ops = Op::new_many(
@@ -74,6 +121,7 @@ impl Ops {
         let quantize = ops.pop().unwrap();
         Ok(Self {
             quantize,
+            ternary: None,
             gemm: Tile { op: gemm, side: 64 },
             small: Tile {
                 op: small,
@@ -84,6 +132,9 @@ impl Ops {
 
     /// Whether `mat` has the weights that these shaders read.
     pub(crate) fn takes(&self, mat: &Mat) -> bool {
+        if mat.kind() == MatKind::Ternary {
+            return self.ternary.is_some() && mat.k().is_multiple_of(128);
+        }
         let shift = mat.flags() >> 2 & 15;
         mat.kind() == MatKind::Int8
             && mat.scales().is_some()
@@ -115,6 +166,7 @@ pub(crate) struct Product {
     scales: u32,
     gemm: wgpu::BindGroup,
     columns: u32,
+    ternary: bool,
 }
 
 impl Product {
@@ -146,6 +198,7 @@ impl Product {
             scales: mat.k() >> 5,
             gemm: ops.gemm.op.bind(gpu, buffers, at),
             columns: mat.n(),
+            ternary: mat.kind() == MatKind::Ternary,
         }
     }
 
@@ -162,7 +215,16 @@ impl Product {
         let tiles = |tile: &Tile| self.columns.div_ceil(tile.side) * rows.div_ceil(tile.side);
         let small = tiles(&ops.gemm) < 256;
         self.quantize(ops, pass, rows);
-        self.multiply(if small { &ops.small } else { &ops.gemm }, pass, rows);
+        let tile = if self.ternary {
+            ops.ternary
+                .as_ref()
+                .expect("Ops::takes checked ternary support")
+        } else if small {
+            &ops.small
+        } else {
+            &ops.gemm
+        };
+        self.multiply(tile, pass, rows);
     }
 
     fn quantize(&self, ops: &Ops, pass: &mut wgpu::ComputePass<'_>, rows: u32) {
