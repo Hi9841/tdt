@@ -12,7 +12,6 @@ name = "tdt_speech"
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
-# Without the `gpu` feature: TDT runs speech on the CPU.
 trit = { path = "../third_party/trit", default-features = false }
 parking_lot = "0.12"
 mimalloc = { version = "0.1", default-features = false }
@@ -31,3 +30,6 @@ undocumented_unsafe_blocks = "warn"
 codegen-units = 1
 lto = "fat"
 strip = "symbols"
+
+[features]
+vulkan = ["trit/gpu"]

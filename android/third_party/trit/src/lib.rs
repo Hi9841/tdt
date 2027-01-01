@@ -218,6 +218,11 @@ impl Trit {
         self.cache_hit
     }
 
+    /// Whether the model loaded a GPU engine.
+    pub fn uses_gpu(&self) -> bool {
+        !self.model.on_cpu
+    }
+
     /// The model family, for example `parakeet_tdt`.
     pub fn kind(&self) -> &'static str {
         self.model.kind()

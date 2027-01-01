@@ -13,9 +13,15 @@ rustup target add aarch64-linux-android x86_64-linux-android
 ./gradlew :app:assembleDebug
 ```
 
+For an ARM64 build with Vulkan, run `./gradlew :app:assembleDebug "-Ptdt.vulkan=true"`.
+The default build and x86_64 emulator use the CPU. The Vulkan build asks Trit to
+select a hardware adapter with FP16 shaders for Parakeet. Check the TDT
+`loaded` log for the backend actually selected. If automatic loading fails
+with an adapter present, TDT retries on CPU.
+
 The speech code has two parts:
 
-- `third_party/trit` is the Trit engine: Trit 0.30.0, an export of the `v0.30.0` tag, with no changes. It has the arm64 kernels (NEON; `sdot` where the CPU has the Armv8.2 dot product; `smmla` for the int8 layers where it has the Armv8.6 int8 matrix multiply), and its worker team follows the cores that Android gives the app.
+- `third_party/trit` is the Trit engine: Trit 0.30.0, an export of the `v0.30.0` tag, with Android GPU selection and backend reporting backported locally. It has the arm64 kernels (NEON; `sdot` where the CPU has the Armv8.2 dot product; `smmla` for the int8 layers where it has the Armv8.6 int8 matrix multiply), and its worker team follows the cores that Android gives the app.
 - `engine/` is a small Rust library (`tdt-speech`) on top of Trit. It is the take path of TDT desktop: the model reads a take while you talk, so the text is ready soon after you stop. The model loads when the bubble service starts and stays in memory. Trit maps the weights from a file next to the model (`.trit/`, about the size of the model again), so Android can drop those pages when memory is short.
 
 CMake builds `engine/` with cargo for each ABI and links it into `libtdt_engine.so`. To build with another Trit version, replace `third_party/trit` with an export of that version.
@@ -78,6 +84,14 @@ adb shell am instrument -w io.github.hi9841.tdt.test/androidx.test.runner.Androi
 # Take times and insert facts (never the text) from the app:
 adb logcat -s TDT:I
 ```
+
+For a phone comparison, build both the app and `:app:assembleDebugAndroidTest`
+with `-Ptdt.vulkan=true`. Install both and download Unified. Run EngineTest in
+separate processes with `-e model unified -e device cpu` and then
+`-e model unified -e device auto` before the instrumentation runner name.
+Check for skipped tests and verify the backend in the TDT log. Compare the
+EngineTest warm timings, stop latency and peak memory on the same phone.
+A CPU fallback does not measure Vulkan performance.
 
 To run WAV files through the phone's speech path on a computer, and compare the text with TDT desktop:
 

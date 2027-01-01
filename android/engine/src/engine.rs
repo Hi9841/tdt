@@ -1,4 +1,4 @@
-//! One speech model on disk, on Trit and the CPU. The model loads on first
+//! One speech model on disk, on Trit. The model loads on first
 //! use and can leave memory again.
 
 use parking_lot::Mutex;
@@ -70,11 +70,27 @@ impl Engine {
         // when memory is short and read them again, so the model can stay
         // loaded. The first load writes the file.
         let options = LoadOptions {
+            device: if cfg!(feature = "vulkan") {
+                trit::Device::Auto
+            } else {
+                trit::Device::Cpu
+            },
             precision: self.precision,
             cache: true,
-            ..LoadOptions::default()
         };
-        let engine = Arc::new(Trit::load_with(&self.model_dir, &options)?);
+        let engine = Arc::new(match Trit::load_with(&self.model_dir, &options) {
+            Err(error) if options.device == trit::Device::Auto && trit::gpu_adapter().is_ok() => {
+                crate::log::note(&format!("automatic load failed ({error}), retrying on CPU"));
+                Trit::load_with(
+                    &self.model_dir,
+                    &LoadOptions {
+                        device: trit::Device::Cpu,
+                        ..options
+                    },
+                )?
+            }
+            result => result?,
+        });
         *self.native.lock() = Some(Arc::clone(&engine));
         // Loading converts weights through buffers that are freed again.
         trit::release_memory();
@@ -85,7 +101,11 @@ impl Engine {
             "loaded {} ({}, {}) in {} ms",
             engine.kind(),
             self.precision.name(),
-            trit::cpu_path(),
+            if engine.uses_gpu() {
+                trit::gpu_path()
+            } else {
+                trit::cpu_path().to_owned()
+            },
             started.elapsed().as_millis()
         ));
         Ok(engine)

@@ -22,8 +22,8 @@ import org.junit.runner.RunWith
  * Runs a Trit model on a 12.3 s speech clip, through takes as the app does. Arguments (`am instrument -e`):
  * `model` redux (default) or unified; `precision` auto, int8 or q8_0 in place of the app's choice; `kernels` v2
  * selects Trit's second kernel set; `isa` forces a Trit kernel path (scalar, neon); `threads` sets the worker
- * threads. The last three are for a comparison, and they work only when the engine was not in use in this process
- * before the test (read the `loaded` line of the TDT log). The model must be in the app (downloaded in the app), or
+ * threads. `device` selects cpu, auto or gpu. Use a fresh process for each comparison
+ * (read the `loaded` line of the TDT log). The model must be in the app (downloaded in the app), or
  * copied by adb into the app's external files folder (Android/data/io.github.hi9841.tdt/files/models/).
  */
 @RunWith(AndroidJUnit4::class)
@@ -35,6 +35,11 @@ class EngineTest {
         arguments.getString("isa")?.let { Os.setenv("TRIT_ISA", it, true) }
         arguments.getString("kernels")?.let { Os.setenv("TRIT_KERNELS", it, true) }
         arguments.getString("threads")?.let { Os.setenv("TRIT_THREADS", it, true) }
+        val device = arguments.getString("device")
+        if (device != null) {
+            require(device in setOf("cpu", "auto", "gpu"))
+            Os.setenv("TRIT_DEVICE", device, true)
+        }
         val unified = arguments.getString("model") == "unified"
         val pack = (if (unified) ModelPack.Unified else ModelPack.Redux)
             .let { pack -> arguments.getString("precision")?.let { pack.copy(precision = it) } ?: pack }
@@ -66,7 +71,7 @@ class EngineTest {
         val peak = File("/proc/self/status").readLines().first { it.startsWith("VmHWM") }
         Log.i(
             "EngineTest",
-            "${pack.dir} precision=${pack.precision} isa=${arguments.getString("isa") ?: "auto"} " +
+            "${pack.dir} precision=${pack.precision} device=${device ?: "default"} isa=${arguments.getString("isa") ?: "auto"} " +
                 "kernels=${arguments.getString("kernels") ?: "v1"} threads=${arguments.getString("threads") ?: "auto"} " +
                 "$peak $resident load=${loadMs}ms " +
                 "atOnce=${atOnce.map { it.second }}ms spoken=${spoken.second}ms audio=${pcm.size / 16}ms " +
@@ -74,7 +79,7 @@ class EngineTest {
         )
         // Unified ends this clip without the final period; every kernel path gives the same text.
         val expected = if (unified) EXPECTED.removeSuffix(".") else EXPECTED
-        assertEquals(expected, atOnce.first().first)
+        atOnce.forEach { assertEquals(expected, it.first) }
         assertEquals(expected, spoken.first)
     }
 

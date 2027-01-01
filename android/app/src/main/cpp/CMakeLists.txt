@@ -22,16 +22,18 @@ string(REPLACE "-" "_" RUST_TARGET_VAR ${RUST_TARGET})
 
 find_program(CARGO cargo HINTS "$ENV{USERPROFILE}/.cargo/bin" "$ENV{HOME}/.cargo/bin" REQUIRED)
 
-# Cargo builds the static library with the NDK compiler of this ABI for the C parts (mimalloc). Trit builds
-# without its GPU feature: TDT runs speech on the CPU.
+# Cargo builds the static library with the NDK compiler of this ABI for the C parts (mimalloc).
 # The target directory is the library's own, so every ABI and variant shares one build cache.
 set(SPEECH_LIB ${ENGINE_DIR}/target/${RUST_TARGET}/release/libtdt_speech.a)
+if(TDT_VULKAN AND ANDROID_ABI STREQUAL "arm64-v8a")
+  set(SPEECH_FEATURES --features vulkan)
+endif()
 add_custom_target(tdt_speech_build
   COMMAND ${CMAKE_COMMAND} -E env
     CC_${RUST_TARGET_VAR}=${CMAKE_C_COMPILER}
     CFLAGS_${RUST_TARGET_VAR}=--target=${CMAKE_C_COMPILER_TARGET}
     AR_${RUST_TARGET_VAR}=${CMAKE_AR}
-    ${CARGO} rustc --release --locked --lib --crate-type staticlib
+    ${CARGO} rustc --release --locked ${SPEECH_FEATURES} --lib --crate-type staticlib
       --target ${RUST_TARGET}
       --manifest-path ${ENGINE_DIR}/Cargo.toml
   BYPRODUCTS ${SPEECH_LIB}
