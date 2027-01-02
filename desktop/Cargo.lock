@@ -4274,6 +4274,7 @@ version = "0.9.43"
 dependencies = [
  "arboard",
  "async-channel",
+ "core-graphics",
  "corrector",
  "cpal",
  "crossbeam-channel",

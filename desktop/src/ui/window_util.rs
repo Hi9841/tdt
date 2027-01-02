@@ -2,7 +2,7 @@
 //! virtual desktop following, and reduced-motion detection.
 
 use parking_lot::Mutex;
-use rune::{DisplayTarget, NativeDisplayId};
+use rune::{Align, AppHandle, DisplayTarget, NativeDisplayId, OverlayPlacement, ScreenEdge};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CLOAK};
@@ -24,6 +24,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
 pub const PANEL_WIDTH: f32 = 400.0;
 pub const PANEL_HEIGHT: f32 = 540.0;
 pub const PILL_BOTTOM_MARGIN: f32 = 70.0;
+
+pub fn place_panel<S>(app: &AppHandle<S>, target: DisplayTarget) {
+    app.place(
+        target,
+        OverlayPlacement::Edge {
+            edge: ScreenEdge::Bottom,
+            margin: PILL_BOTTOM_MARGIN,
+            align: Align::Center,
+            inset: 0.0,
+        },
+    );
+}
 
 static PREVIOUS_FOREGROUND: Mutex<Option<isize>> = Mutex::new(None);
 
